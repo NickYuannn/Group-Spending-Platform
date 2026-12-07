@@ -7,3 +7,7 @@ Use the development skill for each issue and load regression-testing and continu
 Before creating any PR, obtain an independent review of the exact candidate commit using the independent-review skill. Fix findings and repeat checks and review for every subsequent code, test, or skill change. If independent review is unavailable, report BLOCKED and do not create a PR. A human authorizes merge; never merge automatically.
 
 Workflow and skill changes are reviewed under the previously approved policy, not by the proposed changes themselves. Human approval is required to relax policy. The bootstrap policy for issue #21 is the issue's stated requirements. Never store credentials or sensitive data in lessons or evidence.
+
+Agents must prioritize free, open-source and local development tools. Agents must not activate paid services, enable paid billing, purchase subscriptions or introduce unavoidable recurring costs without explicit human approval. All external integrations must support mocked testing without consuming paid API credits.
+
+The MVP must incur no costs. Use free, open-source, local tools and free services only when they require no payment or billing activation. Do not introduce paid usage, subscriptions, recurring charges, or paid API consumption; integrations must support local or mocked testing at no cost.

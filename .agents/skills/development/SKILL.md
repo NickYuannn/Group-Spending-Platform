@@ -16,3 +16,6 @@ description: Carry an issue from baseline through tested candidate and independe
 **Exit:** Tested candidate and SHA-bound approval, or BLOCKED with evidence; no PR when review is unavailable.
 
 **Example:** For a rounding defect, reproduce the incorrect allocation with a failing test, fix it, run allocation and broader checks, and request review of the committed result.
+
+When services share configurable connection settings, verify that the client or development proxy uses the same validated settings as the service, including a non-default configuration. For dependency overrides, run the affected integration path and a full dependency audit; document the reason and removal condition.
+For migration tooling, exercise generation and repeated application against a disposable real database, and check path handling on the supported local platform.

@@ -21,7 +21,7 @@ Four roommates need a microwave. One creates a request with a budget. The shoppi
 
 ## Proposed architecture
 
-Responsive web app with React, TypeScript and Tailwind; Node.js/Fastify API; PostgreSQL and Drizzle; Supabase Auth; a server-side shopping provider; and a mock payment provider behind a replaceable interface. Vitest and Playwright for testing. These are proposed choices, not installed dependencies.
+The foundation uses React, TypeScript and Tailwind, a Node.js/Fastify API, PostgreSQL and Drizzle, and Vitest. Authentication, shopping and payment provider interfaces are planned, not yet implemented.
 
 Keep approval, pricing arithmetic, permissions and funding rules deterministic on the server. AI recommends products; it cannot approve spending, change contributions or move funds. Never store raw card numbers or bank credentials.
 
@@ -31,7 +31,15 @@ Keep approval, pricing arithmetic, permissions and funding rules deterministic o
 
 ## Getting started
 
-Application scaffolding has not yet been created. Setup commands and environment variable documentation will be added with the foundation implementation. Do not use real financial credentials in the sandbox.
+Install Node.js 22.13 or newer and PostgreSQL locally. Copy `.env.example` to `.env` and adjust the local PostgreSQL URL if needed. Create a `group_purchasing` database with your local PostgreSQL tools. Run `npm ci`, then `npm run dev` to start the web client and API; Vite prints the client URL and proxies `/api` to the API on port 3000. `GET /api/health` reports API health.
+
+The Drizzle configuration reads `DATABASE_URL` from `.env`. As tables are added, run `npm run db:generate` to generate migrations and `npm run db:migrate` to apply them to the local database. The initial schema has no tables. Applying migrations requires a running PostgreSQL server and a database user with the appropriate local privileges.
+
+Run `npm run lint`, `npm run typecheck`, `npm test`, and `npm run build` before submitting changes. The project uses local open-source tools and does not implement live payments.
+
+Run `npm run test:integration` with `DATABASE_URL` pointing to a disposable local PostgreSQL test database. It creates a uniquely named fixture table and migration journal, verifies migration generation and repeated application, then removes those objects. CI runs this check with a PostgreSQL service.
+
+CI also runs `npm audit --audit-level=moderate`. Drizzle Kit currently depends on an older esbuild loader; a scoped npm override upgrades its esbuild dependency to address GHSA-67mh-4wv8-2f99. The migration checks exercise the override, which should be removed once Drizzle Kit updates its dependency.
 
 Developers and coding agents should start with [AGENTS.md](AGENTS.md) and the [workflow and skill onboarding guide](docs/workflow.md). Lessons are recorded in [docs/lessons.md](docs/lessons.md). The review and merge gates described there are currently instruction-only.
 
