@@ -16,9 +16,9 @@ Include in the PR: issue link; behavior and scope; baseline and test commands/re
 
 ## Verification and enforcement
 
-Run `python scripts/verify_workflow.py` for a structural check and a small regression/review-loop demonstration. The demonstration verifies its intentionally broken behavior fails, its corrected behavior passes, and a changed SHA invalidates approval; it does not prove that human or agent instructions are followed. Review, human authorization and policy gates are currently instruction-only. No CI or branch protection is asserted active.
+Run `python scripts/verify_workflow.py` for a structural check and a small regression/review-loop demonstration. The demonstration verifies its intentionally broken behavior fails, its corrected behavior passes, and a changed SHA invalidates approval; it does not prove that human or agent instructions are followed. Independent review and human authorization remain instruction-only.
 
-For #1, add CI to run the actual lint, type, unit, integration and relevant workflow checks on PRs; configure branch protection or rulesets to require successful checks and human review, prevent bypass and direct merges as appropriate, and validate these settings with an authorized repository administrator. Design a machine-verifiable SHA-bound independent-review gate before claiming it is enforced. Until verified, report these as planned controls.
+The issue #1 CI runs lint, type, unit, integration and workflow checks on PRs. Main branch protection requires the GitHub Actions check, applies to administrators and disables force pushes and deletion. The solo developer explicitly approved removing GitHub's required approving-review and last-pusher-approval settings; GitHub no longer enforces a separate approving review. Independent agent review of the exact candidate and human authorization to merge remain required by the workflow. Verify repository settings and checks rather than assuming they remain active.
 
 ### Proposed SHA-bound review gate
 
