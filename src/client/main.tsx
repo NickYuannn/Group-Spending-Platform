@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Groups } from './Groups.js';
 import './style.css';
 
-type User = { name: string; email: string };
+type User = { id: string; name: string; email: string };
 
 function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -43,8 +44,8 @@ function App() {
 
   return <main className="mx-auto max-w-xl px-6 py-16 text-slate-900">
     <h1 className="text-3xl font-bold">Buy together</h1>
-    <p className="mt-4 text-lg">A shared space for group purchases is coming soon.</p>
-    {loading ? <p className="mt-6">Checking your session…</p> : user ? <div className="mt-8 space-y-4"><p>Signed in as {user.name} ({user.email}).</p><button className="rounded bg-slate-900 px-4 py-2 text-white disabled:opacity-50" disabled={busy} onClick={signOut}>Sign out</button></div> :
+    <p className="mt-4 text-lg">A shared space for group purchases.</p>
+    {loading ? <p className="mt-6">Checking your session…</p> : user ? <div className="mt-8 space-y-4"><p>Signed in as {user.name} ({user.email}).</p><button className="rounded bg-slate-900 px-4 py-2 text-white disabled:opacity-50" disabled={busy} onClick={signOut}>Sign out</button><Groups userId={user.id} /></div> :
       <form className="mt-8 space-y-4" onSubmit={submit}>
         <h2 className="text-xl font-semibold">{creating ? 'Create account' : 'Sign in'}</h2>
         {creating && <label className="block">Name<input className="mt-1 block w-full rounded border p-2" name="name" required autoComplete="name" /></label>}

@@ -2,7 +2,9 @@ import Fastify, { LogController } from 'fastify';
 import { fromNodeHeaders } from 'better-auth/node';
 import { healthResponseSchema } from '../shared/contracts.js';
 import type { Auth } from './auth.js';
-export function buildApp(auth?: Auth, baseURL = 'http://localhost:5173') {
+import type { Pool } from 'pg';
+import { registerGroups } from './groups.js';
+export function buildApp(auth?: Auth, baseURL = 'http://localhost:5173', pool?: Pool) {
   // Authentication URLs can contain tokens; do not log request URLs or headers.
   const app = Fastify({ logger: true, logController: new LogController({ disableRequestLogging: true }) });
   app.get('/api/health', async () => healthResponseSchema.parse({ status: 'ok' }));
@@ -31,6 +33,7 @@ export function buildApp(auth?: Auth, baseURL = 'http://localhost:5173') {
       if (!session) return reply.code(401).send({ error: 'Unauthorized' });
       return { id: session.user.id, name: session.user.name, email: session.user.email };
     });
+    if (pool) registerGroups(app, auth, pool, baseURL);
   }
   return app;
 }

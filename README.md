@@ -39,6 +39,10 @@ Run `npm run lint`, `npm run typecheck`, `npm test`, and `npm run build` before 
 
 Authentication uses self-hosted Better Auth with PostgreSQL and email/password. Sessions use HTTP-only cookies and are verified against the database; sign-out revokes the server session. Production must set `NODE_ENV=production`, use an HTTPS `AUTH_BASE_URL`, and keep `AUTH_SECRET` private and high entropy. Email ownership verification and password recovery are not configured; do not use this setup for a public pilot until those are designed and verified. Never put credentials in `.env.example` or version control.
 
+After signing in, create a named group and select it to see its members. The group creator can generate and revoke invitation links. A link expires after seven days and can be accepted by one signed-in account; invitees can sign in or create an account before accepting it. The invitation token is kept in the URL fragment and only a hash is stored in the database. Treat the link as a secret and share it privately.
+
+The server checks the session on every group endpoint and returns only groups belonging to that account. Group members can see the group and its members; only the creator can list, create or revoke invitations. `POST /api/invitations/accept` atomically consumes a valid invitation and creates membership. Expired, revoked, previously accepted, and already-member invitations cannot add a member.
+
 Run `npm run test:integration` with `DATABASE_URL` pointing to a disposable local PostgreSQL test database. It creates a uniquely named fixture table and migration journal, verifies migration generation and repeated application, then removes those objects. CI runs this check with a PostgreSQL service.
 
 CI also runs `npm audit --audit-level=moderate`. Drizzle Kit currently depends on an older esbuild loader; a scoped npm override upgrades its esbuild dependency to address GHSA-67mh-4wv8-2f99. The migration checks exercise the override, which should be removed once Drizzle Kit updates its dependency.
