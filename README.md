@@ -31,11 +31,13 @@ Keep approval, pricing arithmetic, permissions and funding rules deterministic o
 
 ## Getting started
 
-Install Node.js 22.13 or newer and PostgreSQL locally. Copy `.env.example` to `.env` and adjust the local PostgreSQL URL if needed. Create a `group_purchasing` database with your local PostgreSQL tools. Run `npm ci`, then `npm run dev` to start the web client and API; Vite prints the client URL and proxies `/api` to the API on port 3000. `GET /api/health` reports API health.
+Install Node.js 22.13 or newer and PostgreSQL locally. Copy `.env.example` to `.env`, adjust the local PostgreSQL URL if needed, and generate a unique random `AUTH_SECRET` with the command in the example file. Set `AUTH_BASE_URL` to the browser-facing origin (the default is Vite's local URL). Create a `group_purchasing` database with your local PostgreSQL tools. Run `npm ci`, `npm run db:migrate`, then `npm run dev` to start the web client and API; Vite prints the client URL and proxies `/api` to the API on port 3000. `GET /api/health` reports API health.
 
-The Drizzle configuration reads `DATABASE_URL` from `.env`. As tables are added, run `npm run db:generate` to generate migrations and `npm run db:migrate` to apply them to the local database. The initial schema has no tables. Applying migrations requires a running PostgreSQL server and a database user with the appropriate local privileges.
+The Drizzle configuration reads `DATABASE_URL` from `.env`. As tables change, run `npm run db:generate` to generate migrations and `npm run db:migrate` to apply them to the local database. Applying migrations requires a running PostgreSQL server and a database user with the appropriate local privileges. The initial migration creates the authentication tables.
 
-Run `npm run lint`, `npm run typecheck`, `npm test`, and `npm run build` before submitting changes. The project uses local open-source tools and does not implement live payments.
+Run `npm run lint`, `npm run typecheck`, `npm test`, and `npm run build` before submitting changes. `npm test` requires `DATABASE_URL` to point to a disposable, migrated local PostgreSQL test database. The project uses local open-source tools and does not implement live payments.
+
+Authentication uses self-hosted Better Auth with PostgreSQL and email/password. Sessions use HTTP-only cookies and are verified against the database; sign-out revokes the server session. Production must set `NODE_ENV=production`, use an HTTPS `AUTH_BASE_URL`, and keep `AUTH_SECRET` private and high entropy. Email ownership verification and password recovery are not configured; do not use this setup for a public pilot until those are designed and verified. Never put credentials in `.env.example` or version control.
 
 Run `npm run test:integration` with `DATABASE_URL` pointing to a disposable local PostgreSQL test database. It creates a uniquely named fixture table and migration journal, verifies migration generation and repeated application, then removes those objects. CI runs this check with a PostgreSQL service.
 

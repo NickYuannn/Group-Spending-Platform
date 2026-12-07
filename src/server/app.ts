@@ -1,7 +1,36 @@
-import Fastify from 'fastify';
+import Fastify, { LogController } from 'fastify';
+import { fromNodeHeaders } from 'better-auth/node';
 import { healthResponseSchema } from '../shared/contracts.js';
-export function buildApp() {
-  const app = Fastify({ logger: true });
+import type { Auth } from './auth.js';
+export function buildApp(auth?: Auth, baseURL = 'http://localhost:5173') {
+  // Authentication URLs can contain tokens; do not log request URLs or headers.
+  const app = Fastify({ logger: true, logController: new LogController({ disableRequestLogging: true }) });
   app.get('/api/health', async () => healthResponseSchema.parse({ status: 'ok' }));
+  if (auth) {
+    app.route({
+      method: ['GET', 'POST'], url: '/api/auth/*',
+      async handler(request, reply) {
+        if (request.method === 'POST' && request.headers.origin && request.headers.origin !== new URL(baseURL).origin) {
+          return reply.code(403).send({ error: 'Forbidden origin' });
+        }
+        const headers = fromNodeHeaders(request.headers);
+        // Do not trust a client-supplied forwarding header for auth rate limits.
+        headers.set('x-forwarded-for', request.ip);
+        const url = new URL(request.url, baseURL);
+        const body = request.method === 'POST' && request.body !== undefined ? JSON.stringify(request.body) : undefined;
+        const response = await auth.handler(new Request(url, { method: request.method, headers, body }));
+        reply.status(response.status);
+        response.headers.forEach((value, key) => { if (key !== 'set-cookie') reply.header(key, value); });
+        const cookies = response.headers.getSetCookie();
+        if (cookies.length) reply.header('set-cookie', cookies);
+        return reply.send(response.body ? await response.text() : null);
+      },
+    });
+    app.get('/api/me', async (request, reply) => {
+      const session = await auth.api.getSession({ headers: fromNodeHeaders(request.headers) });
+      if (!session) return reply.code(401).send({ error: 'Unauthorized' });
+      return { id: session.user.id, name: session.user.name, email: session.user.email };
+    });
+  }
   return app;
 }

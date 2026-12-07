@@ -20,3 +20,4 @@ description: Carry an issue from baseline through tested candidate and independe
 When services share configurable connection settings, verify that the client or development proxy uses the same validated settings as the service, including a non-default configuration. For dependency overrides, run the affected integration path and a full dependency audit; document the reason and removal condition.
 For migration tooling, exercise generation and repeated application against a disposable real database, and check path handling on the supported local platform.
 Place transient integration fixtures outside linted and built source paths, and validate that concurrent checks do not scan files while they are being removed.
+For authentication handlers, exercise state-changing requests from an untrusted origin before and after a session exists; do not assume the provider enforces every endpoint's origin policy.
