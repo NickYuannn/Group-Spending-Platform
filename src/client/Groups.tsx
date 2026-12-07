@@ -1,4 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { createLatestOnly } from './latest.js';
 
 type Group = { id: string; name: string; ownerId: string };
 type Member = { id: string; name: string };
@@ -13,6 +14,8 @@ export function Groups({ userId }: { userId: string }) {
   const [token, setToken] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get('invite') ?? '');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const latest = useRef(createLatestOnly());
+  const selectedId = useRef<string | null>(null);
 
   async function listGroups() {
     const response = await fetch('/api/groups');
@@ -21,16 +24,22 @@ export function Groups({ userId }: { userId: string }) {
   }
   useEffect(() => { listGroups().catch(() => setError('Could not load your groups.')); }, []);
   async function select(group: Group) {
-    setError(''); setInviteLink(''); setSelected(group);
+    selectedId.current = group.id;
+    setError(''); setInviteLink(''); setSelected(group); setMembers([]); setInvites([]);
     try {
-      const response = await fetch(`/api/groups/${group.id}`);
-      if (!response.ok) throw new Error();
-      setMembers((await response.json()).members as Member[]);
-      if (group.ownerId === userId) {
-        const result = await fetch(`/api/groups/${group.id}/invitations`);
-        if (!result.ok) throw new Error();
-        setInvites((await result.json()).invitations as Invite[]);
-      } else setInvites([]);
+      const data = await latest.current(async () => {
+        const response = await fetch(`/api/groups/${group.id}`);
+        if (!response.ok) throw new Error();
+        const members = (await response.json()).members as Member[];
+        let invitations: Invite[] = [];
+        if (group.ownerId === userId) {
+          const result = await fetch(`/api/groups/${group.id}/invitations`);
+          if (!result.ok) throw new Error();
+          invitations = (await result.json()).invitations as Invite[];
+        }
+        return { members, invitations };
+      });
+      if (data) { setMembers(data.members); setInvites(data.invitations); }
     } catch { setMembers([]); setInvites([]); setError('Could not load this group.'); }
   }
   async function create(event: FormEvent<HTMLFormElement>) {
@@ -61,7 +70,10 @@ export function Groups({ userId }: { userId: string }) {
       const result = await fetch(`/api/groups/${selected.id}/invitations`, { method: 'POST' });
       if (!result.ok) throw new Error();
       const invitation = await result.json() as { link: string };
-      await select(selected); setInviteLink(invitation.link);
+      if (selectedId.current === selected.id) {
+        await select(selected);
+        if (selectedId.current === selected.id) setInviteLink(invitation.link);
+      }
     } catch { setError('Could not create the invitation.'); }
     finally { setBusy(false); }
   }
@@ -71,7 +83,7 @@ export function Groups({ userId }: { userId: string }) {
     try {
       const result = await fetch(`/api/groups/${selected.id}/invitations/${id}`, { method: 'DELETE' });
       if (!result.ok) throw new Error();
-      await select(selected);
+      if (selectedId.current === selected.id) await select(selected);
     } catch { setError('Could not revoke the invitation.'); }
     finally { setBusy(false); }
   }

@@ -78,4 +78,20 @@ describe('groups and invitations', () => {
     expect(results.map(result => result.statusCode).sort()).toEqual([200, 409]);
     expect((await pool.query('SELECT count(*)::int AS count FROM "membership" WHERE "groupId" = $1', [groupId])).rows[0].count).toBe(3);
   });
+  it('rejects an invitation that expires while acceptance waits for a database lock', async () => {
+    const owner = await signup(8);
+    const invitee = await signup(9);
+    const group = await app.inject({ method: 'POST', url: '/api/groups', headers: { cookie: owner, origin: baseURL }, payload: { name: 'Expiry race' } });
+    const issued = await app.inject({ method: 'POST', url: `/api/groups/${group.json().id}/invitations`, headers: { cookie: owner, origin: baseURL } });
+    await pool.query('UPDATE "invitation" SET "expiresAt" = NOW() + INTERVAL \'1 second\' WHERE id = $1', [issued.json().id]);
+    const locker = await pool.connect();
+    try {
+      await locker.query('BEGIN');
+      await locker.query('SELECT id FROM "invitation" WHERE id = $1 FOR UPDATE', [issued.json().id]);
+      const pending = app.inject({ method: 'POST', url: '/api/invitations/accept', headers: { cookie: invitee, origin: baseURL }, payload: { token: tokenFrom(issued.json().link) } });
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      await locker.query('COMMIT');
+      expect((await pending).statusCode).toBe(409);
+    } finally { await locker.query('ROLLBACK'); locker.release(); }
+  }, 10000);
 });

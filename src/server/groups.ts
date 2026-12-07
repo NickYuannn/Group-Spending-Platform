@@ -95,7 +95,9 @@ export function registerGroups(app: FastifyInstance, auth: Auth, pool: Pool, bas
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const invitation = await client.query('UPDATE "invitation" SET "acceptedAt" = NOW(), "acceptedBy" = $1 WHERE "tokenHash" = $2 AND "acceptedAt" IS NULL AND "revokedAt" IS NULL AND "expiresAt" > NOW() RETURNING "groupId"', [userId, hashToken(input.data.token)]);
+      const locked = await client.query('SELECT id FROM "invitation" WHERE "tokenHash" = $1 FOR UPDATE', [hashToken(input.data.token)]);
+      if (!locked.rowCount) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Invitation unavailable' }); }
+      const invitation = await client.query('UPDATE "invitation" SET "acceptedAt" = clock_timestamp(), "acceptedBy" = $1 WHERE id = $2 AND "acceptedAt" IS NULL AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp() RETURNING "groupId"', [userId, locked.rows[0].id]);
       if (!invitation.rowCount) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Invitation unavailable' }); }
       const groupId = invitation.rows[0].groupId;
       const joined = await client.query('INSERT INTO "membership" ("groupId", "userId") VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING "groupId"', [groupId, userId]);
