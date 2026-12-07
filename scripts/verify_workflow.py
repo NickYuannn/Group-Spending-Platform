@@ -11,8 +11,18 @@ def main():
         assert "Trigger:" in text and "Inputs:" in text and "Exit:" in text and "Example:" in text
     broken = lambda total: [total // 2, total // 2]
     fixed = lambda total: [total // 2, total - total // 2]
-    assert sum(broken(5)) != 5, "demonstration must reproduce the defect"
-    assert sum(fixed(5)) == 5
+    def regression(allocate):
+        assert sum(allocate(5)) == 5, "allocation must preserve all cents"
+
+    try:
+        regression(broken)
+    except AssertionError as error:
+        assert str(error) == "allocation must preserve all cents"
+        print("Before fix: regression failed for the intended reason.")
+    else:
+        raise AssertionError("broken implementation unexpectedly passed")
+    regression(fixed)
+    print("After fix: the same regression passed.")
     approved_sha, candidate_sha = "candidate-a", "candidate-a"
     assert approved_sha == candidate_sha
     candidate_sha = "candidate-b"
