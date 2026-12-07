@@ -33,6 +33,8 @@ Keep approval, pricing arithmetic, permissions and funding rules deterministic o
 
 Application scaffolding has not yet been created. Setup commands and environment variable documentation will be added with the foundation implementation. Do not use real financial credentials in the sandbox.
 
+Developers and coding agents should start with [AGENTS.md](AGENTS.md) and the [workflow and skill onboarding guide](docs/workflow.md). Lessons are recorded in [docs/lessons.md](docs/lessons.md). The review and merge gates described there are currently instruction-only.
+
 ## Development roadmap
 
 1. Foundation: authentication, groups and invitations.
