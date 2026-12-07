@@ -1,6 +1,6 @@
 # Developer workflow and onboarding
 
-Read `AGENTS.md`, the issue, PRD, relevant contracts and `docs/lessons.md`. Confirm issue dependencies and baseline checks, and work on a dedicated branch or worktree. This repository has no application dependencies or test suite yet; record actual baseline commands and failures on each issue.
+Read `AGENTS.md`, the issue, PRD, relevant contracts and `docs/lessons.md`. Confirm issue dependencies and baseline checks, and work on a dedicated branch or worktree. Record actual baseline commands and failures on each issue.
 
 ## Skill discovery
 
@@ -19,3 +19,7 @@ Include in the PR: issue link; behavior and scope; baseline and test commands/re
 Run `python scripts/verify_workflow.py` for a structural check and a small regression/review-loop demonstration. The demonstration verifies its intentionally broken behavior fails, its corrected behavior passes, and a changed SHA invalidates approval; it does not prove that human or agent instructions are followed. Review, human authorization and policy gates are currently instruction-only. No CI or branch protection is asserted active.
 
 For #1, add CI to run the actual lint, type, unit, integration and relevant workflow checks on PRs; configure branch protection or rulesets to require successful checks and human review, prevent bypass and direct merges as appropriate, and validate these settings with an authorized repository administrator. Design a machine-verifiable SHA-bound independent-review gate before claiming it is enforced. Until verified, report these as planned controls.
+
+### Proposed SHA-bound review gate
+
+A future trusted GitHub App could record a reviewer verdict against the repository, PR number, base SHA, and exact head SHA after checking that the reviewer is authorized and distinct from the author. It would publish a required check for that head SHA only after an approval; a new head or changed base would require a new verdict. The app's identity, permissions and signing keys must be protected, and ordinary PR authors must not be able to forge its check or change its policy. The required check and human review must be enforced by a repository rule that prevents unauthorized bypass. Independently test invalidation on a new commit, author self-approval, unauthorized reviewers and rule bypass before claiming this gate is active. This is a design, not an implemented or verified enforcement mechanism; use only an approved zero-cost solution.
