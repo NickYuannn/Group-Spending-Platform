@@ -1,0 +1,77 @@
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildApp } from './app.js';
+import { createAuth } from './auth.js';
+
+const databaseURL = process.env.DATABASE_URL;
+if (!databaseURL) throw new Error('DATABASE_URL is required for proposal integration tests');
+const pool = new pg.Pool({ connectionString: databaseURL });
+const baseURL = 'http://localhost:5173';
+const app = buildApp(createAuth(pool, { baseURL, secret: 'test-only-secret-123456789012345678901234567890' }), baseURL, pool);
+const users: string[] = [];
+
+async function signup(index: number) {
+  const email = `proposal-${randomUUID()}@example.test`;
+  const response = await app.inject({ method: 'POST', url: '/api/auth/sign-up/email', remoteAddress: `192.0.2.${index + 100}`, headers: { origin: baseURL }, payload: { email, name: `Person ${index}`, password: 'correct-horse-battery-staple' } });
+  expect(response.statusCode).toBe(200);
+  const id = response.json().user.id as string;
+  users.push(id);
+  const values = response.headers['set-cookie'];
+  const cookies = Array.isArray(values) ? values : [String(values ?? '')];
+  const cookie = cookies.find(value => value.includes('session_token='));
+  if (!cookie) throw new Error('Missing session cookie');
+  return { id, cookie: cookie.split(';')[0] };
+}
+
+describe('purchase proposals', () => {
+  beforeAll(async () => { await app.ready(); });
+  afterAll(async () => {
+    if (users.length) {
+      await pool.query('DELETE FROM "proposal" WHERE "createdBy" = ANY($1::text[])', [users]);
+      await pool.query('DELETE FROM "group" WHERE "ownerId" = ANY($1::text[])', [users]);
+      await pool.query('DELETE FROM "user" WHERE id = ANY($1::text[])', [users]);
+    }
+    await app.close(); await pool.end();
+  });
+  it('enforces membership, persists immutable revisions and rejects concurrent stale edits', async () => {
+    const [owner, member, outsider] = await Promise.all([0, 1, 2].map(signup));
+    const headers = { cookie: owner.cookie, origin: baseURL };
+    const group = await app.inject({ method: 'POST', url: '/api/groups', headers, payload: { name: 'Proposal group' } });
+    const groupId = group.json().id as string;
+    await pool.query('INSERT INTO "membership" ("groupId", "userId") VALUES ($1, $2)', [groupId, member.id]);
+    const draft = { item: 'Microwave', budgetCents: 12000, requirements: 'Compact', productUrl: null, totalCents: null, participantIds: [owner.id, member.id] };
+    const createUrl = `/api/groups/${groupId}/proposals`;
+    expect((await app.inject({ method: 'POST', url: createUrl, payload: draft })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: createUrl, headers: { cookie: outsider.cookie }, payload: draft })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: createUrl, headers: { cookie: owner.cookie, origin: 'https://attacker.invalid' }, payload: draft })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: createUrl, headers, payload: { ...draft, participantIds: [outsider.id] } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: createUrl, headers, payload: { ...draft, budgetCents: -1 } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: createUrl, headers, payload: { ...draft, productUrl: 'javascript:alert(1)' } })).statusCode).toBe(400);
+    const created = await app.inject({ method: 'POST', url: createUrl, headers, payload: draft });
+    expect(created.statusCode).toBe(201);
+    const id = created.json().id as string;
+    const proposalUrl = `/api/proposals/${id}`;
+    expect((await app.inject({ method: 'GET', url: proposalUrl, headers: { cookie: outsider.cookie } })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: createUrl, headers: { cookie: outsider.cookie } })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: `${proposalUrl}/submit`, headers, payload: { expectedVersion: 1 } })).statusCode).toBe(400);
+    const edit = (item: string) => app.inject({ method: 'PUT', url: `${proposalUrl}/draft`, headers, payload: { ...draft, item, expectedVersion: 1 } });
+    const edits = await Promise.all([edit('Option A'), edit('Option B')]);
+    expect(edits.map(result => result.statusCode).sort()).toEqual([200, 409]);
+    const before = await app.inject({ method: 'GET', url: proposalUrl, headers: { cookie: member.cookie } });
+    expect(before.json().versions).toHaveLength(2);
+    expect(before.json().versions[0]).toMatchObject({ version: 1, item: 'Microwave', budgetCents: 12000, totalCents: null, currency: 'USD' });
+    const revised = { ...draft, item: 'Selected microwave', productUrl: 'https://merchant.example/item', totalCents: 10000, expectedVersion: 2 };
+    expect((await app.inject({ method: 'PUT', url: `${proposalUrl}/draft`, headers, payload: revised })).statusCode).toBe(200);
+    const submit = () => app.inject({ method: 'POST', url: `${proposalUrl}/submit`, headers, payload: { expectedVersion: 3 } });
+    expect((await Promise.all([submit(), submit()])).map(result => result.statusCode).sort()).toEqual([200, 409]);
+    expect((await app.inject({ method: 'PUT', url: `${proposalUrl}/draft`, headers, payload: { ...revised, expectedVersion: 4 } })).statusCode).toBe(409);
+    const detail = await app.inject({ method: 'GET', url: proposalUrl, headers: { cookie: member.cookie } });
+    expect(detail.json().proposal).toMatchObject({ status: 'NEGOTIATING', currentVersion: 4 });
+    expect(detail.json().versions).toHaveLength(4);
+    expect(detail.json().versions[2]).toMatchObject({ version: 3, item: 'Selected microwave', totalCents: 10000 });
+    expect(detail.json().versions[3]).toMatchObject({ version: 4, item: 'Selected microwave', totalCents: 10000 });
+    expect(detail.json().versions[3].participantIds.sort()).toEqual([owner.id, member.id].sort());
+    expect((await app.inject({ method: 'GET', url: createUrl, headers })).json().proposals).toHaveLength(1);
+  });
+});

@@ -1,4 +1,4 @@
-import { boolean, index, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
+import { boolean, index, integer, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 
 export const user = pgTable('user', {
   id: text('id').primaryKey(), name: text('name').notNull(),
@@ -46,3 +46,31 @@ export const invitation = pgTable('invitation', {
   acceptedAt: timestamp('acceptedAt', { withTimezone: true }),
   acceptedBy: text('acceptedBy').references(() => user.id),
 }, table => [index('invitation_group_idx').on(table.groupId)]);
+
+export const proposal = pgTable('proposal', {
+  id: text('id').primaryKey(),
+  groupId: text('groupId').notNull().references(() => group.id),
+  createdBy: text('createdBy').notNull().references(() => user.id),
+  status: text('status').notNull().default('DRAFT'),
+  currentVersion: integer('currentVersion').notNull(),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [index('proposal_group_idx').on(table.groupId)]);
+
+export const proposalVersion = pgTable('proposal_version', {
+  id: text('id').primaryKey(),
+  proposalId: text('proposalId').notNull().references(() => proposal.id, { onDelete: 'cascade' }),
+  version: integer('version').notNull(),
+  item: text('item').notNull(),
+  budgetCents: integer('budgetCents').notNull(),
+  requirements: text('requirements').notNull(),
+  productUrl: text('productUrl'),
+  totalCents: integer('totalCents'),
+  currency: text('currency').notNull().default('USD'),
+  createdBy: text('createdBy').notNull().references(() => user.id),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [uniqueIndex('proposal_version_number_idx').on(table.proposalId, table.version)]);
+
+export const proposalParticipant = pgTable('proposal_participant', {
+  versionId: text('versionId').notNull().references(() => proposalVersion.id, { onDelete: 'cascade' }),
+  userId: text('userId').notNull().references(() => user.id),
+}, table => [uniqueIndex('proposal_participant_idx').on(table.versionId, table.userId)]);
