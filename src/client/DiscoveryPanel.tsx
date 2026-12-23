@@ -247,6 +247,7 @@ export function DiscoveryPanel({
                   type="button"
                   className={compareIds.includes(offer.id) ? 'ghost-button ghost-button-active' : 'ghost-button'}
                   aria-pressed={compareIds.includes(offer.id)}
+                  disabled={!compareIds.includes(offer.id) && compareIds.length >= 4}
                   onClick={() => toggleCompare(offer.id)}
                 >
                   {compareIds.includes(offer.id) ? 'In compare' : 'Compare'}
@@ -259,15 +260,15 @@ export function DiscoveryPanel({
     )}
 
     {comparedOffers.length >= 2 && (
-      <div className="compare-panel space-y-4" aria-labelledby={`${searchInputId}-compare-heading`}>
+      <section className="compare-panel space-y-4" aria-labelledby={`${searchInputId}-compare-heading`}>
         <div className="discovery-header">
           <h4 id={`${searchInputId}-compare-heading`} className="discovery-heading">Side-by-side comparison ({comparedOffers.length})</h4>
           <button type="button" className="text-button" onClick={() => setCompareIds([])}>Clear comparison</button>
         </div>
-        <p className="prompt-muted">Deterministic budget and keyword check only — no AI, not verified specs, and cannot approve spending.</p>
+        <p className="prompt-muted">Deterministic budget and keyword check only — no AI, not verified specs, and cannot approve spending.{compareIds.length >= 4 ? ' Maximum of 4 offers selected.' : ''}</p>
         <div className="fee-row">
           <label className="block">
-            Budget ($)
+            Comparison budget ($)
             <input inputMode="decimal" value={compareBudget} onChange={event => setCompareBudget(event.target.value)} placeholder="105.00" />
           </label>
           <label className="block">
@@ -302,7 +303,7 @@ export function DiscoveryPanel({
             </div>;
           })}
         </div>
-      </div>
+      </section>
     )}
 
     {result && result.offers.length > 0 && (

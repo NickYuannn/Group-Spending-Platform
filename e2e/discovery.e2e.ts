@@ -59,7 +59,7 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
       await compareButtons.nth(0).click();
       await compareButtons.nth(0).click();
       await expect(alice.getByRole('heading', { name: /Side-by-side comparison \(2\)/ })).toBeVisible();
-      await alice.getByLabel('Budget ($)').fill('105.00');
+      await alice.getByLabel('Comparison budget ($)').fill('105.00');
       await alice.getByLabel('Requirements keywords').fill('compact stainless');
       await expect(alice.getByText('Under budget by $5.00')).toBeVisible();
       await expect(alice.getByText('Over budget by at least $4.00 (plus unknown fees)')).toBeVisible();

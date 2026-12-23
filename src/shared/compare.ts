@@ -1,3 +1,4 @@
+import { MAX_CENTS } from './allocation.js';
 import { knownOfferSubtotalCents, type ProductOffer } from './discovery.js';
 
 export type BudgetFit =
@@ -57,7 +58,7 @@ export function compareOfferToCriteria(
   let budgetFit: BudgetFit;
   if (budgetCents === null) {
     budgetFit = { status: 'no_budget' };
-  } else if (!hasUnknownFees && allInCents === null) {
+  } else if (!Number.isSafeInteger(knownCents) || knownCents > MAX_CENTS) {
     budgetFit = { status: 'unsupported_amount' };
   } else if (hasUnknownFees) {
     budgetFit = knownCents > budgetCents

@@ -62,5 +62,19 @@ describe('deterministic offer comparison', () => {
     const huge: ProductOffer = { ...baseOffer, priceCents: 2147483647, shipping: { status: 'known', cents: 1 }, tax: { status: 'known', cents: 0 } };
     const result = compareOfferToCriteria(huge, 10000, '');
     expect(result.budgetFit).toEqual({ status: 'unsupported_amount' });
+
+    const hugeUnknown: ProductOffer = { ...baseOffer, priceCents: Number.MAX_SAFE_INTEGER, shipping: { status: 'known', cents: 10 }, tax: { status: 'unknown' } };
+    expect(compareOfferToCriteria(hugeUnknown, 10000, '').budgetFit).toEqual({ status: 'unsupported_amount' });
+  });
+
+  it('handles no_budget, equal-subtotal unknown fees, and exact freshness boundaries', () => {
+    expect(compareOfferToCriteria(baseOffer, null, '').budgetFit).toEqual({ status: 'no_budget' });
+    const equalKnown: ProductOffer = { ...baseOffer, priceCents: 9000, shipping: { status: 'known', cents: 0 }, tax: { status: 'unknown' } };
+    expect(compareOfferToCriteria(equalKnown, 9000, '').budgetFit).toEqual({ status: 'unknown_fees', knownCents: 9000 });
+    expect(compareOfferToCriteria(baseOffer, null, '', Date.parse('2026-12-20T18:00:00.000Z')).freshness.label).toBe('Observed today');
+    expect(compareOfferToCriteria(baseOffer, null, '', Date.parse('2026-12-21T12:00:00.000Z')).freshness.label).toBe('Observed 1 day ago');
+    expect(compareOfferToCriteria(baseOffer, null, '', Date.parse('2026-12-27T12:00:00.000Z')).freshness).toEqual({
+      ageDays: 7, stale: true, label: 'Observed 7 days ago — recheck price',
+    });
   });
 });
