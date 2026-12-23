@@ -1,10 +1,18 @@
 # Shopping discovery
 
-Issue #8 implements the shopping provider and authenticated API. It does not add a discovery screen or connect offers to proposals yet.
+Milestone 3 combines the shopping provider and authenticated discovery API (issue #8) with immutable `product_offer` snapshots attached to `proposal_version`, a top-level **Discover products → Send to group** workflow, and a reusable discovery/manual-entry panel inside proposals.
 
 ## Selected source and permission
 
-The first source is an **operator-supplied local catalog**, not a live merchant search service. No scraping, paid API, account, billing activation, or network fetch is used. There are no bundled product offers. Without a populated, permitted catalog, search returns `unconfigured` with no offers and manual entry remains available. Live product coverage still depends on obtaining a permitted catalog from a merchant or another rights holder.
+The first source is an **operator-supplied local catalog**, not a live merchant search service. No scraping, paid API, account, billing activation, or network fetch is used. Without a configured catalog, search returns `unconfigured` with no offers and manual entry remains available. Live product coverage still depends on obtaining a permitted catalog from a merchant or another rights holder. Do not import or commit scraped or unlicensed major-retailer data.
+
+For local testing and demos, an **opt-in** synthetic catalog is provided at `docs/examples/demo-catalog.example.json` (using `.example` URLs and clearly labeled `"Demo catalog (synthetic test data — NOT real offers)"`). It is never loaded automatically. In Docker development, enable it by adding one line to your private `.env.docker` and restarting:
+
+```env
+DISCOVERY_CATALOG_PATH=/app/docs/examples/demo-catalog.example.json
+```
+
+Remove or blank that line to verify the honest `unconfigured` fallback. To use a private permitted catalog in Docker, bind-mount the file into the `app` container (outside version control) and point `DISCOVERY_CATALOG_PATH` to the mounted path.
 
 Set `DISCOVERY_CATALOG_PATH` to a UTF-8 JSON file before starting the API. Relative paths resolve from the API process working directory. Restart after changing the catalog. An invalid or unreadable configured catalog fails startup. Keep private catalogs outside version control. The operator must confirm the right to use and display each entry; the permission declaration records this decision and does not itself grant rights. Do not import scraped or unlicensed merchant data.
 

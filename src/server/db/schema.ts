@@ -1,4 +1,5 @@
-import { boolean, index, integer, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
+import { boolean, check, index, integer, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 
 export const user = pgTable('user', {
   id: text('id').primaryKey(), name: text('name').notNull(),
@@ -56,6 +57,36 @@ export const proposal = pgTable('proposal', {
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [index('proposal_group_idx').on(table.groupId)]);
 
+export const productOffer = pgTable('product_offer', {
+  id: text('id').primaryKey(),
+  proposalId: text('proposalId').notNull().references(() => proposal.id, { onDelete: 'cascade' }),
+  externalId: text('externalId'),
+  title: text('title').notNull(),
+  merchant: text('merchant').notNull(),
+  url: text('url').notNull(),
+  priceCents: integer('priceCents').notNull(),
+  currency: text('currency').notNull().default('USD'),
+  shippingStatus: text('shippingStatus').notNull(),
+  shippingCents: integer('shippingCents'),
+  taxStatus: text('taxStatus').notNull(),
+  taxCents: integer('taxCents'),
+  observedAt: timestamp('observedAt', { withTimezone: true }).notNull(),
+  retrievedAt: timestamp('retrievedAt', { withTimezone: true }).notNull(),
+  provenanceKind: text('provenanceKind').notNull(),
+  sourceName: text('sourceName').notNull(),
+  sourceUrl: text('sourceUrl').notNull(),
+  verified: boolean('verified').notNull().default(false),
+  createdBy: text('createdBy').notNull().references(() => user.id),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  index('product_offer_proposal_idx').on(table.proposalId),
+  check('product_offer_currency_chk', sql`${table.currency} = 'USD'`),
+  check('product_offer_price_chk', sql`${table.priceCents} >= 0`),
+  check('product_offer_shipping_chk', sql`${table.shippingStatus} IN ('known', 'unknown') AND ((${table.shippingStatus} = 'known' AND ${table.shippingCents} IS NOT NULL AND ${table.shippingCents} >= 0) OR (${table.shippingStatus} = 'unknown' AND ${table.shippingCents} IS NULL))`),
+  check('product_offer_tax_chk', sql`${table.taxStatus} IN ('known', 'unknown') AND ((${table.taxStatus} = 'known' AND ${table.taxCents} IS NOT NULL AND ${table.taxCents} >= 0) OR (${table.taxStatus} = 'unknown' AND ${table.taxCents} IS NULL))`),
+  check('product_offer_provenance_chk', sql`${table.provenanceKind} IN ('catalog', 'manual') AND ${table.verified} = false`),
+]);
+
 export const proposalVersion = pgTable('proposal_version', {
   id: text('id').primaryKey(),
   proposalId: text('proposalId').notNull().references(() => proposal.id, { onDelete: 'cascade' }),
@@ -68,6 +99,7 @@ export const proposalVersion = pgTable('proposal_version', {
   currency: text('currency').notNull().default('USD'),
   allocationMode: text('allocationMode'),
   buyerId: text('buyerId').references(() => user.id),
+  offerId: text('offerId').references(() => productOffer.id),
   createdBy: text('createdBy').notNull().references(() => user.id),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [uniqueIndex('proposal_version_number_idx').on(table.proposalId, table.version)]);

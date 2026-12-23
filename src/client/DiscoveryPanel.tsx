@@ -1,0 +1,274 @@
+import { useId, useRef, useState, type FormEvent } from 'react';
+import { knownOfferSubtotalCents, type Fee, type ManualOffer, type OfferSelection, type ProductOffer } from '../shared/discovery.js';
+import { createLatestOnly } from './latest.js';
+
+export type DiscoveryResponse = {
+  status: 'ok' | 'unconfigured' | 'timeout' | 'rate_limited' | 'unavailable';
+  offers: ProductOffer[];
+  manualFallback: true;
+  retryAfterSeconds?: number;
+};
+
+export function parseDollarCents(value: FormDataEntryValue | null, optional = false): number | null {
+  const text = String(value ?? '').trim();
+  if (!text && optional) return null;
+  if (!/^\d+(\.\d{1,2})?$/.test(text)) throw new Error('Enter a nonnegative dollar amount with at most two decimal places.');
+  const [whole, fraction = ''] = text.split('.');
+  const amount = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+  if (!Number.isSafeInteger(amount) || amount > 2147483647) throw new Error('Amount is too large.');
+  return amount;
+}
+
+export function formatDollars(value: number | null | undefined): string {
+  return value == null ? '' : (value / 100).toFixed(2);
+}
+
+export function formatFee(label: string, fee: Fee): string {
+  return fee.status === 'known' ? `${label}: $${formatDollars(fee.cents)}` : `${label}: Unknown`;
+}
+
+export function describeOfferTotal(offer: Pick<ManualOffer, 'priceCents' | 'shipping' | 'tax'>): string {
+  const { knownCents, hasUnknownFees, allInCents } = knownOfferSubtotalCents(offer);
+  if (allInCents !== null) return `Estimated all-in: $${formatDollars(allInCents)}`;
+  if (hasUnknownFees) return `Known subtotal: $${formatDollars(knownCents)} (not an all-in total — includes unknown fees)`;
+  return `Known subtotal: $${formatDollars(knownCents)} (exceeds supported USD limit)`;
+}
+
+export function buildManualOfferPayload(form: FormData): ManualOffer {
+  const shippingStatus = form.get('manualShippingStatus') === 'known' ? 'known' : 'unknown';
+  const taxStatus = form.get('manualTaxStatus') === 'known' ? 'known' : 'unknown';
+  const priceCents = parseDollarCents(form.get('manualPrice'));
+  if (priceCents === null) throw new Error('Enter an item price.');
+  const shipping: Fee = shippingStatus === 'known'
+    ? { status: 'known', cents: parseDollarCents(form.get('manualShippingCents')) ?? 0 }
+    : { status: 'unknown' };
+  const tax: Fee = taxStatus === 'known'
+    ? { status: 'known', cents: parseDollarCents(form.get('manualTaxCents')) ?? 0 }
+    : { status: 'unknown' };
+  return {
+    title: String(form.get('manualTitle') ?? '').trim(),
+    merchant: String(form.get('manualMerchant') ?? '').trim(),
+    url: String(form.get('manualUrl') ?? '').trim(),
+    priceCents,
+    currency: 'USD',
+    shipping,
+    tax,
+  };
+}
+
+export function statusMessage(result: DiscoveryResponse): string | null {
+  switch (result.status) {
+    case 'ok':
+      return result.offers.length === 0 ? 'No catalog matches found for this search. Try different keywords or enter an offer manually below.' : null;
+    case 'unconfigured':
+      return 'No product catalog is connected yet. Enter an offer manually below.';
+    case 'timeout':
+      return 'Search timed out. Try again or enter an offer manually below.';
+    case 'rate_limited':
+      return `Search is rate limited. Wait about ${result.retryAfterSeconds ?? 60} seconds before retrying, or enter an offer manually below.`;
+    case 'unavailable':
+      return 'Search is temporarily unavailable. Enter an offer manually below.';
+  }
+}
+
+export function OfferSummary({ offer, compact = false }: { offer: ProductOffer; compact?: boolean }) {
+  const kindLabel = offer.provenance.kind === 'catalog' ? 'Catalog' : 'User-entered estimate';
+  return <div className={compact ? 'offer-card offer-card-compact' : 'offer-card'}>
+    <div className="offer-card-header">
+      <p className="offer-title">{offer.title}</p>
+      <p className="offer-price">${formatDollars(offer.priceCents)}</p>
+    </div>
+    <p className="offer-meta">{offer.merchant} · {formatFee('Shipping', offer.shipping)} · {formatFee('Tax', offer.tax)}</p>
+    <p className="offer-meta">{describeOfferTotal(offer)}</p>
+    <p className="offer-provenance">{kindLabel} · Unverified · Source: {offer.provenance.sourceName}</p>
+    <p className="offer-meta">Observed: {new Date(offer.observedAt).toLocaleString()} · Retrieved: {new Date(offer.retrievedAt).toLocaleString()}</p>
+    <a className="offer-link underline" href={offer.url} target="_blank" rel="noreferrer">Open merchant page</a>
+  </div>;
+}
+
+export type SelectedOfferDraft = { selection: OfferSelection; preview: ProductOffer };
+
+export function DiscoveryPanel({
+  heading = 'Find a product',
+  actionLabel = 'Use this offer',
+  onSelectOffer,
+  defaultManualOpen = false,
+  initialManual,
+  groups,
+  selectedGroupId,
+  onSelectedGroupChange,
+}: {
+  heading?: string;
+  actionLabel?: string;
+  onSelectOffer: (chosen: SelectedOfferDraft) => void;
+  defaultManualOpen?: boolean;
+  initialManual?: ManualOffer | null;
+  groups?: { id: string; name: string }[];
+  selectedGroupId?: string;
+  onSelectedGroupChange?: (groupId: string) => void;
+}) {
+  const [query, setQuery] = useState('');
+  const [result, setResult] = useState<DiscoveryResponse | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [manualOpen, setManualOpen] = useState(defaultManualOpen || !!initialManual);
+  const [manualBusy, setManualBusy] = useState(false);
+  const [shippingStatus, setShippingStatus] = useState<'unknown' | 'known'>(initialManual?.shipping.status ?? 'unknown');
+  const [taxStatus, setTaxStatus] = useState<'unknown' | 'known'>(initialManual?.tax.status ?? 'unknown');
+  const [error, setError] = useState('');
+  const searchInputId = useId();
+  const latest = useRef(createLatestOnly());
+
+  async function search(event?: FormEvent<HTMLFormElement>) {
+    event?.preventDefault();
+    const trimmed = query.trim();
+    if (!trimmed) { setError('Enter a search query.'); return; }
+    setSearching(true); setError('');
+    try {
+      const data = await latest.current(async () => {
+        const response = await fetch(`/api/discovery?q=${encodeURIComponent(trimmed)}`);
+        if (!response.ok) throw new Error(response.status === 400 ? 'Enter a search query of 1–200 characters.' : 'Could not search offers. Try again or enter one manually.');
+        return await response.json() as DiscoveryResponse;
+      });
+      if (!data) return;
+      setResult(data);
+      if (data.status !== 'ok' || data.offers.length === 0) setManualOpen(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not search offers.');
+      setManualOpen(true);
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  async function submitManual(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    setManualBusy(true); setError('');
+    try {
+      const payload = buildManualOfferPayload(new FormData(formElement));
+      const response = await fetch('/api/discovery/manual', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!response.ok) throw new Error('Check your title, merchant, HTTPS URL, price, and known fees.');
+      const data = await response.json() as { offer: ProductOffer };
+      onSelectOffer({ selection: { source: 'manual', offer: payload }, preview: data.offer });
+      formElement.reset();
+      setShippingStatus('unknown');
+      setTaxStatus('unknown');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not save the manual offer.');
+    } finally {
+      setManualBusy(false);
+    }
+  }
+
+  const notice = result ? statusMessage(result) : null;
+  const hasGroupPicker = groups !== undefined;
+  const canSendToGroup = !hasGroupPicker || (groups.length > 0 && !!selectedGroupId);
+
+  return <div className="discovery-panel space-y-4">
+    <div className="discovery-header">
+      <h3 className="discovery-heading">{heading}</h3>
+      <button type="button" className="underline" onClick={() => setManualOpen(open => !open)}>
+        {manualOpen ? 'Hide manual entry' : 'Enter offer manually'}
+      </button>
+    </div>
+
+    <form className="discovery-search-form flex flex-wrap gap-2" onSubmit={search}>
+      <label className="sr-only" htmlFor={searchInputId}>Search products</label>
+      <input
+        id={searchInputId}
+        className="min-w-0 flex-1 rounded border p-2"
+        value={query}
+        onChange={event => setQuery(event.target.value)}
+        placeholder="Search catalog (e.g. microwave, toaster)"
+        maxLength={200}
+      />
+      <button type="submit" className="discovery-button rounded bg-slate-900 px-4 py-2 text-white disabled:opacity-50" disabled={searching}>
+        {searching ? 'Searching…' : 'Search'}
+      </button>
+    </form>
+
+    {hasGroupPicker && groups.length > 0 && (
+      <label className="group-target-label">
+        Send selected offer to group
+        <select
+          className="rounded border p-2"
+          value={selectedGroupId ?? ''}
+          onChange={event => onSelectedGroupChange?.(event.target.value)}
+        >
+          {groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
+        </select>
+      </label>
+    )}
+    {hasGroupPicker && groups.length === 0 && (
+      <p className="status-note">Create or join a group below to send an offer for bargaining and splitting.</p>
+    )}
+
+    {notice && <p className="status-note" role="status">{notice}</p>}
+
+    {result && result.offers.length > 0 && (
+      <ul className="offer-list space-y-3">
+        {result.offers.map(offer => (
+          <li key={offer.id} className="offer-list-item">
+            <OfferSummary offer={offer} />
+            <div className="offer-actions">
+              <button
+                type="button"
+                className="discovery-button rounded bg-slate-900 px-3 py-2 text-white disabled:opacity-50"
+                onClick={() => onSelectOffer({ selection: { source: 'catalog', offerId: offer.id }, preview: offer })}
+              >
+                {canSendToGroup ? actionLabel : 'Save offer & create group'}
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    )}
+
+    {result && result.offers.length > 0 && (
+      <p className="status-note">Recheck price, availability, shipping, and tax with the merchant before approving.</p>
+    )}
+
+    {manualOpen && (
+      <form className="manual-offer-form space-y-3" onSubmit={submitManual}>
+        <h4 className="font-medium">Enter an offer manually (unverified estimate)</h4>
+        <label className="block">Title<input name="manualTitle" required maxLength={200} defaultValue={initialManual?.title ?? ''} placeholder="Compact microwave" /></label>
+        <label className="block">Merchant<input name="manualMerchant" required maxLength={100} defaultValue={initialManual?.merchant ?? ''} placeholder="Store name" /></label>
+        <label className="block">HTTPS product URL<input name="manualUrl" type="url" required maxLength={2048} defaultValue={initialManual?.url ?? ''} placeholder="https://merchant.example/item" /></label>
+        <label className="block">Item price ($)<input name="manualPrice" inputMode="decimal" required defaultValue={formatDollars(initialManual?.priceCents)} placeholder="99.99" /></label>
+        <div className="fee-row">
+          <label className="block">
+            Shipping
+            <select name="manualShippingStatus" value={shippingStatus} onChange={event => setShippingStatus(event.target.value as 'unknown' | 'known')}>
+              <option value="unknown">Unknown</option>
+              <option value="known">Known amount</option>
+            </select>
+          </label>
+          {shippingStatus === 'known' && (
+            <label className="block">Shipping ($)<input name="manualShippingCents" inputMode="decimal" required defaultValue={initialManual?.shipping.status === 'known' ? formatDollars(initialManual.shipping.cents) : ''} placeholder="0.00" /></label>
+          )}
+        </div>
+        <div className="fee-row">
+          <label className="block">
+            Tax
+            <select name="manualTaxStatus" value={taxStatus} onChange={event => setTaxStatus(event.target.value as 'unknown' | 'known')}>
+              <option value="unknown">Unknown</option>
+              <option value="known">Known amount</option>
+            </select>
+          </label>
+          {taxStatus === 'known' && (
+            <label className="block">Tax ($)<input name="manualTaxCents" inputMode="decimal" required defaultValue={initialManual?.tax.status === 'known' ? formatDollars(initialManual.tax.cents) : ''} placeholder="0.00" /></label>
+          )}
+        </div>
+        <button type="submit" className="discovery-button rounded bg-slate-900 px-3 py-2 text-white disabled:opacity-50" disabled={manualBusy}>
+          {manualBusy ? 'Checking…' : canSendToGroup ? actionLabel : 'Save offer & create group'}
+        </button>
+      </form>
+    )}
+
+    {error && <p className="text-red-700" role="alert">{error}</p>}
+  </div>;
+}

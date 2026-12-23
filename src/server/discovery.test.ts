@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { catalogSchema, manualOfferSchema } from '../shared/discovery.js';
+import { catalogSchema, knownOfferSubtotalCents, manualOfferSchema } from '../shared/discovery.js';
 import { catalogProvider, DiscoveryService, loadCatalog, ProviderRateLimitError, type ShoppingProvider } from './discovery.js';
 import { buildApp } from './app.js';
 import type { Auth } from './auth.js';
@@ -63,6 +63,34 @@ describe('permitted catalog discovery', () => {
     expect((await service.search('microwave')).status).toBe('unavailable');
     provider.search = async () => [{ ...entry, observedAt: '2030-01-01T00:00:00.000Z' }];
     expect((await service.search('microwave')).status).toBe('unavailable');
+  });
+  it('resolves catalog offers by ID, guards integer overflow, and never turns unknown fees into zero', async () => {
+    const service = new DiscoveryService(catalogProvider(catalog), 3000, now);
+    const resolved = await service.resolveCatalogOffer(entry.id);
+    expect(resolved).toEqual({
+      status: 'ok',
+      offer: { ...manual, id: entry.id, externalId: entry.id, observedAt: entry.observedAt, retrievedAt: now().toISOString(), provenance: { kind: 'catalog', sourceName: catalog.sourceName, sourceUrl: entry.sourceUrl, verified: false } },
+    });
+    expect(await service.resolveCatalogOffer('missing-id')).toEqual({ status: 'not_found' });
+    expect(await new DiscoveryService().resolveCatalogOffer(entry.id)).toEqual({ status: 'unconfigured' });
+    const hugeService = new DiscoveryService(catalogProvider({ ...catalog, offers: [{ ...entry, id: 'huge', priceCents: 2147483648 }] }), 3000, now);
+    expect(await hugeService.resolveCatalogOffer('huge')).toEqual({ status: 'invalid_amount' });
+    expect(knownOfferSubtotalCents({ priceCents: 10000, shipping: { status: 'known', cents: 500 }, tax: { status: 'unknown' } })).toEqual({
+      knownCents: 10500, hasUnknownFees: true, allInCents: null,
+    });
+    expect(knownOfferSubtotalCents({ priceCents: 2147483647, shipping: { status: 'known', cents: 1 }, tax: { status: 'known', cents: 0 } })).toEqual({
+      knownCents: 2147483648, hasUnknownFees: false, allInCents: null,
+    });
+  });
+  it('validates the opt-in synthetic demo catalog file', async () => {
+    const provider = await loadCatalog('docs/examples/demo-catalog.example.json');
+    expect(provider).toBeDefined();
+    expect(provider?.sourceName).toContain('synthetic test data');
+    const results = await new DiscoveryService(provider, 3000, () => new Date('2026-12-23T12:00:00.000Z')).search('microwave');
+    expect(results.status).toBe('ok');
+    expect(results.offers.length).toBeGreaterThanOrEqual(2);
+    expect(results.offers.every(offer => new URL(offer.url).hostname.endsWith('.example'))).toBe(true);
+    expect(results.offers.every(offer => offer.provenance.verified === false)).toBe(true);
   });
 });
 describe('discovery API', () => {

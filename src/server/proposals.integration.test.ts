@@ -3,6 +3,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
 import { createAuth } from './auth.js';
+import { catalogProvider, DiscoveryService } from './discovery.js';
 
 const databaseURL = process.env.DATABASE_URL;
 if (!databaseURL) throw new Error('DATABASE_URL is required for proposal integration tests');
@@ -137,5 +138,109 @@ describe('purchase proposals', () => {
     for (const index of [0, 2, 3]) expect(detail.versions[index].allocation).toEqual({ mode: 'custom', shares: expect.arrayContaining(shares) });
     expect(detail.versions[1].allocation.mode).toBe('equal');
     expect(detail.versions[1].allocation.shares.map((share: { amountCents: number }) => share.amountCents)).toEqual([51, 50]);
+  });
+  it('persists server-verified catalog and manual offer snapshots, isolates proposals, and avoids orphan rows on stale revisions', async () => {
+    const catalog = {
+      sourceName: 'Test-only catalog',
+      permission: { basis: 'owned', reference: 'Integration test fixture' },
+      offers: [{
+        id: 'offer-microwave',
+        title: 'Fixture Microwave',
+        merchant: 'Example Store',
+        url: 'https://retailer.example/microwave',
+        sourceUrl: 'https://retailer.example/catalog',
+        observedAt: '2026-12-01T12:00:00.000Z',
+        priceCents: 8900,
+        currency: 'USD' as const,
+        shipping: { status: 'known' as const, cents: 500 },
+        tax: { status: 'unknown' as const },
+      }],
+    };
+    const discoveryApp = buildApp(createAuth(pool, { baseURL, secret: 'test-only-secret-123456789012345678901234567890' }), baseURL, pool, new DiscoveryService(catalogProvider(catalog)));
+    await discoveryApp.ready();
+    try {
+      const [owner, member, outsider] = await Promise.all([8, 9, 10].map(signup));
+      const headers = { cookie: owner.cookie, origin: baseURL };
+      const group = await discoveryApp.inject({ method: 'POST', url: '/api/groups', headers, payload: { name: 'Discovery group' } });
+      const groupId = group.json().id as string;
+      await pool.query('INSERT INTO "membership" ("groupId", "userId") VALUES ($1, $2)', [groupId, member.id]);
+      const createUrl = `/api/groups/${groupId}/proposals`;
+      const baseDraft = { item: 'Fixture Microwave', budgetCents: 12000, requirements: '', productUrl: 'https://spoofed.example/wrong', totalCents: 10000, participantIds: [owner.id, member.id] };
+
+      // Outsider cannot probe catalog offer IDs
+      expect((await discoveryApp.inject({ method: 'POST', url: createUrl, headers: { cookie: outsider.cookie, origin: baseURL }, payload: { ...baseDraft, offer: { source: 'catalog', offerId: 'offer-microwave' } } })).statusCode).toBe(404);
+      // Missing catalog offer fails cleanly
+      expect((await discoveryApp.inject({ method: 'POST', url: createUrl, headers, payload: { ...baseDraft, offer: { source: 'catalog', offerId: 'does-not-exist' } } })).statusCode).toBe(400);
+      // Spoofed provenance/verified fields rejected
+      expect((await discoveryApp.inject({ method: 'POST', url: createUrl, headers, payload: { ...baseDraft, offer: { source: 'manual', provenance: { kind: 'catalog', verified: true }, offer: { title: 'Spoof', merchant: 'Store', url: 'https://retailer.example/item', priceCents: 100, currency: 'USD', shipping: { status: 'unknown' }, tax: { status: 'unknown' } } } } })).statusCode).toBe(400);
+
+      // Attach catalog offer; server enforces canonical URL and unknown tax stays null
+      const created = await discoveryApp.inject({ method: 'POST', url: createUrl, headers, payload: { ...baseDraft, offer: { source: 'catalog', offerId: 'offer-microwave' } } });
+      expect(created.statusCode).toBe(201);
+      const proposalId = created.json().id as string;
+      const proposalUrl = `/api/proposals/${proposalId}`;
+
+      // Submit preserves the attached offer snapshot
+      expect((await discoveryApp.inject({ method: 'POST', url: `${proposalUrl}/submit`, headers, payload: { expectedVersion: 1 } })).statusCode).toBe(200);
+      const afterSubmit = (await discoveryApp.inject({ method: 'GET', url: proposalUrl, headers })).json();
+      expect(afterSubmit.versions[0].productUrl).toBe('https://retailer.example/microwave');
+      expect(afterSubmit.versions[1].offer).toMatchObject({
+        externalId: 'offer-microwave',
+        priceCents: 8900,
+        shipping: { status: 'known', cents: 500 },
+        tax: { status: 'unknown' },
+        provenance: { kind: 'catalog', sourceName: 'Test-only catalog', sourceUrl: 'https://retailer.example/catalog', verified: false },
+      });
+      const catalogOfferDbId = afterSubmit.versions[1].offer.id as string;
+
+      // Cross-proposal existing offer reference is rejected
+      const other = await discoveryApp.inject({ method: 'POST', url: createUrl, headers, payload: { ...baseDraft, offer: { source: 'existing', id: catalogOfferDbId } } });
+      expect(other.statusCode).toBe(400);
+
+      // Revise with manual offer (forces manual provenance & verified: false)
+      const manualOffer = { title: 'Manual Microwave', merchant: 'Local Shop', url: 'https://local.example/m', priceCents: 9500, currency: 'USD', shipping: { status: 'known', cents: 0 }, tax: { status: 'unknown' } };
+      const revision = {
+        ...baseDraft,
+        item: 'Manual Microwave',
+        expectedVersion: 2,
+        buyerId: owner.id,
+        allocation: { mode: 'equal' },
+        offer: { source: 'manual', offer: manualOffer },
+      };
+      const revised = await discoveryApp.inject({ method: 'PUT', url: `${proposalUrl}/revision`, headers, payload: revision });
+      expect(revised.statusCode).toBe(200);
+
+      // Stale concurrent revision with a new manual offer returns 409 and leaves no orphan product_offer row
+      const stale = await discoveryApp.inject({ method: 'PUT', url: `${proposalUrl}/revision`, headers, payload: revision });
+      expect(stale.statusCode).toBe(409);
+      const countResult = await pool.query('SELECT count(*)::int AS count FROM "product_offer" WHERE "proposalId" = $1', [proposalId]);
+      expect(countResult.rows[0].count).toBe(2);
+
+      // Version history retains original catalog offer alongside revised manual offer
+      const detail = (await discoveryApp.inject({ method: 'GET', url: proposalUrl, headers })).json();
+      expect(detail.versions[1].offer.provenance.kind).toBe('catalog');
+      expect(detail.versions[2].productUrl).toBe('https://local.example/m');
+      expect(detail.versions[2].offer).toMatchObject({
+        title: 'Manual Microwave',
+        priceCents: 9500,
+        shipping: { status: 'known', cents: 0 },
+        tax: { status: 'unknown' },
+        provenance: { kind: 'manual', sourceName: 'User-entered estimate', sourceUrl: 'https://local.example/m', verified: false },
+      });
+
+      // DB check constraint rejects unknown fee with non-null cents or verified=true
+      await expect(pool.query(
+        `INSERT INTO "product_offer" (id, "proposalId", title, merchant, url, "priceCents", currency, "shippingStatus", "shippingCents", "taxStatus", "taxCents", "observedAt", "retrievedAt", "provenanceKind", "sourceName", "sourceUrl", verified, "createdBy")
+         VALUES ($1,$2,'Bad','M','https://x.example',100,'USD','unknown',0,'unknown',NULL,NOW(),NOW(),'manual','S','https://x.example',false,$3)`,
+        [randomUUID(), proposalId, owner.id],
+      )).rejects.toThrow();
+      await expect(pool.query(
+        `INSERT INTO "product_offer" (id, "proposalId", title, merchant, url, "priceCents", currency, "shippingStatus", "shippingCents", "taxStatus", "taxCents", "observedAt", "retrievedAt", "provenanceKind", "sourceName", "sourceUrl", verified, "createdBy")
+         VALUES ($1,$2,'Bad','M','https://x.example',100,'USD','unknown',NULL,'unknown',NULL,NOW(),NOW(),'manual','S','https://x.example',true,$3)`,
+        [randomUUID(), proposalId, owner.id],
+      )).rejects.toThrow();
+    } finally {
+      await discoveryApp.close();
+    }
   });
 });

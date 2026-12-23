@@ -43,6 +43,13 @@
       "when": 1798047087069,
       "tag": "0005_round_ken_ellis",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798056256447,
+      "tag": "0006_product_offers",
+      "breakpoints": true
     }
   ]
 }

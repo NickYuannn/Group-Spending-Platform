@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MAX_CENTS } from './allocation.js';
 
 // Merchant links are displayed only; the server never fetches user-supplied URLs.
 export const merchantUrlSchema = z.url().max(2048).refine(value => {
@@ -6,8 +7,13 @@ export const merchantUrlSchema = z.url().max(2048).refine(value => {
   return url.protocol === 'https:' && !url.username && !url.password;
 }, 'Expected an HTTPS merchant URL without credentials');
 export const centsSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+export const persistedCentsSchema = z.number().int().min(0).max(MAX_CENTS);
 export const feeSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('known'), cents: centsSchema }).strict(),
+  z.object({ status: z.literal('unknown') }).strict(),
+]);
+export const persistedFeeSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('known'), cents: persistedCentsSchema }).strict(),
   z.object({ status: z.literal('unknown') }).strict(),
 ]);
 export const manualOfferSchema = z.object({
@@ -15,6 +21,16 @@ export const manualOfferSchema = z.object({
   url: merchantUrlSchema, priceCents: centsSchema, currency: z.literal('USD'),
   shipping: feeSchema, tax: feeSchema,
 }).strict();
+export const persistedManualOfferSchema = z.object({
+  title: z.string().trim().min(1).max(200), merchant: z.string().trim().min(1).max(100),
+  url: merchantUrlSchema, priceCents: persistedCentsSchema, currency: z.literal('USD'),
+  shipping: persistedFeeSchema, tax: persistedFeeSchema,
+}).strict();
+export const offerSelectionSchema = z.discriminatedUnion('source', [
+  z.object({ source: z.literal('catalog'), offerId: z.string().trim().min(1).max(100) }).strict(),
+  z.object({ source: z.literal('manual'), offer: persistedManualOfferSchema }).strict(),
+  z.object({ source: z.literal('existing'), id: z.uuid() }).strict(),
+]);
 export const catalogEntrySchema = manualOfferSchema.extend({
   id: z.string().trim().min(1).max(100), observedAt: z.iso.datetime(),
   sourceUrl: merchantUrlSchema,
@@ -32,9 +48,27 @@ export const catalogSchema = z.object({
   }
 });
 export const searchSchema = z.object({ q: z.string().trim().min(1).max(200) }).strict();
+export type Fee = z.infer<typeof feeSchema>;
+export type ManualOffer = z.infer<typeof manualOfferSchema>;
+export type OfferSelection = z.infer<typeof offerSelectionSchema>;
 export type Catalog = z.infer<typeof catalogSchema>;
 export type CatalogEntry = z.infer<typeof catalogEntrySchema>;
 export type ProductOffer = z.infer<typeof manualOfferSchema> & {
   id: string; observedAt: string; retrievedAt: string;
   provenance: { kind: 'catalog' | 'manual'; sourceName: string; sourceUrl: string; verified: false };
 };
+export type ProductOfferSnapshot = ProductOffer & { externalId?: string | null };
+
+/** Computes the known subtotal without ever treating unknown fees as zero. */
+export function knownOfferSubtotalCents(offer: Pick<ManualOffer, 'priceCents' | 'shipping' | 'tax'>): {
+  knownCents: number; hasUnknownFees: boolean; allInCents: number | null;
+} {
+  let knownCents = offer.priceCents;
+  let hasUnknownFees = false;
+  for (const fee of [offer.shipping, offer.tax]) {
+    if (fee.status === 'known') knownCents += fee.cents;
+    else hasUnknownFees = true;
+  }
+  const allInCents = !hasUnknownFees && Number.isSafeInteger(knownCents) && knownCents <= MAX_CENTS ? knownCents : null;
+  return { knownCents, hasUnknownFees, allInCents };
+}

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { allocate, allocationSchema, centsSchema, participantIdsSchema } from './allocation.js';
+import { offerSelectionSchema } from './discovery.js';
 export const healthResponseSchema = z.object({ status: z.literal('ok') });
 export type HealthResponse = z.infer<typeof healthResponseSchema>;
 export const createGroupSchema = z.object({ name: z.string().trim().min(1).max(80) }).strict();
@@ -16,6 +17,7 @@ export const proposalDraftSchema = z.object({
   totalCents: cents.nullable(),
   participantIds: participantIdsSchema,
   allocation: allocationSchema.optional(),
+  offer: offerSelectionSchema.nullable().optional(),
 }).strict().superRefine((draft, context) => {
   if (draft.totalCents === null) {
     if (draft.allocation) context.addIssue({ code: 'custom', message: 'Allocation requires a total', path: ['allocation'] });
