@@ -6,10 +6,13 @@ import { decisionSchema, editProposalSchema, idParamsSchema, proposalDraftSchema
 import type { z } from 'zod';
 import type { Auth } from './auth.js';
 import { allocate } from '../shared/allocation.js';
+import { DiscoveryService } from './discovery.js';
+import type { OfferSelection, ProductOfferSnapshot } from '../shared/discovery.js';
 
 type Draft = z.infer<typeof proposalDraftSchema>;
+type ResolvedNewOffer = { kind: 'insert'; offer: ProductOfferSnapshot } | { kind: 'existing'; id: string } | { kind: 'none' };
 
-export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, baseURL: string) {
+export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, baseURL: string, discovery = new DiscoveryService()) {
   async function actor(request: FastifyRequest) {
     return (await auth.api.getSession({ headers: fromNodeHeaders(request.headers) }))?.user.id ?? null;
   }
@@ -18,9 +21,46 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     const result = await client.query('SELECT "userId" FROM "membership" WHERE "groupId" = $1 AND "userId" = ANY($2::text[]) FOR SHARE', [groupId, uniqueIds]);
     return result.rowCount === uniqueIds.length;
   }
-  async function saveVersion(client: PoolClient, proposalId: string, version: number, userId: string, draft: Draft) {
+  async function isGroupMember(groupId: string, userId: string) {
+    const result = await pool.query('SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2', [groupId, userId]);
+    return result.rowCount === 1;
+  }
+  async function resolveIncomingOffer(selection: OfferSelection | null | undefined): Promise<{ ok: true; value: ResolvedNewOffer } | { ok: false; status: number; error: string }> {
+    if (!selection) return { ok: true, value: { kind: 'none' } };
+    if (selection.source === 'existing') return { ok: true, value: { kind: 'existing', id: selection.id } };
+    if (selection.source === 'manual') return { ok: true, value: { kind: 'insert', offer: { ...discovery.manual(selection.offer), externalId: null } } };
+    const resolved = await discovery.resolveCatalogOffer(selection.offerId);
+    if (resolved.status === 'ok') return { ok: true, value: { kind: 'insert', offer: resolved.offer } };
+    if (resolved.status === 'not_found') return { ok: false, status: 400, error: 'Selected catalog offer is no longer available' };
+    if (resolved.status === 'unconfigured') return { ok: false, status: 409, error: 'Product catalog is not configured' };
+    if (resolved.status === 'invalid_amount') return { ok: false, status: 400, error: 'Catalog offer amount exceeds supported USD integer cents' };
+    if (resolved.status === 'rate_limited') return { ok: false, status: 503, error: 'Product catalog is temporarily rate limited' };
+    return { ok: false, status: 503, error: 'Product catalog is temporarily unavailable' };
+  }
+  async function persistOffer(client: PoolClient, proposalId: string, userId: string, resolved: ResolvedNewOffer): Promise<{ offerId: string | null; productUrl?: string }> {
+    if (resolved.kind === 'none') return { offerId: null };
+    if (resolved.kind === 'existing') {
+      const existing = await client.query('SELECT id, url FROM "product_offer" WHERE id = $1 AND "proposalId" = $2', [resolved.id, proposalId]);
+      if (!existing.rowCount) return { offerId: '' };
+      return { offerId: existing.rows[0].id as string, productUrl: existing.rows[0].url as string };
+    }
+    const o = resolved.offer;
+    const offerId = randomUUID();
+    await client.query(
+      `INSERT INTO "product_offer" (id, "proposalId", "externalId", title, merchant, url, "priceCents", currency, "shippingStatus", "shippingCents", "taxStatus", "taxCents", "observedAt", "retrievedAt", "provenanceKind", "sourceName", "sourceUrl", verified, "createdBy")
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,false,$18)`,
+      [
+        offerId, proposalId, o.externalId ?? null, o.title, o.merchant, o.url, o.priceCents, o.currency,
+        o.shipping.status, o.shipping.status === 'known' ? o.shipping.cents : null,
+        o.tax.status, o.tax.status === 'known' ? o.tax.cents : null,
+        o.observedAt, o.retrievedAt, o.provenance.kind, o.provenance.sourceName, o.provenance.sourceUrl, userId,
+      ],
+    );
+    return { offerId, productUrl: o.url };
+  }
+  async function saveVersion(client: PoolClient, proposalId: string, version: number, userId: string, draft: Draft, offerId: string | null = null) {
     const id = randomUUID();
-    await client.query('INSERT INTO "proposal_version" (id, "proposalId", version, item, "budgetCents", requirements, "productUrl", "totalCents", "createdBy") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [id, proposalId, version, draft.item, draft.budgetCents, draft.requirements, draft.productUrl, draft.totalCents, userId]);
+    await client.query('INSERT INTO "proposal_version" (id, "proposalId", version, item, "budgetCents", requirements, "productUrl", "totalCents", "offerId", "createdBy") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [id, proposalId, version, draft.item, draft.budgetCents, draft.requirements, draft.productUrl, draft.totalCents, offerId, userId]);
     await client.query('INSERT INTO "proposal_participant" ("versionId", "userId") SELECT $1, unnest($2::text[])', [id, draft.participantIds]);
     if (draft.totalCents !== null) {
       const shares = allocate(draft.totalCents, draft.participantIds, draft.allocation);
@@ -53,13 +93,27 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     const result = await pool.query('SELECT p.id, p."groupId", p.status, p."currentVersion", p."createdBy", p."createdAt" FROM "proposal" p JOIN "membership" m ON m."groupId" = p."groupId" AND m."userId" = $2 WHERE p.id = $1', [params.data.id, userId]);
     if (!result.rowCount) return reply.code(404).send({ error: 'Not found' });
     const versions = await pool.query(`SELECT v.id, v.version, v.item, v."budgetCents", v.requirements, v."productUrl", v."totalCents", v.currency, v."buyerId", v."createdBy", v."createdAt",
+      CASE WHEN po.id IS NULL THEN NULL ELSE json_build_object(
+        'id', po.id,
+        'externalId', po."externalId",
+        'title', po.title,
+        'merchant', po.merchant,
+        'url', po.url,
+        'priceCents', po."priceCents",
+        'currency', po.currency,
+        'shipping', CASE WHEN po."shippingStatus" = 'known' THEN json_build_object('status', 'known', 'cents', po."shippingCents") ELSE json_build_object('status', 'unknown') END,
+        'tax', CASE WHEN po."taxStatus" = 'known' THEN json_build_object('status', 'known', 'cents', po."taxCents") ELSE json_build_object('status', 'unknown') END,
+        'observedAt', po."observedAt",
+        'retrievedAt', po."retrievedAt",
+        'provenance', json_build_object('kind', po."provenanceKind", 'sourceName', po."sourceName", 'sourceUrl', po."sourceUrl", 'verified', po.verified)
+      ) END AS offer,
       COALESCE((SELECT json_agg(json_build_object('userId', d."userId")) FROM "proposal_decision" d WHERE d."versionId" = v.id AND d.type = 'approve'), '[]'::json) AS approvals,
       COALESCE((SELECT json_agg(json_build_object('userId', d."userId", 'type', d.type, 'amountCents', d."amountCents")) FROM "proposal_decision" d WHERE d."versionId" = v.id AND d.type <> 'approve'), '[]'::json) AS responses,
       ARRAY(SELECT pp."userId" FROM "proposal_participant" pp WHERE pp."versionId" = v.id ORDER BY pp."userId" COLLATE "C") AS "participantIds",
       CASE WHEN v."allocationMode" IS NULL THEN NULL ELSE json_build_object('mode', v."allocationMode", 'shares',
         (SELECT json_agg(json_build_object('userId', pp."userId", 'amountCents', pp."amountCents") ORDER BY pp."userId" COLLATE "C")
         FROM "proposal_participant" pp WHERE pp."versionId" = v.id)) END AS allocation
-      FROM "proposal_version" v WHERE v."proposalId" = $1 ORDER BY v.version`, [params.data.id]);
+      FROM "proposal_version" v LEFT JOIN "product_offer" po ON po.id = v."offerId" WHERE v."proposalId" = $1 ORDER BY v.version`, [params.data.id]);
     return { proposal: result.rows[0], versions: versions.rows };
   });
   app.post('/api/groups/:id/proposals', async (request, reply) => {
@@ -69,6 +123,10 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     if (!params.success) return reply.code(404).send({ error: 'Not found' });
     const input = proposalDraftSchema.safeParse(request.body);
     if (!input.success) return reply.code(400).send({ error: 'Invalid proposal' });
+    if (!await isGroupMember(params.data.id, userId)) return reply.code(404).send({ error: 'Not found' });
+    if (input.data.offer?.source === 'existing') return reply.code(400).send({ error: 'Invalid offer reference' });
+    const resolvedOffer = await resolveIncomingOffer(input.data.offer);
+    if (!resolvedOffer.ok) return reply.code(resolvedOffer.status).send({ error: resolvedOffer.error });
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -76,7 +134,9 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       if (!await members(client, params.data.id, input.data.participantIds)) { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Participants must be group members' }); }
       const id = randomUUID();
       await client.query('INSERT INTO "proposal" (id, "groupId", "createdBy", "currentVersion") VALUES ($1,$2,$3,1)', [id, params.data.id, userId]);
-      await saveVersion(client, id, 1, userId, input.data);
+      const persisted = await persistOffer(client, id, userId, resolvedOffer.value);
+      const draft: Draft = persisted.productUrl ? { ...input.data, productUrl: persisted.productUrl } : input.data;
+      await saveVersion(client, id, 1, userId, draft, persisted.offerId);
       await client.query('COMMIT');
       return reply.code(201).send({ id, version: 1, status: 'DRAFT' });
     } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
@@ -88,6 +148,10 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     if (!params.success) return reply.code(404).send({ error: 'Not found' });
     const input = editProposalSchema.safeParse(request.body);
     if (!input.success) return reply.code(400).send({ error: 'Invalid proposal' });
+    const access = await pool.query('SELECT p.id FROM "proposal" p JOIN "membership" m ON m."groupId" = p."groupId" AND m."userId" = $2 WHERE p.id = $1', [params.data.id, userId]);
+    if (!access.rowCount) return reply.code(404).send({ error: 'Not found' });
+    const resolvedOffer = await resolveIncomingOffer(input.data.offer);
+    if (!resolvedOffer.ok) return reply.code(resolvedOffer.status).send({ error: resolvedOffer.error });
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -96,8 +160,11 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       const proposal = result.rows[0];
       if (proposal.status !== 'DRAFT' || proposal.currentVersion !== input.data.expectedVersion) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Proposal changed or is not a draft' }); }
       if (!await members(client, proposal.groupId, input.data.participantIds)) { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Participants must be group members' }); }
+      const persisted = await persistOffer(client, proposal.id, userId, resolvedOffer.value);
+      if (persisted.offerId === '') { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Invalid offer reference' }); }
       const version = proposal.currentVersion + 1;
-      await saveVersion(client, proposal.id, version, userId, input.data);
+      const draft: Draft = persisted.productUrl ? { ...input.data, productUrl: persisted.productUrl } : input.data;
+      await saveVersion(client, proposal.id, version, userId, draft, persisted.offerId);
       await client.query('UPDATE "proposal" SET "currentVersion" = $2 WHERE id = $1', [proposal.id, version]);
       await client.query('COMMIT');
       return { id: proposal.id, version, status: 'DRAFT' };
@@ -117,7 +184,7 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       if (!result.rowCount || !await members(client, result.rows[0].groupId, [userId])) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       const proposal = result.rows[0];
       if (proposal.status !== 'DRAFT' || proposal.currentVersion !== input.data.expectedVersion) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Proposal changed or is not a draft' }); }
-      const current = await client.query('SELECT id, item, "budgetCents", requirements, "productUrl", "totalCents", "allocationMode" FROM "proposal_version" WHERE "proposalId" = $1 AND version = $2', [proposal.id, proposal.currentVersion]);
+      const current = await client.query('SELECT id, item, "budgetCents", requirements, "productUrl", "totalCents", "allocationMode", "offerId" FROM "proposal_version" WHERE "proposalId" = $1 AND version = $2', [proposal.id, proposal.currentVersion]);
       const row = current.rows[0];
       if (!row.productUrl || row.totalCents === null) { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Product link and total required for submission' }); }
       const participants = await client.query('SELECT "userId", "amountCents" FROM "proposal_participant" WHERE "versionId" = $1', [row.id]);
@@ -125,7 +192,7 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       if (!participantIds.length || !await members(client, proposal.groupId, participantIds)) { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Participants must be group members' }); }
       const version = proposal.currentVersion + 1;
       const allocation = row.allocationMode === 'custom' ? { mode: 'custom' as const, shares: participants.rows } : { mode: 'equal' as const };
-      await saveVersion(client, proposal.id, version, userId, { ...row, participantIds, allocation });
+      await saveVersion(client, proposal.id, version, userId, { ...row, participantIds, allocation }, (row.offerId as string | null) ?? null);
       await client.query('UPDATE "proposal" SET "currentVersion" = $2, status = \'NEGOTIATING\' WHERE id = $1', [proposal.id, version]);
       await client.query('COMMIT');
       return { id: proposal.id, version, status: 'NEGOTIATING' };
@@ -138,6 +205,10 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     if (!params.success) return reply.code(404).send({ error: 'Not found' });
     const input = reviseProposalSchema.safeParse(request.body);
     if (!input.success) return reply.code(400).send({ error: 'Invalid proposal' });
+    const access = await pool.query('SELECT p.id FROM "proposal" p JOIN "membership" m ON m."groupId" = p."groupId" AND m."userId" = $2 WHERE p.id = $1', [params.data.id, userId]);
+    if (!access.rowCount) return reply.code(404).send({ error: 'Not found' });
+    const resolvedOffer = await resolveIncomingOffer(input.data.offer);
+    if (!resolvedOffer.ok) return reply.code(resolvedOffer.status).send({ error: resolvedOffer.error });
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -150,8 +221,11 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       if (!participant.rowCount) { await client.query('ROLLBACK'); return reply.code(403).send({ error: 'Participant required' }); }
       if (!['NEGOTIATING', 'APPROVED'].includes(proposal.status) || proposal.currentVersion !== input.data.expectedVersion) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Proposal changed or cannot be revised' }); }
       if (!await members(client, proposal.groupId, input.data.participantIds)) { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Participants must be group members' }); }
+      const persisted = await persistOffer(client, proposal.id, userId, resolvedOffer.value);
+      if (persisted.offerId === '') { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Invalid offer reference' }); }
       const version = proposal.currentVersion + 1;
-      const versionId = await saveVersion(client, proposal.id, version, userId, input.data);
+      const draft: Draft = persisted.productUrl ? { ...input.data, productUrl: persisted.productUrl } : input.data;
+      const versionId = await saveVersion(client, proposal.id, version, userId, draft, persisted.offerId);
       await client.query('UPDATE "proposal_version" SET "buyerId" = $2 WHERE id = $1', [versionId, input.data.buyerId]);
       await client.query('UPDATE "proposal" SET "currentVersion" = $2, status = \'NEGOTIATING\' WHERE id = $1', [proposal.id, version]);
       await client.query('COMMIT');

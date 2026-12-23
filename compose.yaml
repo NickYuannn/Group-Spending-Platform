@@ -25,6 +25,7 @@
       PORT: 3000
       AUTH_BASE_URL: http://localhost:5173
       AUTH_SECRET: ${AUTH_SECRET:?Set AUTH_SECRET in .env.docker}
+      DISCOVERY_CATALOG_PATH: ${DISCOVERY_CATALOG_PATH:-}
     volumes:
       - .:/app
       - node_modules:/app/node_modules

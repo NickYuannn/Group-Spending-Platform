@@ -94,4 +94,29 @@ describe('groups and invitations', () => {
       expect((await pending).statusCode).toBe(409);
     } finally { await locker.query('ROLLBACK'); locker.release(); }
   }, 10000);
+  it('previews invitation group context safely, returns groupName on accept, and distinguishes already-member errors', async () => {
+    const owner = await signup(10);
+    const invitee = await signup(11);
+    const created = await app.inject({ method: 'POST', url: '/api/groups', headers: { cookie: owner, origin: baseURL }, payload: { name: 'room67' } });
+    const groupId = created.json().id as string;
+    const issued = await app.inject({ method: 'POST', url: `/api/groups/${groupId}/invitations`, headers: { cookie: owner, origin: baseURL } });
+    const token = tokenFrom(issued.json().link);
+    expect((await app.inject({ method: 'POST', url: '/api/invitations/preview', headers: { origin: baseURL }, payload: { token } })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: '/api/invitations/preview', headers: { cookie: invitee, origin: 'https://attacker.invalid' }, payload: { token } })).statusCode).toBe(403);
+    const preview = await app.inject({ method: 'POST', url: '/api/invitations/preview', headers: { cookie: invitee, origin: baseURL }, payload: { token } });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.headers['cache-control']).toBe('no-store');
+    expect(preview.json()).toEqual({ groupName: 'room67', ownerName: 'Member 10', alreadyMember: false });
+    const ownerPreview = await app.inject({ method: 'POST', url: '/api/invitations/preview', headers: { cookie: owner, origin: baseURL }, payload: { token } });
+    expect(ownerPreview.statusCode).toBe(200);
+    expect(ownerPreview.json()).toEqual({ groupName: 'room67', ownerName: 'Member 10', alreadyMember: true });
+    const selfAccept = await app.inject({ method: 'POST', url: '/api/invitations/accept', headers: { cookie: owner, origin: baseURL }, payload: { token } });
+    expect(selfAccept.statusCode).toBe(409);
+    expect(selfAccept.json().code).toBe('already_member');
+    const accepted = await app.inject({ method: 'POST', url: '/api/invitations/accept', headers: { cookie: invitee, origin: baseURL }, payload: { token } });
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.json()).toEqual({ groupId, groupName: 'room67' });
+    const usedPreview = await app.inject({ method: 'POST', url: '/api/invitations/preview', headers: { cookie: invitee, origin: baseURL }, payload: { token } });
+    expect(usedPreview.statusCode).toBe(409);
+  });
 });

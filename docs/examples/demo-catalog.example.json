@@ -1,0 +1,93 @@
+{
+  "sourceName": "Demo catalog (synthetic test data — NOT real offers)",
+  "permission": {
+    "basis": "owned",
+    "reference": "Synthetic sample data created for local development only; not sourced from any retailer"
+  },
+  "offers": [
+    {
+      "id": "demo-microwave-compact",
+      "title": "Compact Countertop Microwave 0.7 cu ft (Demo)",
+      "merchant": "Example Appliance Co.",
+      "url": "https://retailer.example/items/microwave-compact",
+      "sourceUrl": "https://retailer.example/catalog/appliances",
+      "observedAt": "2026-12-20T12:00:00.000Z",
+      "priceCents": 8900,
+      "currency": "USD",
+      "shipping": { "status": "known", "cents": 500 },
+      "tax": { "status": "known", "cents": 600 }
+    },
+    {
+      "id": "demo-microwave-stainless",
+      "title": "Stainless Microwave 0.9 cu ft (Demo)",
+      "merchant": "Demo Home Goods",
+      "url": "https://home.example/items/microwave-stainless",
+      "sourceUrl": "https://home.example/catalog/kitchen",
+      "observedAt": "2026-12-21T15:30:00.000Z",
+      "priceCents": 10900,
+      "currency": "USD",
+      "shipping": { "status": "known", "cents": 0 },
+      "tax": { "status": "unknown" }
+    },
+    {
+      "id": "demo-coffee-maker",
+      "title": "12-Cup Programmable Coffee Maker (Demo)",
+      "merchant": "Example Kitchen Shop",
+      "url": "https://kitchen.example/items/coffee-maker-12cup",
+      "sourceUrl": "https://kitchen.example/catalog/brew",
+      "observedAt": "2026-12-19T18:00:00.000Z",
+      "priceCents": 4999,
+      "currency": "USD",
+      "shipping": { "status": "unknown" },
+      "tax": { "status": "unknown" }
+    },
+    {
+      "id": "demo-toaster-4slice",
+      "title": "4-Slice Wide Slot Toaster (Demo)",
+      "merchant": "Example Kitchen Shop",
+      "url": "https://kitchen.example/items/toaster-4slice",
+      "sourceUrl": "https://kitchen.example/catalog/appliances",
+      "observedAt": "2026-12-22T09:15:00.000Z",
+      "priceCents": 3950,
+      "currency": "USD",
+      "shipping": { "status": "known", "cents": 550 },
+      "tax": { "status": "known", "cents": 360 }
+    },
+    {
+      "id": "demo-blender-countertop",
+      "title": "High-Speed Countertop Blender (Demo)",
+      "merchant": "Demo Home Goods",
+      "url": "https://home.example/items/blender-countertop",
+      "sourceUrl": "https://home.example/catalog/kitchen",
+      "observedAt": "2026-12-18T20:00:00.000Z",
+      "priceCents": 6400,
+      "currency": "USD",
+      "shipping": { "status": "known", "cents": 799 },
+      "tax": { "status": "unknown" }
+    },
+    {
+      "id": "demo-mini-fridge",
+      "title": "Dorm Mini Fridge 3.2 cu ft (Demo)",
+      "merchant": "Example Appliance Co.",
+      "url": "https://retailer.example/items/mini-fridge-32",
+      "sourceUrl": "https://retailer.example/catalog/appliances",
+      "observedAt": "2026-12-17T14:45:00.000Z",
+      "priceCents": 13500,
+      "currency": "USD",
+      "shipping": { "status": "unknown" },
+      "tax": { "status": "unknown" }
+    },
+    {
+      "id": "demo-desk-lamp",
+      "title": "Adjustable LED Desk Lamp (Demo)",
+      "merchant": "Example Study Supply",
+      "url": "https://study.example/items/led-desk-lamp",
+      "sourceUrl": "https://study.example/catalog/lighting",
+      "observedAt": "2026-12-22T11:00:00.000Z",
+      "priceCents": 2800,
+      "currency": "USD",
+      "shipping": { "status": "known", "cents": 0 },
+      "tax": { "status": "known", "cents": 224 }
+    }
+  ]
+}

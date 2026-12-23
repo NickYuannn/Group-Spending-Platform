@@ -14,7 +14,7 @@ export default defineConfig({
   webServer: [
     { command: 'npm run dev:api', url: 'http://127.0.0.1:3019/api/health', reuseExistingServer: false,
       env: { PORT: '3019', HOST: '127.0.0.1', AUTH_BASE_URL: 'http://127.0.0.1:5179', AUTH_SECRET: 'browser-test-only-secret-12345678901234567890' } },
-    { command: 'npm run dev:web -- --host 127.0.0.1 --port 5179 --strictPort', url: 'http://127.0.0.1:5179', reuseExistingServer: false,
+    { command: 'npm run dev:web -- --host 127.0.0.1 --port 5179 --strictPort --bypass-lock', url: 'http://127.0.0.1:5179', reuseExistingServer: false,
       env: { PORT: '3019', HOST: '127.0.0.1' } },
   ],
 });

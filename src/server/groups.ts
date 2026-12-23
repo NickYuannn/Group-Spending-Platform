@@ -87,6 +87,26 @@ export function registerGroups(app: FastifyInstance, auth: Auth, pool: Pool, bas
     if (!result.rowCount) return reply.code(404).send({ error: 'Not found' });
     return reply.code(204).send();
   });
+  app.post('/api/invitations/preview', async (request, reply) => {
+    const userId = await actor(request);
+    if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
+    const input = acceptInviteSchema.safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: 'Invalid invitation' });
+    const result = await pool.query(
+      `SELECT g.name AS "groupName", u.name AS "ownerName",
+        EXISTS (SELECT 1 FROM "membership" m WHERE m."groupId" = g.id AND m."userId" = $2) AS "alreadyMember"
+       FROM "invitation" i
+       JOIN "group" g ON g.id = i."groupId"
+       JOIN "user" u ON u.id = g."ownerId"
+       WHERE i."tokenHash" = $1
+         AND i."acceptedAt" IS NULL
+         AND i."revokedAt" IS NULL
+         AND i."expiresAt" > clock_timestamp()`,
+      [hashToken(input.data.token), userId],
+    );
+    if (!result.rowCount) return reply.code(409).send({ error: 'Invitation unavailable' });
+    return result.rows[0];
+  });
   app.post('/api/invitations/accept', async (request, reply) => {
     const userId = await actor(request);
     if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
@@ -99,11 +119,12 @@ export function registerGroups(app: FastifyInstance, auth: Auth, pool: Pool, bas
       if (!locked.rowCount) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Invitation unavailable' }); }
       const invitation = await client.query('UPDATE "invitation" SET "acceptedAt" = clock_timestamp(), "acceptedBy" = $1 WHERE id = $2 AND "acceptedAt" IS NULL AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp() RETURNING "groupId"', [userId, locked.rows[0].id]);
       if (!invitation.rowCount) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Invitation unavailable' }); }
-      const groupId = invitation.rows[0].groupId;
+      const groupId = invitation.rows[0].groupId as string;
       const joined = await client.query('INSERT INTO "membership" ("groupId", "userId") VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING "groupId"', [groupId, userId]);
-      if (!joined.rowCount) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Invitation unavailable' }); }
+      if (!joined.rowCount) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'You are already a member of this group', code: 'already_member' }); }
+      const groupRow = await client.query('SELECT name FROM "group" WHERE id = $1', [groupId]);
       await client.query('COMMIT');
-      return { groupId };
+      return { groupId, groupName: groupRow.rows[0].name as string };
     } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
   });
 }

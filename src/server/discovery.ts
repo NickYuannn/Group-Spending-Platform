@@ -2,12 +2,13 @@ import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { FastifyInstance } from 'fastify';
-import { catalogSchema, catalogEntrySchema, manualOfferSchema, searchSchema, type CatalogEntry, type ProductOffer } from '../shared/discovery.js';
+import { catalogSchema, catalogEntrySchema, manualOfferSchema, persistedManualOfferSchema, searchSchema, type CatalogEntry, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
 import type { Auth } from './auth.js';
 
 export interface ShoppingProvider {
   sourceName: string;
   search(query: string, signal: AbortSignal): Promise<CatalogEntry[]>;
+  findById?(id: string, signal: AbortSignal): Promise<CatalogEntry | undefined>;
 }
 export class ProviderRateLimitError extends Error {
   constructor(public retryAfterSeconds = 60) { super('Provider rate limited'); }
@@ -21,6 +22,10 @@ export function catalogProvider(input: unknown): ShoppingProvider {
       const words = query.toLocaleLowerCase().split(/\s+/);
       return catalog.offers.filter(offer => words.every(word => `${offer.title} ${offer.merchant}`.toLocaleLowerCase().includes(word))).slice(0, 20);
     },
+    async findById(id, signal) {
+      signal.throwIfAborted();
+      return catalog.offers.find(offer => offer.id === id);
+    },
   };
 }
 export async function loadCatalog(path?: string): Promise<ShoppingProvider | undefined> {
@@ -32,6 +37,9 @@ type SearchResult = {
   status: 'ok' | 'unconfigured' | 'timeout' | 'rate_limited' | 'unavailable';
   offers: ProductOffer[]; manualFallback: true; retryAfterSeconds?: number;
 };
+type ResolveResult =
+  | { status: 'ok'; offer: ProductOfferSnapshot }
+  | { status: 'unconfigured' | 'not_found' | 'timeout' | 'rate_limited' | 'unavailable' | 'invalid_amount'; retryAfterSeconds?: number };
 export class DiscoveryService {
   constructor(private provider?: ShoppingProvider, private timeoutMs = 3000, private now = () => new Date()) {}
   async search(query: string): Promise<SearchResult> {
@@ -56,6 +64,39 @@ export class DiscoveryService {
     } catch (error) {
       if (error instanceof ProviderRateLimitError) return { status: 'rate_limited', offers: [], manualFallback: true, retryAfterSeconds: Math.max(1, Math.min(3600, Math.ceil(error.retryAfterSeconds) || 60)) };
       return { status: controller.signal.aborted ? 'timeout' : 'unavailable', offers: [], manualFallback: true };
+    } finally { if (timer) clearTimeout(timer); }
+  }
+  async resolveCatalogOffer(offerId: string): Promise<ResolveResult> {
+    if (!this.provider) return { status: 'unconfigured' };
+    const provider = this.provider;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const lookup = provider.findById
+        ? provider.findById(offerId, controller.signal)
+        : provider.search(offerId, controller.signal).then(entries => entries.find(entry => entry.id === offerId));
+      const raw = await Promise.race([
+        lookup,
+        new Promise<never>((_, reject) => { timer = setTimeout(() => { controller.abort(); reject(new Error('timeout')); }, this.timeoutMs); }),
+      ]);
+      if (!raw) return { status: 'not_found' };
+      const parsed = catalogEntrySchema.parse(raw);
+      const sourceName = catalogSchema.shape.sourceName.parse(provider.sourceName);
+      const retrievedAt = this.now().toISOString();
+      if (Date.parse(parsed.observedAt) > Date.parse(retrievedAt)) throw new Error('Future observation');
+      const { sourceUrl, id: externalId, observedAt, ...offerFields } = parsed;
+      const persisted = persistedManualOfferSchema.safeParse(offerFields);
+      if (!persisted.success) return { status: 'invalid_amount' };
+      return {
+        status: 'ok',
+        offer: {
+          ...persisted.data, id: externalId, externalId, observedAt, retrievedAt,
+          provenance: { kind: 'catalog', sourceName, sourceUrl, verified: false },
+        },
+      };
+    } catch (error) {
+      if (error instanceof ProviderRateLimitError) return { status: 'rate_limited', retryAfterSeconds: Math.max(1, Math.min(3600, Math.ceil(error.retryAfterSeconds) || 60)) };
+      return { status: controller.signal.aborted ? 'timeout' : 'unavailable' };
     } finally { if (timer) clearTimeout(timer); }
   }
   manual(input: unknown): ProductOffer {

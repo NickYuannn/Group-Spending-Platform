@@ -1,0 +1,103 @@
+import { randomUUID } from 'node:crypto';
+import { expect, test, type Browser } from '@playwright/test';
+
+async function register(browser: Browser, name: string, run: string) {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Create an account' }).click();
+  await page.getByLabel('Name', { exact: true }).fill(name);
+  await page.getByLabel('Email').fill(`${run}-${name.toLowerCase()}@example.test`);
+  await page.getByLabel('Password').fill('correct-horse-battery-staple');
+  const response = page.waitForResponse(res => res.url().includes('/api/auth/sign-up/email'));
+  await page.getByRole('button', { name: 'Create account', exact: true }).click();
+  expect((await response).status(), `registration for ${name}`).toBe(200);
+  await expect(page.getByRole('heading', { name: `Good to see you, ${name}.` })).toBeVisible();
+  return { context, page };
+}
+
+test('user discovers or enters an offer, sends it to a group, previews/accepts invite, and keeps versioned provenance', async ({ browser }) => {
+  const run = randomUUID();
+  const aliceReg = await register(browser, 'Alice', run);
+  const bobReg = await register(browser, 'Bob', run);
+  const alice = aliceReg.page;
+  const bob = bobReg.page;
+  try {
+    // Alice creates group and generates invite link
+    await alice.getByLabel('Group name').fill('Kitchen67');
+    await alice.getByRole('button', { name: 'Create group' }).click();
+    await alice.getByRole('button', { name: 'Create invitation link' }).click();
+    const link = await alice.getByLabel('Share this link').inputValue();
+
+    // Bob opens invite link, sees group name & owner in preview banner, accepts, and auto-opens the group
+    await bob.goto(link);
+    await expect(bob.getByText(/You have an invitation to join Kitchen67 \(created by Alice\)\./)).toBeVisible();
+    await bob.getByRole('button', { name: 'Accept invitation' }).click();
+    await expect(bob.getByText('Joined Kitchen67.')).toBeVisible();
+    await expect(bob.getByRole('heading', { name: 'Kitchen67' })).toBeVisible();
+    await expect(bob.getByText('Members (2)')).toBeVisible();
+
+    // Alice refreshes group header and sees Bob immediately
+    await alice.getByRole('button', { name: 'Refresh group' }).click();
+    await expect(alice.getByText('Members (2)')).toBeVisible();
+    await expect(alice.getByText('Bob', { exact: true })).toBeVisible();
+
+    // Alice uses top-level Discover products -> search (works for both catalog and unconfigured fallback)
+    await alice.getByPlaceholder('Search catalog (e.g. microwave, toaster)').fill('microwave');
+    await alice.getByRole('button', { name: 'Search', exact: true }).click();
+    const catalogHit = alice.getByText('Compact Countertop Microwave 0.7 cu ft (Demo)');
+    const unconfiguredNotice = alice.getByText('No product catalog is connected yet.');
+    await expect(catalogHit.or(unconfiguredNotice)).toBeVisible();
+
+    if (await catalogHit.isVisible()) {
+      await expect(alice.getByText(/Catalog · Unverified/).first()).toBeVisible();
+      await alice.getByRole('button', { name: 'Send to group' }).first().click();
+      await expect(alice.getByLabel('Estimated total ($)')).toHaveValue('100.00');
+    } else {
+      await alice.getByLabel('Title', { exact: true }).fill('Manual Compact Microwave');
+      await alice.getByLabel('Merchant', { exact: true }).fill('Example Shop');
+      await alice.getByLabel('HTTPS product URL').fill('https://shop.example/microwave');
+      await alice.getByLabel('Item price ($)').fill('89.00');
+      await alice.getByRole('combobox', { name: /^Shipping/ }).selectOption('known');
+      await alice.getByLabel('Shipping ($)').fill('5.00');
+      await alice.getByRole('button', { name: 'Send to group' }).click();
+      await expect(alice.getByText(/Tax: Unknown/)).toBeVisible();
+      await alice.getByLabel('Budget ($)').fill('120.00');
+      await alice.getByLabel('Estimated total ($)').fill('100.00');
+    }
+
+    await alice.getByRole('button', { name: 'Save', exact: true }).click();
+    await alice.getByRole('button', { name: 'Submit', exact: true }).click();
+    await expect(alice.getByText('Status: NEGOTIATING')).toBeVisible();
+
+    // Verify persistence across reload and no horizontal overflow at mobile viewport
+    await alice.reload();
+    await alice.getByRole('button', { name: 'Kitchen67', exact: true }).click();
+    await alice.getByRole('button', { name: /Microwave/ }).first().click();
+    await expect(alice.getByText(/Unverified/)).toBeVisible();
+    const overflow = await alice.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+    expect(overflow, 'mobile layout should not overflow horizontally').toBe(false);
+
+    // Revise with a manual offer that has unknown tax -> version history preserves both versions
+    await alice.getByRole('button', { name: 'Revise proposal' }).click();
+    await alice.getByRole('button', { name: 'Edit as manual estimate' }).click();
+    await alice.getByLabel('Title', { exact: true }).fill('Revised Manual Microwave');
+    await alice.getByRole('combobox', { name: /^Tax/ }).selectOption('unknown');
+    const manualApplied = alice.waitForResponse(res => res.url().includes('/api/discovery/manual') && res.request().method() === 'POST');
+    await alice.getByRole('button', { name: 'Use this offer' }).click();
+    expect((await manualApplied).status()).toBe(201);
+    await expect(alice.getByRole('heading', { name: 'Enter an offer manually (unverified estimate)' })).toBeHidden();
+    await expect(alice.getByText('Revised Manual Microwave', { exact: true })).toBeVisible();
+    await alice.getByLabel('Estimated total ($)').fill('105.00');
+    await alice.getByLabel(/^Buyer/).selectOption({ label: 'Alice' });
+    await alice.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(alice.getByRole('heading', { name: /version 3/ })).toBeVisible();
+    await expect(alice.getByText(/Tax: Unknown/)).toBeVisible();
+    await expect(alice.getByText(/User-entered estimate · Unverified/)).toBeVisible();
+    await alice.getByRole('button', { name: /View version history/ }).click();
+    await expect(alice.getByText(/Version 1 ·/)).toBeVisible();
+    await expect(alice.getByText(/Version 3 ·/)).toBeVisible();
+  } finally {
+    await Promise.all([aliceReg.context.close(), bobReg.context.close()]);
+  }
+});
