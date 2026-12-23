@@ -1,0 +1,57 @@
+import { describe, expect, it } from 'vitest';
+import { allocate, MAX_CENTS } from './allocation.js';
+import { editProposalSchema, proposalDraftSchema } from './contracts.js';
+
+describe('integer-cent allocation', () => {
+  it('assigns remainders in ascending participant ID order regardless of input order', () => {
+    expect(allocate(100, ['c', 'a', 'b'])).toEqual([
+      { userId: 'a', amountCents: 34 }, { userId: 'b', amountCents: 33 }, { userId: 'c', amountCents: 33 },
+    ]);
+    expect(allocate(100, ['b', 'c', 'a'])).toEqual(allocate(100, ['a', 'b', 'c']));
+    expect(allocate(1, ['𐀀', '\uE000']).map(s => s.amountCents)).toEqual([1, 0]);
+  });
+  it('handles zero, fewer cents than people, a single participant and the database limit', () => {
+    expect(allocate(0, ['b', 'a']).map(s => s.amountCents)).toEqual([0, 0]);
+    expect(allocate(2, ['d', 'c', 'b', 'a']).map(s => s.amountCents)).toEqual([1, 1, 0, 0]);
+    expect(allocate(MAX_CENTS, ['a'])).toEqual([{ userId: 'a', amountCents: MAX_CENTS }]);
+    for (const count of [1, 2, 3, 7, 100]) {
+      const ids = Array.from({ length: count }, (_, i) => String(i));
+      for (const total of [0, 1, 99, 10000, MAX_CENTS]) {
+        const shares = allocate(total, ids);
+        expect(shares.reduce((sum, share) => sum + share.amountCents, 0)).toBe(total);
+        expect(Math.max(...shares.map(s => s.amountCents)) - Math.min(...shares.map(s => s.amountCents))).toBeLessThanOrEqual(1);
+      }
+    }
+  });
+  it('preserves explicit custom zero amounts and canonicalizes order', () => {
+    expect(allocate(100, ['b', 'a'], { mode: 'custom', shares: [{ userId: 'b', amountCents: 100 }, { userId: 'a', amountCents: 0 }] }))
+      .toEqual([{ userId: 'a', amountCents: 0 }, { userId: 'b', amountCents: 100 }]);
+  });
+  it.each([-1, 1.5, NaN, Infinity, MAX_CENTS + 1, Number.MAX_SAFE_INTEGER])('rejects invalid total %s', total => {
+    expect(() => allocate(total, ['a'])).toThrow();
+  });
+  it.each([[], ['a', 'a'], [''], Array.from({ length: 101 }, (_, i) => String(i))].map(ids => ({ ids })))('rejects invalid participants $ids', ({ ids }) => {
+    expect(() => allocate(100, ids)).toThrow();
+  });
+  it.each([
+    [{ userId: 'a', amountCents: -1 }, { userId: 'b', amountCents: 101 }],
+    [{ userId: 'a', amountCents: 0.5 }, { userId: 'b', amountCents: 99.5 }],
+    [{ userId: 'a', amountCents: 50 }, { userId: 'b', amountCents: 49 }],
+    [{ userId: 'a', amountCents: 50 }, { userId: 'a', amountCents: 50 }],
+    [{ userId: 'a', amountCents: 50 }, { userId: 'c', amountCents: 50 }],
+    [{ userId: 'a', amountCents: 100 }],
+    [{ userId: 'a', amountCents: MAX_CENTS }, { userId: 'b', amountCents: MAX_CENTS }],
+  ].map(shares => ({ shares })))('rejects invalid custom shares $shares', ({ shares }) => {
+    expect(() => allocate(100, ['a', 'b'], { mode: 'custom', shares })).toThrow();
+  });
+});
+
+it('validates allocation on both create and edit contracts', () => {
+  const draft = { item: 'Item', budgetCents: 100, requirements: '', productUrl: null, totalCents: 100, participantIds: ['a'] };
+  for (const schema of [proposalDraftSchema, editProposalSchema]) {
+    const input = { ...draft, ...(schema === editProposalSchema ? { expectedVersion: 1 } : {}) };
+    expect(schema.safeParse(input).success).toBe(true);
+    expect(schema.safeParse({ ...input, allocation: { mode: 'custom', shares: [{ userId: 'a', amountCents: 99 }] } }).success).toBe(false);
+    expect(schema.safeParse({ ...input, totalCents: null, allocation: { mode: 'equal' } }).success).toBe(false);
+  }
+});
