@@ -26,3 +26,11 @@ export const proposalDraftSchema = z.object({
 });
 export const editProposalSchema = proposalDraftSchema.safeExtend({ expectedVersion: z.number().int().min(1).max(2147483646) }).strict();
 export const submitProposalSchema = z.object({ expectedVersion: z.number().int().min(1).max(2147483646) }).strict();
+export const reviseProposalSchema = editProposalSchema.safeExtend({ buyerId: z.string().min(1), allocation: allocationSchema }).strict().superRefine((value, context) => {
+  if (!value.participantIds.includes(value.buyerId)) context.addIssue({ code: 'custom', message: 'Buyer must be a participant', path: ['buyerId'] });
+  if (value.productUrl === null || value.totalCents === null) context.addIssue({ code: 'custom', message: 'Product and total required' });
+});
+export const decisionSchema = z.discriminatedUnion('type', [
+  z.object({ expectedVersion: z.number().int().min(1), type: z.literal('counteroffer'), amountCents: cents }).strict(),
+  z.object({ expectedVersion: z.number().int().min(1), type: z.literal('decline') }).strict(),
+]);
