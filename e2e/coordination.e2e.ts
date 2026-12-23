@@ -1,0 +1,80 @@
+﻿import { randomUUID } from 'node:crypto';
+import { expect, test, type Browser, type Page } from '@playwright/test';
+
+async function register(browser: Browser, name: string, run: string) {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Create an account' }).click();
+  await page.getByLabel('Name', { exact: true }).fill(name);
+  await page.getByLabel('Email').fill(`${run}-${name.toLowerCase()}@example.test`);
+  await page.getByLabel('Password').fill('correct-horse-battery-staple');
+  const response = page.waitForResponse(response => response.url().includes('/api/auth/sign-up/email'));
+  await page.getByRole('button', { name: 'Create account', exact: true }).click();
+  expect((await response).status(), `registration for ${name}`).toBe(200);
+  await expect(page.getByRole('heading', { name: `Good to see you, ${name}.` })).toBeVisible();
+  return { context, page };
+}
+async function openPurchase(page: Page) {
+  await page.getByRole('button', { name: 'Roommates', exact: true }).click();
+  await page.getByRole('button', { name: /Microwave ·/ }).click();
+}
+
+test('four group members negotiate and approve the same version', async ({ browser }) => {
+  const run = randomUUID();
+  const people = [];
+  for (const name of ['Alice', 'Bob', 'Carol']) people.push(await register(browser, name, run));
+  // Better Auth allows three sign-ups per IP per ten seconds; these browser contexts share one IP.
+  await new Promise(resolve => setTimeout(resolve, 11_000));
+  people.push(await register(browser, 'Dana', run));
+  const [alice, bob, carol, dana] = people.map(person => person.page);
+  try {
+    await alice.getByLabel('Group name').fill('Roommates');
+    await alice.getByRole('button', { name: 'Create group' }).click();
+    let previousLink = '';
+    for (const member of [bob, carol, dana]) {
+      await alice.getByRole('button', { name: 'Create invitation link' }).click();
+      await expect.poll(async () => alice.getByLabel('Share this link').inputValue()).not.toBe(previousLink);
+      const link = await alice.getByLabel('Share this link').inputValue();
+      previousLink = link;
+      await member.goto(link);
+      await member.getByRole('button', { name: 'Accept invitation' }).click();
+      await expect(member.getByRole('button', { name: 'Roommates', exact: true })).toBeVisible();
+    }
+    await alice.getByRole('button', { name: 'Roommates', exact: true }).click();
+    await expect(alice.getByText('Dana', { exact: true })).toBeVisible();
+    await alice.getByRole('button', { name: 'New proposal' }).click();
+    await alice.getByLabel('Item', { exact: true }).fill('Microwave');
+    await alice.getByLabel('Budget ($)').fill('120.00');
+    await alice.getByLabel('Product link').fill('https://merchant.example/microwave');
+    await alice.getByLabel('Estimated total ($)').fill('100.00');
+    await alice.getByRole('button', { name: 'Save', exact: true }).click();
+    await alice.getByRole('button', { name: 'Submit', exact: true }).click();
+    await openPurchase(bob);
+    await bob.getByLabel('Counteroffer ($)').fill('15.00');
+    await bob.getByRole('button', { name: 'Offer my share' }).click();
+    await expect(bob.getByText(/counteroffer \$15.00/)).toBeVisible();
+    await alice.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await expect(alice.getByText(/counteroffer \$15.00/)).toBeVisible();
+    await alice.getByRole('button', { name: 'Revise proposal' }).click();
+    await alice.getByLabel(/^Buyer/).selectOption({ label: 'Alice' });
+    await alice.getByLabel(/^Split/).selectOption('custom');
+    await alice.getByLabel('Alice share ($)').fill('30.00');
+    await alice.getByLabel('Bob share ($)').fill('15.00');
+    await alice.getByLabel('Carol share ($)').fill('30.00');
+    await alice.getByLabel('Dana share ($)').fill('25.00');
+    await alice.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(alice.getByText('Buyer: Alice')).toBeVisible();
+    for (const page of [alice, bob, carol, dana]) {
+      if (page === bob) await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+      if (page === carol || page === dana) await openPurchase(page);
+      await page.getByRole('button', { name: 'Approve this version and buyer' }).click();
+    }
+    await expect(dana.getByText('Status: APPROVED')).toBeVisible();
+    await alice.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await expect(alice.getByText('Status: APPROVED')).toBeVisible();
+    await expect(alice.getByText(/· Approved/)).toHaveCount(4);
+  } finally {
+    await Promise.all(people.map(person => person.context.close()));
+  }
+});

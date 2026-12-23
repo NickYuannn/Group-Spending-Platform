@@ -29,6 +29,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid 
 .card-description { margin: 0 0 30px; color: #766f67; font-size: 14px; }
 .auth-card label { display: block; margin: 18px 0; font-size: 13px; font-weight: 650; }
 .auth-card input, .workspace input { display: block; width: 100%; margin-top: 8px; padding: 14px 15px; border: 1px solid #ded9d1; border-radius: 10px; color: #292421; background: #fff; }
+.workspace input[type="checkbox"] { display: inline-block; width: auto; margin: 0; padding: 0; }
 .auth-card input::placeholder { color: #716a62; }
 .primary-button { display: flex; justify-content: space-between; width: 100%; margin-top: 28px; padding: 16px 19px; border: 0; border-radius: 10px; background: #33302d; color: #fff; font-weight: 650; }
 .primary-button:hover { background: #51463f; }
