@@ -81,11 +81,19 @@ def gate(repo, number, review, execute=False, query=gh, run=subprocess.run):
     validate_review(review, repo, number, latest)
     if not execute:
         return "READY: exact review and CI match; no merge performed"
-    # No --admin, direct push, or --auto (which could follow an unreviewed new head).
-    command = ["gh", "pr", "merge", str(number), "--repo", repo, "--merge",
-               "--match-head-commit", review["head_sha"]]
+    # gh pr merge can implicitly enqueue even without --auto. The synchronous
+    # REST endpoint rejects queue requirements instead of scheduling a later merge.
+    # Only the head SHA is atomically guarded; base matching is a snapshot check.
+    command = ["gh", "api", "--method", "PUT", endpoint + "/merge", "-f",
+               "sha=" + review["head_sha"], "-f", "merge_method=merge"]
     result = run(command, capture_output=True, text=True, check=False)
     require(result.returncode == 0, "GitHub refused merge: " + result.stderr.strip())
+    try:
+        acknowledgement = json.loads(result.stdout)
+    except json.JSONDecodeError as error:
+        raise Blocked("Merge response was invalid; inspect GitHub before retrying") from error
+    require(isinstance(acknowledgement, dict) and acknowledgement.get("merged") is True,
+            "GitHub did not confirm a synchronous merge; inspect before retrying")
     merged = query("api", endpoint)
     require(merged.get("merged") is True and merged["head"]["sha"] == review["head_sha"],
             "Merge result was not confirmed; inspect GitHub before retrying")

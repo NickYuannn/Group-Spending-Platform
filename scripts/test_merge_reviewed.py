@@ -18,7 +18,7 @@ class MergeGateTests(unittest.TestCase):
         self.checks = copy.deepcopy(self.required)
         self.latest = None
         self.reads = 0
-        self.run = Mock(return_value=subprocess.CompletedProcess([], 0, "", ""))
+        self.run = Mock(return_value=subprocess.CompletedProcess([], 0, '{"merged": true}', ""))
 
     def query(self, *args):
         if args[0] == "api":
@@ -45,8 +45,15 @@ class MergeGateTests(unittest.TestCase):
 
     def test_success_uses_exact_head_and_no_bypass(self):
         self.assertTrue(self.invoke().startswith("MERGED"))
-        self.assertEqual(self.run.call_args.args[0], ["gh", "pr", "merge", "7", "--repo", self.repo,
-                                                    "--merge", "--match-head-commit", "a" * 40])
+        self.assertEqual(self.run.call_args.args[0], ["gh", "api", "--method", "PUT", "repos/owner/project/pulls/7/merge",
+                                                    "-f", "sha=" + "a" * 40, "-f", "merge_method=merge"])
+
+    def test_merge_request_cannot_implicitly_enqueue(self):
+        self.invoke()
+        command = self.run.call_args.args[0]
+        self.assertEqual(command[:4], ["gh", "api", "--method", "PUT"],
+                         "merge must use a synchronous API, never a queue-capable CLI")
+        self.assertEqual(command[4], "repos/owner/project/pulls/7/merge")
 
     def test_incomplete_or_wrong_review_blocks(self):
         for field, value in [("repository", "another/repo"), ("pull_request", 8), ("verdict", "CHANGES_REQUIRED"),
@@ -98,6 +105,18 @@ class MergeGateTests(unittest.TestCase):
         with self.assertRaises(Blocked):
             self.invoke()
         self.assertEqual(self.run.call_count, 1)
+
+    def test_queue_requirement_or_unconfirmed_merge_never_reports_success(self):
+        for response in [subprocess.CompletedProcess([], 1, "", "merge queue required"),
+                         subprocess.CompletedProcess([], 0, '{"merged": false}', ""),
+                         subprocess.CompletedProcess([], 0, 'invalid response', "")]:
+            self.reads = 0
+            self.run.reset_mock()
+            self.run.return_value = response
+            with self.assertRaises(Blocked):
+                self.invoke()
+            self.assertEqual(self.run.call_count, 1)
+            self.assertEqual(self.run.call_args.args[0][:4], ["gh", "api", "--method", "PUT"])
 
 
 if __name__ == "__main__":
