@@ -5,7 +5,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
-    for name in ("development", "independent-review", "regression-testing", "continuous-improvement"):
+    for name in ("development", "independent-review", "regression-testing", "continuous-improvement", "merge-reviewed"):
         text = (ROOT / ".agents" / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
         assert text.startswith("---\n") and f"name: {name}" in text and "description:" in text
         assert "Trigger:" in text and "Inputs:" in text and "Exit:" in text and "Example:" in text
