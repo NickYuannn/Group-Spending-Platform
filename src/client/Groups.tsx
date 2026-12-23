@@ -96,15 +96,15 @@ export function Groups({ userId }: { userId: string }) {
 
   return <section className="mt-10 space-y-6" aria-labelledby="groups-heading">
     <h2 id="groups-heading" className="text-2xl font-semibold">Your groups</h2>
-    {token && <div className="rounded border p-4"><p>You have an invitation to join a group.</p><button className="mt-2 underline" disabled={busy} onClick={accept}>Accept invitation</button></div>}
-    <form className="flex flex-wrap gap-2" onSubmit={create}><label className="sr-only" htmlFor="group-name">Group name</label><input id="group-name" className="min-w-0 flex-1 rounded border p-2" name="name" placeholder="Group name" maxLength={80} required /><button className="rounded bg-slate-900 px-4 py-2 text-white disabled:opacity-50" disabled={busy}>Create group</button></form>
+    {token && <div className="invite-banner rounded border p-4"><p>You have an invitation to join a group.</p><button className="mt-2 underline" disabled={busy} onClick={accept}>Accept invitation</button></div>}
+    <form className="group-create-form flex flex-wrap gap-2" onSubmit={create}><label className="sr-only" htmlFor="group-name">Group name</label><input id="group-name" className="min-w-0 flex-1 rounded border p-2" name="name" placeholder="Group name" maxLength={80} required /><button className="rounded bg-slate-900 px-4 py-2 text-white disabled:opacity-50" disabled={busy}>Create group</button></form>
     {groups.length === 0 ? <p>No groups yet.</p> : <ul className="space-y-2">{groups.map(group => <li key={group.id}><button className="underline" onClick={() => select(group)}>{group.name}</button></li>)}</ul>}
-    {selected && <div className="space-y-4 rounded border p-4"><h3 className="text-lg font-semibold">{selected.name}</h3><div><h4 className="font-medium">Members</h4><ul>{members.map(member => <li key={member.id}>{member.name}</li>)}</ul></div>
-      {selected.ownerId === userId && <div className="space-y-3"><h4 className="font-medium">Invitations</h4><p>Each link can be used once and expires after seven days.</p><button className="underline" disabled={busy} onClick={createInvite}>Create invitation link</button>
+    {selected && <div className="group-detail space-y-4 rounded border p-4"><h3 className="text-lg font-semibold">{selected.name}</h3><div><h4 className="font-medium">Members</h4><ul className="member-list">{members.map(member => <li key={member.id}><span className="member-avatar" aria-hidden="true">{Array.from(member.name.trim())[0]?.toLocaleUpperCase() ?? ''}</span><span>{member.name}</span></li>)}</ul></div>
+      {members.length > 0 && <Purchases key={selected.id} groupId={selected.id} members={members} userId={userId} />}
+      {selected.ownerId === userId && <div className="section-divider space-y-3 pt-4"><h4 className="font-medium">Invitations</h4><p>Each link can be used once and expires after seven days.</p><button className="underline" disabled={busy} onClick={createInvite}>Create invitation link</button>
         {inviteLink && <label className="block">Share this link<input className="mt-1 block w-full rounded border p-2" readOnly value={inviteLink} onFocus={event => event.currentTarget.select()} /></label>}
         <ul className="space-y-2">{invites.map(invite => { const expired = Date.parse(invite.expiresAt) <= Date.now(); const state = invite.acceptedAt ? 'Used' : invite.revokedAt ? 'Revoked' : expired ? 'Expired' : 'Active'; return <li key={invite.id}>{state} · expires {new Date(invite.expiresAt).toLocaleString()} {state === 'Active' && <button className="ml-2 underline" disabled={busy} onClick={() => revoke(invite.id)}>Revoke</button>}</li>; })}</ul>
       </div>}
-      {members.length > 0 && <Purchases key={selected.id} groupId={selected.id} members={members} userId={userId} />}
     </div>}
     {error && <p className="text-red-700" role="alert">{error}</p>}
   </section>;
