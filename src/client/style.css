@@ -24,7 +24,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .auth-card label { display: block; margin: 18px 0; font-size: 14px; font-weight: 600; }
 .auth-card input, .workspace input { display: block; width: 100%; min-height: 46px; margin-top: 8px; padding: 11px 13px; border: 1px solid #b9aaa0; border-radius: 6px; color: #302520; background: #fff; }
 .workspace input[type="checkbox"] { display: inline-block; width: auto; min-height: 0; margin: 0; padding: 0; }
-.workspace select, .workspace textarea { width: 100%; min-height: 46px; margin-top: 8px; border: 1px solid #b9aaa0; border-radius: 6px; background: #fff; color: #302520; }
+.workspace select, .workspace textarea { display: block; width: 100%; min-height: 46px; margin-top: 8px; padding: 11px 13px; border: 1px solid #b9aaa0; border-radius: 6px; background: #fff; color: #302520; }
 .workspace textarea { min-height: 90px; }
 .auth-card input::placeholder { color: #6f655d; }
 .primary-button { display: block; width: 100%; min-height: 48px; margin-top: 24px; padding: 12px 16px; border: 0; border-radius: 6px; background: #40302d; color: #fff; font-weight: 650; }
@@ -37,9 +37,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .account-chip { max-width: 100%; overflow-wrap: anywhere; color: #62564e; font-size: 13px; }
 .workspace section { max-width: 760px; }
 .workspace section > h2 { font-family: Georgia, 'Times New Roman', serif; font-weight: 400; font-size: 29px; letter-spacing: -.03em; }
-.workspace section > form input { margin-top: 0; }
-.workspace section > form button, .workspace section button.bg-slate-900 { min-height: 44px; border-radius: 6px; background: #40302d; }
-.workspace section > div.rounded { border-color: #ded3c9; border-radius: 8px; background: transparent; padding: 22px; }
+.group-create-form input { margin-top: 0; }
+.group-create-form button, .workspace section button.bg-slate-900 { min-height: 44px; border-radius: 6px; background: #40302d; }
+.group-create-form button:hover, .workspace section button.bg-slate-900:hover { background: #62463e; }
+.group-detail { border-color: #ded3c9; border-radius: 8px; background: transparent; padding: 22px; }
+.invite-banner { border-color: #ded3c9; border-radius: 8px; background: transparent; }
+.section-divider { border-top: 1px solid #ddd3ca; }
+.proposal-panel { border-top: 1px solid #ddd3ca; padding-top: 18px; }
+.proposal-panel > h5 { font-family: Georgia, 'Times New Roman', serif; font-size: 21px; font-weight: 400; }
+.participant-option { display: flex; align-items: center; gap: 10px; min-height: 44px; }
 .member-list { display: flex; flex-wrap: wrap; gap: 10px 18px; margin-top: 10px; }
 .member-list li { display: flex; align-items: center; gap: 8px; }
 .member-avatar { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: #eadbd5; color: #5d3832; font-size: 13px; font-weight: 700; }
