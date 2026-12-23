@@ -1,0 +1,86 @@
+import { readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { fromNodeHeaders } from 'better-auth/node';
+import type { FastifyInstance } from 'fastify';
+import { catalogSchema, catalogEntrySchema, manualOfferSchema, searchSchema, type CatalogEntry, type ProductOffer } from '../shared/discovery.js';
+import type { Auth } from './auth.js';
+
+export interface ShoppingProvider {
+  sourceName: string;
+  search(query: string, signal: AbortSignal): Promise<CatalogEntry[]>;
+}
+export class ProviderRateLimitError extends Error {
+  constructor(public retryAfterSeconds = 60) { super('Provider rate limited'); }
+}
+export function catalogProvider(input: unknown): ShoppingProvider {
+  const catalog = catalogSchema.parse(input);
+  return {
+    sourceName: catalog.sourceName,
+    async search(query, signal) {
+      signal.throwIfAborted();
+      const words = query.toLocaleLowerCase().split(/\s+/);
+      return catalog.offers.filter(offer => words.every(word => `${offer.title} ${offer.merchant}`.toLocaleLowerCase().includes(word))).slice(0, 20);
+    },
+  };
+}
+export async function loadCatalog(path?: string): Promise<ShoppingProvider | undefined> {
+  // Explicit operator configuration only. Invalid catalogs fail startup rather than inventing data.
+  if (!path) return undefined;
+  return catalogProvider(JSON.parse(await readFile(path, 'utf8')));
+}
+type SearchResult = {
+  status: 'ok' | 'unconfigured' | 'timeout' | 'rate_limited' | 'unavailable';
+  offers: ProductOffer[]; manualFallback: true; retryAfterSeconds?: number;
+};
+export class DiscoveryService {
+  constructor(private provider?: ShoppingProvider, private timeoutMs = 3000, private now = () => new Date()) {}
+  async search(query: string): Promise<SearchResult> {
+    if (!this.provider) return { status: 'unconfigured', offers: [], manualFallback: true };
+    const provider = this.provider;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const entries = await Promise.race([
+        provider.search(query, controller.signal),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => { controller.abort(); reject(new Error('timeout')); }, this.timeoutMs); }),
+      ]);
+      // Provider output crosses a trust boundary, including future external adapters.
+      const offersFromProvider = catalogEntrySchema.array().max(10000).parse(entries);
+      const sourceName = catalogSchema.shape.sourceName.parse(provider.sourceName);
+      const retrievedAt = this.now().toISOString();
+      if (offersFromProvider.some(offer => Date.parse(offer.observedAt) > Date.parse(retrievedAt))) throw new Error('Future observation');
+      const offers = offersFromProvider.slice(0, 20).map(({ sourceUrl, ...offer }) => ({
+        ...offer, retrievedAt, provenance: { kind: 'catalog' as const, sourceName, sourceUrl, verified: false as const },
+      }));
+      return { status: 'ok', offers, manualFallback: true };
+    } catch (error) {
+      if (error instanceof ProviderRateLimitError) return { status: 'rate_limited', offers: [], manualFallback: true, retryAfterSeconds: Math.max(1, Math.min(3600, Math.ceil(error.retryAfterSeconds) || 60)) };
+      return { status: controller.signal.aborted ? 'timeout' : 'unavailable', offers: [], manualFallback: true };
+    } finally { if (timer) clearTimeout(timer); }
+  }
+  manual(input: unknown): ProductOffer {
+    const offer = manualOfferSchema.parse(input);
+    const timestamp = this.now().toISOString();
+    return { ...offer, id: randomUUID(), observedAt: timestamp, retrievedAt: timestamp, provenance: { kind: 'manual', sourceName: 'User-entered estimate', sourceUrl: offer.url, verified: false } };
+  }
+}
+export function registerDiscovery(app: FastifyInstance, auth: Auth, baseURL: string, service: DiscoveryService) {
+  app.addHook('onRequest', async (request, reply) => {
+    if (!request.url.startsWith('/api/discovery')) return;
+    reply.header('cache-control', 'no-store');
+    if (request.method === 'POST' && request.headers.origin && request.headers.origin !== new URL(baseURL).origin) return reply.code(403).send({ error: 'Forbidden origin' });
+    if (!await auth.api.getSession({ headers: fromNodeHeaders(request.headers) })) return reply.code(401).send({ error: 'Unauthorized' });
+  });
+  app.get('/api/discovery', async (request, reply) => {
+    const input = searchSchema.safeParse(request.query);
+    if (!input.success) return reply.code(400).send({ error: 'Enter a search query of 1–200 characters' });
+    const result = await service.search(input.data.q);
+    if (result.status === 'rate_limited') reply.header('retry-after', result.retryAfterSeconds!);
+    return result;
+  });
+  app.post('/api/discovery/manual', async (request, reply) => {
+    const input = manualOfferSchema.safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: 'Invalid manual offer; enter USD integer cents and known or unknown fees' });
+    return reply.code(201).send({ offer: service.manual(input.data) });
+  });
+}

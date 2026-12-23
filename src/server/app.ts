@@ -5,11 +5,13 @@ import type { Auth } from './auth.js';
 import type { Pool } from 'pg';
 import { registerGroups } from './groups.js';
 import { registerProposals } from './proposals.js';
-export function buildApp(auth?: Auth, baseURL = 'http://localhost:5173', pool?: Pool) {
+import { DiscoveryService, registerDiscovery } from './discovery.js';
+export function buildApp(auth?: Auth, baseURL = 'http://localhost:5173', pool?: Pool, discovery = new DiscoveryService()) {
   // Authentication URLs can contain tokens; do not log request URLs or headers.
   const app = Fastify({ logger: true, logController: new LogController({ disableRequestLogging: true }) });
   app.get('/api/health', async () => healthResponseSchema.parse({ status: 'ok' }));
   if (auth) {
+    registerDiscovery(app, auth, baseURL, discovery);
     app.route({
       method: ['GET', 'POST'], url: '/api/auth/*',
       async handler(request, reply) {
