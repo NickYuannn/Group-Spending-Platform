@@ -10,6 +10,14 @@ Start with `development`; load `regression-testing` for reproducible defects and
 
 ## Handoff and PR evidence
 
+### Low-usage session handoff
+
+When the user reports low usage remaining or the agent knows a usage limit is near, prepare a concise handoff before the session ends. Do not assume access to a usage meter or claim an exact remaining allowance unless it is actually available. Give the handoff to the user and, when useful for resuming repository work, save it in a clearly named local untracked file; do not commit transient status or include credentials, tokens, passwords, personal data, or other secrets. Identify any local file and whether it is untracked so the next agent can find it.
+
+Include the user's goal and priorities; completed and outstanding work; current issue and PR links; relevant branch, worktree, base and candidate SHA; uncommitted changes and their ownership where known; tests and review/CI results with commands and limitations; blockers and pending approvals; and ordered next steps. Distinguish verified facts from assumptions, report unknowns explicitly, and recheck live status when resuming. Do not imply a candidate is reviewed, merged or passing without evidence. Preserve all existing review and merge gates; the handoff is not an approval.
+
+### Reviewer handoff and PR evidence
+
 Send a fresh reviewer with no implementation role: issue link and acceptance criteria, base and full candidate commit SHAs, PRD and relevant contract locations, baseline failures, commands and results, and known limitations. The reviewer reads the actual diff and runs relevant checks independently. They return a verdict, full candidate SHA, findings with locations, commands/results, skills used and limitations. Fix findings, commit a new candidate, rerun checks and obtain a new review. If independent review is unavailable or blocked, report BLOCKED and do not create a PR.
 
 Include in the PR: issue link; behavior and scope; baseline and test commands/results; reviewer identity/context, verdict and exact base/head SHAs; skills used; lessons and safeguard verification (or why none is warranted); and known limitations. Verify the reviewed SHA is the PR head at creation. Later code, test or skill changes, rebases or a changed base require another review before merge. The owner's standing authorization permits the agent to merge once these conditions and CI are satisfied; no repeated approval prompt is needed.
