@@ -63,3 +63,5 @@ Developers and coding agents should start with [AGENTS.md](AGENTS.md) and the [w
 ## Business model
 
 Test disclosed affiliate commissions from qualifying retailer referrals. Evaluate merchant partnerships and group-checkout APIs later. Affiliate eligibility, payment-provider approval and unit economics remain unvalidated.
+
+Authentication timestamps use PostgreSQL `timestamptz`, so session expiry represents the same instant regardless of the API or database timezone. Migration `0003_auth_timestamp_instants` signs out all existing sessions, removes old verification challenges, and clears any stored provider tokens while preserving accounts and password hashes. Legacy timestamps discarded their timezone, so their exact historical instants cannot be recovered reliably; the migration interprets remaining account/user metadata as UTC explicitly. New timestamps retain their actual instants. Apply this migration with the API stopped, then sign in again. Do not infer precise historical event times from legacy metadata.
