@@ -24,12 +24,12 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid 
 .welcome-note { display: flex; align-items: center; gap: 14px; margin-top: 66px; color: #6a625b; font-size: 13px; line-height: 1.5; }
 .note-icon { display: grid; place-items: center; width: 47px; height: 47px; background: #eac6ae; border-radius: 50%; color: #7d443a; font-size: 22px; }
 .auth-card { background: #fffefa; padding: clamp(28px, 4vw, 52px); border-radius: 24px; box-shadow: 0 18px 65px #56493a0b; }
-.card-kicker { color: #a19a91; }
+.card-kicker { color: #716a62; }
 .auth-card h2 { margin: 14px 0 6px; font-family: Georgia, 'Times New Roman', serif; font-size: 38px; letter-spacing: -.04em; font-weight: 400; }
 .card-description { margin: 0 0 30px; color: #766f67; font-size: 14px; }
 .auth-card label { display: block; margin: 18px 0; font-size: 13px; font-weight: 650; }
 .auth-card input, .workspace input { display: block; width: 100%; margin-top: 8px; padding: 14px 15px; border: 1px solid #ded9d1; border-radius: 10px; color: #292421; background: #fff; }
-.auth-card input::placeholder { color: #aaa39a; }
+.auth-card input::placeholder { color: #716a62; }
 .primary-button { display: flex; justify-content: space-between; width: 100%; margin-top: 28px; padding: 16px 19px; border: 0; border-radius: 10px; background: #33302d; color: #fff; font-weight: 650; }
 .primary-button:hover { background: #51463f; }
 .auth-switch { margin: 23px 0 0; text-align: center; color: #766f67; font-size: 13px; }
@@ -47,7 +47,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid 
 .workspace section button.underline { text-underline-offset: 3px; }
 .loading-message, .app-error { grid-column: 1 / -1; }
 .app-error { color: #9a302c; margin-top: 20px; }
-.site-footer { display: flex; justify-content: space-between; gap: 20px; padding: 24px clamp(24px, 5vw, 80px); border-top: 1px solid #e6e1d9; color: #8c847b; font-size: 12px; }
+.site-footer { display: flex; justify-content: space-between; gap: 20px; padding: 24px clamp(24px, 5vw, 80px); border-top: 1px solid #e6e1d9; color: #716a62; font-size: 12px; }
 .site-footer span:last-child { font-size: 10px; font-weight: 700; letter-spacing: .12em; }
 @media (max-width: 760px) {
   .welcome { grid-template-columns: 1fr; gap: 38px; padding-top: 48px; padding-bottom: 60px; }
