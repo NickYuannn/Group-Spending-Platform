@@ -43,11 +43,27 @@ describe('authentication against PostgreSQL', () => {
     expect((await app.inject({ method: 'GET', url: '/api/me', headers: { cookie } })).statusCode).toBe(401);
     expect((await app.inject({ method: 'POST', url: '/api/auth/sign-in/email', headers: { origin: baseURL }, payload: { email, password: 'wrong-password-value' } })).statusCode).toBe(401);
     expect((await app.inject({ method: 'POST', url: '/api/auth/sign-in/email', headers: { origin: 'https://attacker.invalid' }, payload: { email, password } })).statusCode).toBe(403);
+    const beforeSignin = Date.now();
     const signin = await app.inject({ method: 'POST', url: '/api/auth/sign-in/email', headers: { origin: baseURL }, payload: { email, password } });
     expect(signin.statusCode).toBe(200);
     const newCookie = sessionCookie(signin.headers);
+    const expires = await pool.query('SELECT EXTRACT(EPOCH FROM "expiresAt") * 1000 AS milliseconds FROM "session" WHERE "userId" = $1', [userId]);
+    const expiresAt = Number(expires.rows[0].milliseconds);
+    const lifetime = 7 * 24 * 60 * 60 * 1000;
+    expect(expiresAt).toBeGreaterThanOrEqual(beforeSignin + lifetime - 1000);
+    expect(expiresAt).toBeLessThanOrEqual(Date.now() + lifetime);
     expect((await app.inject({ method: 'GET', url: '/api/me', headers: { cookie: newCookie } })).statusCode).toBe(200);
-    await pool.query('UPDATE "session" SET "expiresAt" = NOW() - INTERVAL \'1 minute\' WHERE "userId" = $1', [userId]);
+    const connection = await pool.connect();
+    try {
+      await connection.query('BEGIN');
+      // A database session can use a different zone than the API process.
+      await connection.query("SET LOCAL TIME ZONE 'Pacific/Kiritimati'");
+      await connection.query('UPDATE "session" SET "expiresAt" = NOW() - INTERVAL \'1 minute\' WHERE "userId" = $1', [userId]);
+      await connection.query('COMMIT');
+    } finally {
+      await connection.query('ROLLBACK');
+      connection.release();
+    }
     expect((await app.inject({ method: 'GET', url: '/api/me', headers: { cookie: newCookie } })).statusCode).toBe(401);
   });
   it('rate limits repeated sign-in attempts', async () => {
