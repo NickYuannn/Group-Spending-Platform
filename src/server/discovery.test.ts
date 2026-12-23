@@ -1,0 +1,99 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { catalogSchema, manualOfferSchema } from '../shared/discovery.js';
+import { catalogProvider, DiscoveryService, loadCatalog, ProviderRateLimitError, type ShoppingProvider } from './discovery.js';
+import { buildApp } from './app.js';
+import type { Auth } from './auth.js';
+
+// These are explicit test fixtures, never shipped as actual offers.
+const entry = { id: 'fixture', title: 'Fixture microwave', merchant: 'Fixture merchant', url: 'https://merchant.example/item', priceCents: 10001, currency: 'USD' as const, shipping: { status: 'known' as const, cents: 500 }, tax: { status: 'unknown' as const }, observedAt: '2026-12-01T10:00:00.000Z', sourceUrl: 'https://merchant.example/catalog' };
+const catalog = { sourceName: 'Test-only permitted catalog', permission: { basis: 'owned', reference: 'Test fixture created for this suite' }, offers: [entry] };
+const now = () => new Date('2026-12-02T10:00:00.000Z');
+const manual = { title: entry.title, merchant: entry.merchant, url: entry.url, priceCents: entry.priceCents, currency: entry.currency, shipping: entry.shipping, tax: entry.tax };
+
+afterEach(() => { vi.useRealTimers(); });
+describe('permitted catalog discovery', () => {
+  it('loads only an explicit valid catalog file and returns real source observations unchanged', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'catalog-test-'));
+    try {
+      const path = join(directory, 'catalog.json');
+      await writeFile(path, JSON.stringify(catalog));
+      const service = new DiscoveryService(await loadCatalog(path), 3000, now);
+      const result = await service.search('microwave fixture');
+      expect(result.status).toBe('ok');
+      expect(result.offers).toEqual([{ ...manual, id: entry.id, observedAt: entry.observedAt, retrievedAt: now().toISOString(), provenance: { kind: 'catalog', sourceName: catalog.sourceName, sourceUrl: entry.sourceUrl, verified: false } }]);
+      expect((await service.search('unrelated')).offers).toEqual([]);
+      await writeFile(path, '{}');
+      await expect(loadCatalog(path)).rejects.toThrow();
+    } finally { await rm(directory, { recursive: true, force: true }); }
+    expect(await loadCatalog()).toBeUndefined();
+  });
+  it('requires rights provenance, unique IDs, safe cents, fee labels and display-safe links', () => {
+    expect(catalogSchema.safeParse({ ...catalog, permission: undefined }).success).toBe(false);
+    expect(catalogSchema.safeParse({ ...catalog, offers: [entry, entry] }).success).toBe(false);
+    for (const priceCents of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) expect(manualOfferSchema.safeParse({ ...manual, priceCents }).success).toBe(false);
+    for (const url of ['javascript:alert(1)', 'http://merchant.example', 'https://user:secret@merchant.example']) expect(manualOfferSchema.safeParse({ ...manual, url }).success).toBe(false);
+    expect(manualOfferSchema.safeParse({ ...manual, tax: { status: 'known' } }).success).toBe(false);
+    expect(manualOfferSchema.safeParse({ ...manual, shipping: { status: 'unknown', cents: 0 } }).success).toBe(false);
+  });
+  it('returns an honest empty state and an unverified manual estimate without network fetches', async () => {
+    expect(await new DiscoveryService().search('microwave')).toEqual({ status: 'unconfigured', offers: [], manualFallback: true });
+    const result = new DiscoveryService(undefined, 3000, now).manual(manual);
+    expect(result).toMatchObject({ ...manual, observedAt: now().toISOString(), provenance: { kind: 'manual', sourceName: 'User-entered estimate', verified: false } });
+  });
+  it('bounds a stalled provider, aborts its work and preserves manual fallback', async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | undefined;
+    const provider: ShoppingProvider = { sourceName: 'Stalled fixture', search: async (_, input) => { signal = input; return new Promise(() => {}); } };
+    const pending = new DiscoveryService(provider, 50, now).search('microwave');
+    await vi.advanceTimersByTimeAsync(50);
+    expect(await pending).toEqual({ status: 'timeout', offers: [], manualFallback: true });
+    expect(signal?.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('handles rate limits and invalid/future provider output without exposing errors or inventing offers', async () => {
+    const provider: ShoppingProvider = { sourceName: 'Failure fixture', search: async () => { throw new ProviderRateLimitError(30); } };
+    const service = new DiscoveryService(provider, 3000, now);
+    expect(await service.search('microwave')).toEqual({ status: 'rate_limited', offers: [], manualFallback: true, retryAfterSeconds: 30 });
+    provider.search = async () => { throw new Error('private provider detail'); };
+    expect(await service.search('microwave')).toEqual({ status: 'unavailable', offers: [], manualFallback: true });
+    provider.search = async () => [{ ...entry, priceCents: -1 }];
+    expect((await service.search('microwave')).status).toBe('unavailable');
+    provider.search = async () => [{ ...entry, observedAt: '2030-01-01T00:00:00.000Z' }];
+    expect((await service.search('microwave')).status).toBe('unavailable');
+  });
+});
+describe('discovery API', () => {
+  it('requires a session, validates requests, blocks untrusted POST origins and supports manual fallback during rate limits', async () => {
+    const getSession = vi.fn().mockResolvedValue(null);
+    const auth = { api: { getSession } } as unknown as Auth;
+    const provider: ShoppingProvider = { sourceName: 'Rate limit fixture', search: async () => { throw new ProviderRateLimitError(12); } };
+    const app = buildApp(auth, 'http://localhost:5173', undefined, new DiscoveryService(provider, 3000, now));
+    try {
+      expect((await app.inject('/api/discovery?q=microwave')).statusCode).toBe(401);
+      expect((await app.inject({ method: 'POST', url: '/api/discovery/manual', payload: manual })).statusCode).toBe(401);
+      getSession.mockResolvedValue({ user: { id: 'fixture-user' } });
+      expect((await app.inject('/api/discovery?q=')).statusCode).toBe(400);
+      const limited = await app.inject('/api/discovery?q=microwave');
+      expect(limited.json()).toMatchObject({ status: 'rate_limited', offers: [], manualFallback: true });
+      expect(limited.headers['retry-after']).toBe('12');
+      expect(limited.headers['cache-control']).toBe('no-store');
+      expect((await app.inject({ method: 'POST', url: '/api/discovery/manual', headers: { origin: 'https://attacker.invalid' }, payload: manual })).statusCode).toBe(403);
+      expect((await app.inject({ method: 'POST', url: '/api/discovery/manual', payload: { ...manual, priceCents: 1.5 } })).statusCode).toBe(400);
+      const result = await app.inject({ method: 'POST', url: '/api/discovery/manual', headers: { origin: 'http://localhost:5173' }, payload: manual });
+      expect(result.statusCode).toBe(201);
+      expect(result.json().offer).toMatchObject({ ...manual, provenance: { kind: 'manual', verified: false } });
+    } finally { await app.close(); }
+  });
+  it('serves sourced offers through the registered application route', async () => {
+    const auth = { api: { getSession: async () => ({ user: { id: 'fixture-user' } }) } } as unknown as Auth;
+    const app = buildApp(auth, undefined, undefined, new DiscoveryService(catalogProvider(catalog), 3000, now));
+    try {
+      const response = await app.inject('/api/discovery?q=microwave');
+      expect(response.statusCode).toBe(200);
+      expect(response.json().offers[0]).toMatchObject({ priceCents: 10001, shipping: { status: 'known', cents: 500 }, tax: { status: 'unknown' }, provenance: { sourceUrl: entry.sourceUrl, kind: 'catalog' } });
+    } finally { await app.close(); }
+  });
+});

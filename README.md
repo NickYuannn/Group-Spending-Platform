@@ -49,6 +49,8 @@ A draft with a known total accepts `allocation: { mode: "equal" }` (the default 
 
 Allocation uses the proposal API and version tables from issue #4. It has no UI yet and can be exercised through the proposal API and local tests.
 
+The authenticated discovery API supports an optional, explicitly permitted local product catalog and manual offer entry. No live merchant search or populated catalog is bundled. Search returns an honest empty fallback until a source is configured. See [shopping discovery](docs/discovery.md) for source permissions, price provenance, known/unknown fees, API usage, and local verification. This provider work does not add a discovery screen yet.
+
 Run `npm run test:integration` with `DATABASE_URL` pointing to a disposable local PostgreSQL test database. It creates a uniquely named fixture table and migration journal, verifies migration generation and repeated application, then removes those objects. CI runs this check with a PostgreSQL service.
 
 CI also runs `npm audit --audit-level=moderate`. Drizzle Kit currently depends on an older esbuild loader; a scoped npm override upgrades its esbuild dependency to address GHSA-67mh-4wv8-2f99. The migration checks exercise the override, which should be removed once Drizzle Kit updates its dependency.
