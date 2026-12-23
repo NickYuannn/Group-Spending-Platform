@@ -83,8 +83,11 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
     await alice.getByRole('button', { name: 'Edit as manual estimate' }).click();
     await alice.getByLabel('Title', { exact: true }).fill('Revised Manual Microwave');
     await alice.getByRole('combobox', { name: /^Tax/ }).selectOption('unknown');
+    const manualApplied = alice.waitForResponse(res => res.url().includes('/api/discovery/manual') && res.request().method() === 'POST');
     await alice.getByRole('button', { name: 'Use this offer' }).click();
-    await expect(alice.getByRole('button', { name: 'Use this offer' })).toBeHidden();
+    expect((await manualApplied).status()).toBe(201);
+    await expect(alice.getByRole('heading', { name: 'Enter an offer manually (unverified estimate)' })).toBeHidden();
+    await expect(alice.getByText('Revised Manual Microwave', { exact: true })).toBeVisible();
     await alice.getByLabel('Estimated total ($)').fill('105.00');
     await alice.getByLabel(/^Buyer/).selectOption({ label: 'Alice' });
     await alice.getByRole('button', { name: 'Save', exact: true }).click();
