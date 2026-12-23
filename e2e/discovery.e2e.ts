@@ -84,9 +84,11 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
     await alice.getByLabel('Title', { exact: true }).fill('Revised Manual Microwave');
     await alice.getByRole('combobox', { name: /^Tax/ }).selectOption('unknown');
     await alice.getByRole('button', { name: 'Use this offer' }).click();
+    await expect(alice.getByRole('button', { name: 'Use this offer' })).toBeHidden();
     await alice.getByLabel('Estimated total ($)').fill('105.00');
     await alice.getByLabel(/^Buyer/).selectOption({ label: 'Alice' });
     await alice.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(alice.getByRole('heading', { name: /version 3/ })).toBeVisible();
     await expect(alice.getByText(/Tax: Unknown/)).toBeVisible();
     await expect(alice.getByText(/User-entered estimate · Unverified/)).toBeVisible();
     await alice.getByRole('button', { name: /View version history/ }).click();
