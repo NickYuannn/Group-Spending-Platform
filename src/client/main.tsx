@@ -42,20 +42,32 @@ function App() {
     finally { setBusy(false); }
   }
 
-  return <main className="mx-auto max-w-xl px-6 py-16 text-slate-900">
-    <h1 className="text-3xl font-bold">Buy together</h1>
-    <p className="mt-4 text-lg">A shared space for group purchases.</p>
-    {loading ? <p className="mt-6">Checking your session…</p> : user ? <div className="mt-8 space-y-4"><p>Signed in as {user.name} ({user.email}).</p><button className="rounded bg-slate-900 px-4 py-2 text-white disabled:opacity-50" disabled={busy} onClick={signOut}>Sign out</button><Groups userId={user.id} /></div> :
-      <form className="mt-8 space-y-4" onSubmit={submit}>
-        <h2 className="text-xl font-semibold">{creating ? 'Create account' : 'Sign in'}</h2>
-        {creating && <label className="block">Name<input className="mt-1 block w-full rounded border p-2" name="name" required autoComplete="name" /></label>}
-        <label className="block">Email<input className="mt-1 block w-full rounded border p-2" name="email" type="email" required autoComplete="email" /></label>
-        <label className="block">Password<input className="mt-1 block w-full rounded border p-2" name="password" type="password" minLength={12} required autoComplete={creating ? 'new-password' : 'current-password'} /></label>
-        <button className="rounded bg-slate-900 px-4 py-2 text-white disabled:opacity-50" disabled={busy}>{creating ? 'Create account' : 'Sign in'}</button>
-        <button className="ml-4 underline" type="button" onClick={() => { setCreating(!creating); setError(''); }}>{creating ? 'Already have an account?' : 'Create an account'}</button>
-      </form>}
-    {error && <p className="mt-4 text-red-700" role="alert">{error}</p>}
-  </main>;
+  return <div className="app-shell">
+    <header className="site-header">
+      <a className="brand" href="/" aria-label="Buy together home"><span className="brand-mark" aria-hidden="true">✳</span> buy together</a>
+      {user && <button className="header-button" disabled={busy} onClick={signOut}>Sign out <span aria-hidden="true">↗</span></button>}
+    </header>
+    <main className={user ? 'workspace' : 'welcome'}>
+      {loading ? <p className="loading-message">Checking your session…</p> : user ? <>
+        <div className="workspace-intro"><div><p className="eyebrow">YOUR SHARED SPACE</p><h1>Good to see you, {user.name}.</h1><p>Bring your people together, one purchase at a time.</p></div><span className="account-chip">{user.email}</span></div>
+        <Groups userId={user.id} />
+      </> : <>
+        <div className="welcome-copy"><p className="eyebrow"><span aria-hidden="true">✳</span> A LITTLE BETTER TOGETHER</p><h1>Good things are better shared.</h1><p>A simple space to bring your people together for the things you want to buy.</p><div className="welcome-note"><span className="note-icon" aria-hidden="true">✦</span><span>Make room for more of the things<br />that bring you together.</span></div></div>
+        <form className="auth-card" onSubmit={submit}>
+          <p className="card-kicker">WELCOME IN</p>
+          <h2>{creating ? 'Create your account' : 'Sign in'}</h2>
+          <p className="card-description">{creating ? 'Start a shared space for your group.' : 'Your groups are waiting for you.'}</p>
+          {creating && <label>Name<input name="name" required autoComplete="name" placeholder="Your name" /></label>}
+          <label>Email<input name="email" type="email" required autoComplete="email" placeholder="you@example.com" /></label>
+          <label>Password<input name="password" type="password" minLength={12} required autoComplete={creating ? 'new-password' : 'current-password'} placeholder="At least 12 characters" /></label>
+          <button className="primary-button" disabled={busy}>{creating ? 'Create account' : 'Sign in'} <span aria-hidden="true">↗</span></button>
+          <p className="auth-switch">{creating ? 'Already have an account?' : 'New here?'} <button type="button" onClick={() => { setCreating(!creating); setError(''); }}>{creating ? 'Sign in' : 'Create an account'}</button></p>
+        </form>
+      </>}
+      {error && <p className="app-error" role="alert">{error}</p>}
+    </main>
+    <footer className="site-footer"><span>Better, together.</span><span>MADE FOR SHARED MOMENTS <span aria-hidden="true">✳</span></span></footer>
+  </div>;
 }
 
 createRoot(document.getElementById('root')!).render(<React.StrictMode><App /></React.StrictMode>);
