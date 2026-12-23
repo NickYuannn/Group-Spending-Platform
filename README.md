@@ -71,3 +71,17 @@ Developers and coding agents should start with [AGENTS.md](AGENTS.md) and the [w
 Test disclosed affiliate commissions from qualifying retailer referrals. Evaluate merchant partnerships and group-checkout APIs later. Affiliate eligibility, payment-provider approval and unit economics remain unvalidated.
 
 Authentication timestamps use PostgreSQL `timestamptz`, so session expiry represents the same instant regardless of the API or database timezone. Migration `0003_auth_timestamp_instants` signs out all existing sessions, removes old verification challenges, and clears any stored provider tokens while preserving accounts and password hashes. Legacy timestamps discarded their timezone, so their exact historical instants cannot be recovered reliably; the migration interprets remaining account/user metadata as UTC explicitly. New timestamps retain their actual instants. Apply this migration with the API stopped, then sign in again. Do not infer precise historical event times from legacy metadata.
+
+### Docker development
+
+Install Docker Engine with the Compose plugin (or a compatible Docker Desktop installation); no local PostgreSQL or Node installation is required. Docker must be running. Copy `.env.docker.example` to `.env.docker` and set `AUTH_SECRET` to a unique random value of at least 32 characters. You can generate one with `openssl rand -base64 32` or the Node command in the example. Keep this file private. The database password in Compose is a fixed, local development credential, not suitable for any deployed environment.
+
+From the repository root run:
+
+```sh
+docker compose --env-file .env.docker up
+```
+
+Compose starts PostgreSQL, waits for it to be healthy, installs the locked Node dependencies, applies migrations, and starts the API and Vite. Open http://localhost:5173; http://localhost:5173/api/health checks the API through the frontend proxy. Source changes are mounted into the container. The first startup can take several minutes while images and packages are downloaded. Port 5173 is bound to the local machine only. To apply new migrations without restarting, run `docker compose --env-file .env.docker exec app npm run db:migrate`.
+
+Stop with Ctrl+C, then run `docker compose --env-file .env.docker down` to remove the containers. Named volumes retain database data and container dependencies across restarts. To erase both volumes and all local database data, run `docker compose --env-file .env.docker down --volumes`; this cannot be undone. The existing local Node and PostgreSQL instructions above remain available.
