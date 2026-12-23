@@ -36,3 +36,16 @@ export const decisionSchema = z.discriminatedUnion('type', [
   z.object({ expectedVersion: z.number().int().min(1), type: z.literal('counteroffer'), amountCents: cents }).strict(),
   z.object({ expectedVersion: z.number().int().min(1), type: z.literal('decline') }).strict(),
 ]);
+export const friendRequestSchema = z.object({ email: z.email().trim().toLowerCase().max(254) }).strict();
+export const directInviteSchema = z.object({ inviteeId: z.string().min(1).max(128) }).strict();
+export const respondInviteSchema = z.object({ action: z.enum(['accept', 'decline']) }).strict();
+
+/** Canonical ordering for symmetric user pairs so uniqueness holds independent of direction. */
+export function canonicalPair(first: string, second: string): [string, string] {
+  const left = Array.from(first, ch => ch.codePointAt(0)!);
+  const right = Array.from(second, ch => ch.codePointAt(0)!);
+  for (let i = 0; i < Math.min(left.length, right.length); i++) {
+    if (left[i] !== right[i]) return left[i] < right[i] ? [first, second] : [second, first];
+  }
+  return left.length <= right.length ? [first, second] : [second, first];
+}

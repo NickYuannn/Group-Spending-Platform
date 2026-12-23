@@ -17,6 +17,8 @@ async function register(browser: Browser, name: string, run: string) {
 }
 
 test('user discovers or enters an offer, sends it to a group, previews/accepts invite, and keeps versioned provenance', async ({ browser }) => {
+  // Better Auth allows three sign-ups per IP per ten seconds; wait for prior specs sharing 127.0.0.1.
+  await new Promise(resolve => setTimeout(resolve, 11_000));
   const run = randomUUID();
   const aliceReg = await register(browser, 'Alice', run);
   const bobReg = await register(browser, 'Bob', run);
@@ -42,7 +44,8 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
     await expect(alice.getByText('Members (2)')).toBeVisible();
     await expect(alice.getByText('Bob', { exact: true })).toBeVisible();
 
-    // Alice uses top-level Discover products -> search (works for both catalog and unconfigured fallback)
+    // Alice switches to the dedicated Discover tab and searches (works for both catalog and unconfigured fallback)
+    await alice.getByRole('tab', { name: 'Discover' }).click();
     await alice.getByPlaceholder('Search catalog (e.g. microwave, toaster)').fill('microwave');
     await alice.getByRole('button', { name: 'Search', exact: true }).click();
     const catalogHit = alice.getByText('Compact Countertop Microwave 0.7 cu ft (Demo)');

@@ -117,3 +117,37 @@ export const proposalDecision = pgTable('proposal_decision', {
   amountCents: integer('amountCents'),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [uniqueIndex('proposal_decision_version_user_idx').on(table.versionId, table.userId)]);
+
+export const friendship = pgTable('friendship', {
+  id: text('id').primaryKey(),
+  requesterId: text('requesterId').notNull().references(() => user.id, { onDelete: 'cascade' }),
+  addresseeId: text('addresseeId').notNull().references(() => user.id, { onDelete: 'cascade' }),
+  pairLow: text('pairLow').notNull(),
+  pairHigh: text('pairHigh').notNull(),
+  status: text('status').notNull().default('PENDING'),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  uniqueIndex('friendship_pair_idx').on(table.pairLow, table.pairHigh),
+  index('friendship_requester_idx').on(table.requesterId),
+  index('friendship_addressee_idx').on(table.addresseeId),
+  check('friendship_distinct_users_chk', sql`${table.requesterId} <> ${table.addresseeId}`),
+  check('friendship_pair_order_chk', sql`${table.pairLow} COLLATE "C" < ${table.pairHigh} COLLATE "C"`),
+  check('friendship_status_chk', sql`${table.status} IN ('PENDING', 'ACCEPTED')`),
+]);
+
+export const directGroupInvite = pgTable('direct_group_invite', {
+  id: text('id').primaryKey(),
+  groupId: text('groupId').notNull().references(() => group.id, { onDelete: 'cascade' }),
+  inviterId: text('inviterId').notNull().references(() => user.id, { onDelete: 'cascade' }),
+  inviteeId: text('inviteeId').notNull().references(() => user.id, { onDelete: 'cascade' }),
+  status: text('status').notNull().default('PENDING'),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp('expiresAt', { withTimezone: true }).notNull(),
+  respondedAt: timestamp('respondedAt', { withTimezone: true }),
+}, table => [
+  uniqueIndex('direct_group_invite_pending_idx').on(table.groupId, table.inviteeId).where(sql`${table.status} = 'PENDING'`),
+  index('direct_group_invite_invitee_idx').on(table.inviteeId),
+  check('direct_group_invite_distinct_users_chk', sql`${table.inviterId} <> ${table.inviteeId}`),
+  check('direct_group_invite_status_chk', sql`${table.status} IN ('PENDING', 'ACCEPTED', 'DECLINED', 'CANCELLED')`),
+]);

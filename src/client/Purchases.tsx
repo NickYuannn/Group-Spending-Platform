@@ -1,6 +1,7 @@
 ﻿import { useEffect, useState, type FormEvent } from 'react';
 import { knownOfferSubtotalCents, type ManualOffer, type OfferSelection, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
 import { DiscoveryPanel, OfferSummary, formatDollars, parseDollarCents, type SelectedOfferDraft } from './DiscoveryPanel.js';
+import { SplitChart, type SplitDatum } from './SplitChart.js';
 
 type Member = { id: string; name: string };
 type Share = { userId: string; amountCents: number };
@@ -8,8 +9,6 @@ type Version = { version: number; item: string; budgetCents: number; requirement
 type Proposal = { id: string; item?: string; status: string; currentVersion: number };
 type Detail = { proposal: Proposal; versions: Version[] };
 export type PendingOffer = SelectedOfferDraft & { nonce: string };
-const input = 'block w-full rounded border p-2';
-const button = 'rounded bg-slate-900 px-3 py-2 text-white disabled:opacity-50';
 
 export const cents = parseDollarCents;
 const dollars = formatDollars;
@@ -24,6 +23,12 @@ async function request(url: string, options?: RequestInit) {
   return response.json();
 }
 const json = (method: string, body: unknown): RequestInit => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+function statusTone(status: string): string {
+  if (status === 'APPROVED') return 'pill pill-approved';
+  if (status === 'NEGOTIATING') return 'pill pill-negotiating';
+  return 'pill';
+}
 
 export function Purchases({
   groupId,
@@ -107,9 +112,41 @@ export function Purchases({
     await action(async () => { await request(`/api/proposals/${detail.proposal.id}/${path}`, json('POST', { expectedVersion: version.version, ...body })); await refresh(detail.proposal.id); });
   }
   const formVisible = creating || editing;
-  return <section className="section-divider space-y-4 pt-4" aria-labelledby="purchases-heading">
-    <h4 id="purchases-heading" className="text-lg font-semibold">Purchases</h4>
-    {loading ? <p>Loading proposals…</p> : <>{list.length === 0 ? <p>No proposals yet.</p> : <ul className="space-y-2">{list.map(p => <li key={p.id}><button className="underline" disabled={busy} onClick={() => action(async () => { setCreating(false); setEditing(false); setStagedOffer(null); setShowHistory(false); setDetail(await request(`/api/proposals/${p.id}`)); })}>{p.item ?? p.id.slice(0, 8)} · {p.status}</button></li>)}</ul>}<button className={button} disabled={busy} onClick={() => { setDetail(null); setEditing(false); setStagedOffer(null); setFormKey(`new-${Date.now()}`); setCreating(true); }}>New proposal</button></>}
+
+  const chartItems: SplitDatum[] = version
+    ? version.participantIds.map(id => ({
+        userId: id,
+        label: members.find(m => m.id === id)?.name ?? id,
+        amountCents: version.allocation?.shares.find(s => s.userId === id)?.amountCents ?? 0,
+      }))
+    : [];
+
+  return <section className="space-y-4" aria-labelledby="purchases-heading">
+    <div className="prompt-card space-y-3">
+      <div className="group-detail-header">
+        <h4 id="purchases-heading" className="prompt-label">Purchases</h4>
+        <button className="ink-button-small" disabled={busy} onClick={() => { setDetail(null); setEditing(false); setStagedOffer(null); setFormKey(`new-${Date.now()}`); setCreating(true); }}>New proposal</button>
+      </div>
+      {loading ? <p className="prompt-muted">Loading proposals…</p> : list.length === 0 ? (
+        <p className="prompt-muted">No proposals yet. Start one above or send a product from Discover.</p>
+      ) : (
+        <ul className="proposal-list">
+          {list.map(p => (
+            <li key={p.id} className="proposal-list-row">
+              <button
+                className="proposal-open-button"
+                disabled={busy}
+                aria-current={detail?.proposal.id === p.id ? 'true' : undefined}
+                onClick={() => action(async () => { setCreating(false); setEditing(false); setStagedOffer(null); setShowHistory(false); setDetail(await request(`/api/proposals/${p.id}`)); })}
+              >
+                {p.item ?? p.id.slice(0, 8)} · {p.status}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+
     {formVisible && (
       <ProposalForm
         key={creating ? formKey : `${detail?.proposal.id}-${version?.version}`}
@@ -122,33 +159,101 @@ export function Purchases({
         onCancel={() => { setCreating(false); setEditing(false); setStagedOffer(null); }}
       />
     )}
-    {detail && version && !formVisible && <div className="proposal-panel space-y-3"><h5 className="font-semibold">{version.item} · version {version.version}</h5><p>Status: {detail.proposal.status}</p><p>Budget: ${dollars(version.budgetCents)} · Total: {version.totalCents === null ? 'Unknown' : `$${dollars(version.totalCents)}`}</p>{version.requirements && <p>{version.requirements}</p>}
-      {version.offer ? <OfferSummary offer={version.offer} /> : version.productUrl && <a className="inline-block underline" href={version.productUrl} target="_blank" rel="noreferrer">Product link</a>}
-      <p>Buyer: {members.find(m => m.id === version.buyerId)?.name ?? 'Not selected'}</p><ul>{version.participantIds.map(id => <li key={id}>{members.find(m => m.id === id)?.name ?? id}: ${dollars(version.allocation?.shares.find(s => s.userId === id)?.amountCents)} {version.approvals?.some(a => a.userId === id) ? '· Approved' : '· Awaiting approval'} {version.responses?.filter(r => r.userId === id).map((r, i) => <span key={i}>· {r.type}{r.amountCents != null ? ` $${dollars(r.amountCents)}` : ''}</span>)}</li>)}</ul>
-      {!version.buyerId && detail.proposal.status !== 'DRAFT' && <p>Revise this proposal to select a buyer before approving.</p>}
-      <div className="flex flex-wrap gap-2"><button className={button} disabled={busy} onClick={() => setEditing(true)}>{detail.proposal.status === 'DRAFT' ? 'Edit draft' : 'Revise proposal'}</button>{detail.proposal.status === 'DRAFT' && <button className={button} disabled={busy} onClick={() => mutate('submit', {})}>Submit</button>}
-      {detail.proposal.status !== 'DRAFT' && version.participantIds.includes(userId) && <><button className={button} disabled={busy || !version.buyerId} onClick={() => mutate('approve', {})}>Approve this version and buyer</button><button className={button} disabled={busy} onClick={() => mutate('respond', { type: 'decline' })}>Decline</button></>}</div>
-      {detail.proposal.status !== 'DRAFT' && version.participantIds.includes(userId) && <form onSubmit={event => { event.preventDefault(); const form = new FormData(event.currentTarget); try { void mutate('respond', { type: 'counteroffer', amountCents: cents(form.get('counter')) }); } catch (e) { setError(e instanceof Error ? e.message : 'Invalid amount.'); } }} className="flex flex-wrap items-end gap-2"><label>Counteroffer ($)<input name="counter" className={input} inputMode="decimal" required /></label><button className={button} disabled={busy}>Offer my share</button></form>}
-      <div className="flex flex-wrap gap-4">
-        <button className="underline" disabled={busy} onClick={() => action(async () => { await refresh(detail.proposal.id); })}>Refresh</button>
-        {detail.versions.length > 1 && (
-          <button className="underline" type="button" onClick={() => setShowHistory(open => !open)}>
-            {showHistory ? 'Hide version history' : `View version history (${detail.versions.length})`}
-          </button>
+
+    {detail && version && !formVisible && (
+      <div className="split-view space-y-4">
+        <div className="prompt-card space-y-3">
+          <div className="split-view-topbar">
+            <button type="button" className="text-button" onClick={() => setDetail(null)}>Back to proposals</button>
+            <button type="button" className="ghost-button" disabled={busy} onClick={() => action(async () => { await refresh(detail.proposal.id); })}>Refresh</button>
+          </div>
+          <div className="split-title-row">
+            <h5 className="split-title">{version.item} · version {version.version}</h5>
+            <span className={statusTone(detail.proposal.status)}>{detail.proposal.status}</span>
+          </div>
+          <p className="prompt-muted">Status: {detail.proposal.status}</p>
+          <p className="split-stats">Budget: ${dollars(version.budgetCents)} · Total: {version.totalCents === null ? 'Unknown' : `$${dollars(version.totalCents)}`}</p>
+          {version.requirements && <p className="split-requirements">{version.requirements}</p>}
+          <p className="split-buyer">Buyer: {members.find(m => m.id === version.buyerId)?.name ?? 'Not selected'}</p>
+        </div>
+
+        <div className="prompt-card space-y-3">
+          <p className="prompt-label">The cut</p>
+          <SplitChart totalCents={version.totalCents} items={chartItems} />
+        </div>
+
+        <div className="prompt-card space-y-3">
+          <p className="prompt-label">Who&apos;s willing to split?</p>
+          <ul className="willingness-list">
+            {version.participantIds.map(id => {
+              const name = members.find(m => m.id === id)?.name ?? id;
+              const share = version.allocation?.shares.find(s => s.userId === id)?.amountCents;
+              const approved = version.approvals?.some(a => a.userId === id);
+              const responses = version.responses?.filter(r => r.userId === id) ?? [];
+              return <li key={id} className="willingness-row">
+                <div className="person-identity">
+                  <span className="member-avatar" aria-hidden="true">{Array.from(name.trim())[0]?.toLocaleUpperCase() ?? ''}</span>
+                  <div>
+                    <p className="person-name">{name}: ${dollars(share)}</p>
+                    <p className={approved ? 'status-approved' : 'prompt-muted'}>
+                      {approved ? '· Approved' : '· Awaiting approval'}
+                      {responses.map((r, i) => <span key={i}> · {r.type}{r.amountCents != null ? ` $${dollars(r.amountCents)}` : ''}</span>)}
+                    </p>
+                  </div>
+                </div>
+              </li>;
+            })}
+          </ul>
+          {!version.buyerId && detail.proposal.status !== 'DRAFT' && <p className="prompt-muted">Revise this proposal to select a buyer before approving.</p>}
+        </div>
+
+        {(version.offer || version.productUrl) && (
+          <div className="prompt-card space-y-3">
+            <p className="prompt-label">Where it&apos;s from</p>
+            {version.offer ? <OfferSummary offer={version.offer} /> : <a className="offer-link underline" href={version.productUrl!} target="_blank" rel="noreferrer">Product link</a>}
+          </div>
         )}
+
+        <div className="prompt-card space-y-4">
+          <p className="prompt-label">Your decision</p>
+          <div className="row-actions">
+            <button className="ghost-button" disabled={busy} onClick={() => setEditing(true)}>{detail.proposal.status === 'DRAFT' ? 'Edit draft' : 'Revise proposal'}</button>
+            {detail.proposal.status === 'DRAFT' && <button className="ink-button-small" disabled={busy} onClick={() => mutate('submit', {})}>Submit</button>}
+            {detail.proposal.status !== 'DRAFT' && version.participantIds.includes(userId) && <>
+              <button className="ink-button-small" disabled={busy || !version.buyerId} onClick={() => mutate('approve', {})}>Approve this version and buyer</button>
+              <button className="ghost-button" disabled={busy} onClick={() => mutate('respond', { type: 'decline' })}>Decline</button>
+            </>}
+          </div>
+
+          {detail.proposal.status !== 'DRAFT' && version.participantIds.includes(userId) && (
+            <form onSubmit={event => { event.preventDefault(); const form = new FormData(event.currentTarget); try { void mutate('respond', { type: 'counteroffer', amountCents: cents(form.get('counter')) }); } catch (e) { setError(e instanceof Error ? e.message : 'Invalid amount.'); } }} className="inline-form">
+              <label className="counter-label">Counteroffer ($)<input name="counter" inputMode="decimal" required placeholder="15.00" /></label>
+              <button className="ink-button-small" disabled={busy}>Offer my share</button>
+            </form>
+          )}
+
+          {detail.versions.length > 1 && (
+            <div>
+              <button className="text-button" type="button" onClick={() => setShowHistory(open => !open)}>
+                {showHistory ? 'Hide version history' : `View version history (${detail.versions.length})`}
+              </button>
+              {showHistory && (
+                <ul className="version-history space-y-3 mt-3">
+                  {detail.versions.slice().reverse().map(entry => (
+                    <li key={entry.version} className="version-history-item space-y-2">
+                      <p className="font-medium">Version {entry.version} · {entry.item} · Total: {entry.totalCents === null ? 'Unknown' : `$${dollars(entry.totalCents)}`}</p>
+                      {entry.offer && <OfferSummary offer={entry.offer} compact />}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
       </div>
-      {showHistory && (
-        <ul className="version-history space-y-3">
-          {detail.versions.slice().reverse().map(entry => (
-            <li key={entry.version} className="version-history-item space-y-2">
-              <p className="font-medium">Version {entry.version} · {entry.item} · Total: {entry.totalCents === null ? 'Unknown' : `$${dollars(entry.totalCents)}`}</p>
-              {entry.offer && <OfferSummary offer={entry.offer} compact />}
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>}
-    {error && <p role="alert" className="text-red-700">{error}</p>}
+    )}
+
+    {error && <p role="alert" className="error-text">{error}</p>}
   </section>;
 }
 
@@ -214,38 +319,37 @@ function ProposalForm({
     }
   }
 
-  // If the user changes the product link away from an attached offer, detach the offer so link and snapshot stay truthful.
   const offerMatchesUrl = !offerDraft || urlText.trim() === offerDraft.preview.url;
   const effectiveSelection: OfferSelection | null | undefined = offerDraft && offerMatchesUrl
     ? offerDraft.selection
     : initial?.offer ? null : undefined;
   const subtotalInfo = offerDraft ? knownOfferSubtotalCents(offerDraft.preview) : null;
 
-  return <div className="proposal-panel space-y-4">
-    <h5 className="font-semibold">{revision ? 'Revise proposal' : initial ? 'Edit draft' : 'New proposal'}</h5>
+  return <div className="prompt-card space-y-4">
+    <h5 className="split-title">{revision ? 'Revise proposal' : initial ? 'Edit draft' : 'New proposal'}</h5>
 
     {offerDraft && offerMatchesUrl ? (
       <div className="attached-offer-box space-y-2">
         <OfferSummary offer={offerDraft.preview} compact />
-        <div className="flex flex-wrap gap-3">
-          <button type="button" className="underline" onClick={() => { setManualSeed(null); setPickerOpen(open => !open); }}>
+        <div className="row-actions">
+          <button type="button" className="text-button" onClick={() => { setManualSeed(null); setPickerOpen(open => !open); }}>
             {pickerOpen ? 'Close offer search' : 'Change offer'}
           </button>
-          <button type="button" className="underline" onClick={() => { setManualSeed(offerToManual(offerDraft.preview)); setPickerOpen(true); }}>
+          <button type="button" className="text-button" onClick={() => { setManualSeed(offerToManual(offerDraft.preview)); setPickerOpen(true); }}>
             Edit as manual estimate
           </button>
-          <button type="button" className="underline" onClick={() => { setOfferDraft(null); setManualSeed(null); }}>
+          <button type="button" className="text-button" onClick={() => { setOfferDraft(null); setManualSeed(null); }}>
             Remove offer
           </button>
         </div>
       </div>
     ) : (
-      <div className="flex flex-wrap items-center gap-3">
-        <button type="button" className="underline" onClick={() => { setManualSeed(null); setPickerOpen(open => !open); }}>
+      <div className="space-y-2">
+        <button type="button" className="text-button" onClick={() => { setManualSeed(null); setPickerOpen(open => !open); }}>
           {pickerOpen ? 'Hide product discovery' : 'Find or enter a sourced offer'}
         </button>
         {offerDraft && !offerMatchesUrl && (
-          <p className="status-note">Product link changed — the previous offer snapshot will be detached on save.</p>
+          <p className="prompt-muted">Product link changed — the previous offer snapshot will be detached on save.</p>
         )}
       </div>
     )}
@@ -254,6 +358,7 @@ function ProposalForm({
       <DiscoveryPanel
         key={manualSeed ? `manual-${manualSeed.url}` : 'search'}
         heading="Select an offer for this proposal"
+        headingLevel={3}
         actionLabel="Use this offer"
         defaultManualOpen={!!manualSeed}
         initialManual={manualSeed}
@@ -262,18 +367,18 @@ function ProposalForm({
     )}
 
     <form onSubmit={event => onSubmit(event, effectiveSelection)} className="space-y-3">
-      <label className="block">Item<input name="item" className={input} value={itemText} onChange={event => setItemText(event.target.value)} maxLength={200} required /></label>
-      <label className="block">Budget ($)<input name="budget" className={input} inputMode="decimal" value={budgetText} onChange={event => setBudgetText(event.target.value)} required /></label>
-      <label className="block">Requirements<textarea name="requirements" className={input} defaultValue={initial?.requirements} maxLength={4000} /></label>
-      <label className="block">Product link<input name="url" type="url" className={input} value={urlText} onChange={event => setUrlText(event.target.value)} /></label>
-      <label className="block">Estimated total ($)<input name="total" className={input} inputMode="decimal" value={totalText} onChange={event => setTotalText(event.target.value)} required={revision} /></label>
+      <label className="block">Item<input name="item" value={itemText} onChange={event => setItemText(event.target.value)} maxLength={200} required /></label>
+      <label className="block">Budget ($)<input name="budget" inputMode="decimal" value={budgetText} onChange={event => setBudgetText(event.target.value)} required /></label>
+      <label className="block">Requirements<textarea name="requirements" defaultValue={initial?.requirements} maxLength={4000} /></label>
+      <label className="block">Product link<input name="url" type="url" value={urlText} onChange={event => setUrlText(event.target.value)} /></label>
+      <label className="block">Estimated total ($)<input name="total" inputMode="decimal" value={totalText} onChange={event => setTotalText(event.target.value)} required={revision} /></label>
       {subtotalInfo?.hasUnknownFees && (
-        <p className="status-note">This offer has unknown shipping or tax — enter your own estimated all-in total above before submitting.</p>
+        <p className="prompt-muted">This offer has unknown shipping or tax — enter your own estimated all-in total above before submitting.</p>
       )}
-      <fieldset><legend>Participants</legend>{members.map(member => <label className="participant-option" key={member.id}><input type="checkbox" name="participant" value={member.id} checked={participants.includes(member.id)} onChange={event => setParticipants(ids => event.target.checked ? [...ids, member.id] : ids.filter(id => id !== member.id))} /><span>{member.name}</span></label>)}</fieldset>
-      {revision && <label className="block">Buyer<select name="buyer" className={input} defaultValue={initial?.buyerId ?? ''} required><option value="">Select a buyer</option>{members.filter(member => participants.includes(member.id)).map(member => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>}
-      <label className="block">Split<select name="mode" className={input} value={mode} onChange={event => setMode(event.target.value as 'equal' | 'custom')}><option value="equal">Equal</option><option value="custom">Custom</option></select></label>{mode === 'custom' && members.filter(member => participants.includes(member.id)).map(member => <label className="block" key={member.id}>{member.name} share ($)<input name={`share-${member.id}`} className={input} inputMode="decimal" defaultValue={dollars(initial?.allocation?.shares.find(s => s.userId === member.id)?.amountCents)} /></label>)}
-      <div className="flex gap-2"><button className={button} disabled={busy}>Save</button><button type="button" className="underline" disabled={busy} onClick={onCancel}>Cancel</button></div>
+      <fieldset><legend className="prompt-label">Participants</legend>{members.map(member => <label className="participant-option" key={member.id}><input type="checkbox" name="participant" value={member.id} checked={participants.includes(member.id)} onChange={event => setParticipants(ids => event.target.checked ? [...ids, member.id] : ids.filter(id => id !== member.id))} /><span>{member.name}</span></label>)}</fieldset>
+      {revision && <label className="block">Buyer<select name="buyer" defaultValue={initial?.buyerId ?? ''} required><option value="">Select a buyer</option>{members.filter(member => participants.includes(member.id)).map(member => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>}
+      <label className="block">Split<select name="mode" value={mode} onChange={event => setMode(event.target.value as 'equal' | 'custom')}><option value="equal">Equal</option><option value="custom">Custom</option></select></label>{mode === 'custom' && members.filter(member => participants.includes(member.id)).map(member => <label className="block" key={member.id}>{member.name} share ($)<input name={`share-${member.id}`} inputMode="decimal" defaultValue={dollars(initial?.allocation?.shares.find(s => s.userId === member.id)?.amountCents)} /></label>)}
+      <div className="row-actions"><button className="ink-button" disabled={busy}>Save</button><button type="button" className="text-button" disabled={busy} onClick={onCancel}>Cancel</button></div>
     </form>
   </div>;
 }

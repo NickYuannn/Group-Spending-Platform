@@ -50,6 +50,13 @@
       "when": 1798056256447,
       "tag": "0006_product_offers",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798058192966,
+      "tag": "0007_social_menu",
+      "breakpoints": true
     }
   ]
 }
