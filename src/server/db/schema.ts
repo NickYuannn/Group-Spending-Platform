@@ -66,6 +66,7 @@ export const proposalVersion = pgTable('proposal_version', {
   productUrl: text('productUrl'),
   totalCents: integer('totalCents'),
   currency: text('currency').notNull().default('USD'),
+  allocationMode: text('allocationMode'),
   createdBy: text('createdBy').notNull().references(() => user.id),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [uniqueIndex('proposal_version_number_idx').on(table.proposalId, table.version)]);
@@ -73,4 +74,5 @@ export const proposalVersion = pgTable('proposal_version', {
 export const proposalParticipant = pgTable('proposal_participant', {
   versionId: text('versionId').notNull().references(() => proposalVersion.id, { onDelete: 'cascade' }),
   userId: text('userId').notNull().references(() => user.id),
+  amountCents: integer('amountCents'),
 }, table => [uniqueIndex('proposal_participant_idx').on(table.versionId, table.userId)]);

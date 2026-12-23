@@ -72,6 +72,36 @@ describe('purchase proposals', () => {
     expect(detail.json().versions[2]).toMatchObject({ version: 3, item: 'Selected microwave', totalCents: 10000 });
     expect(detail.json().versions[3]).toMatchObject({ version: 4, item: 'Selected microwave', totalCents: 10000 });
     expect(detail.json().versions[3].participantIds.sort()).toEqual([owner.id, member.id].sort());
+    expect(detail.json().versions[3].allocation).toMatchObject({ mode: 'equal', shares: expect.arrayContaining([
+      { userId: owner.id, amountCents: 5000 }, { userId: member.id, amountCents: 5000 },
+    ]) });
     expect((await app.inject({ method: 'GET', url: createUrl, headers })).json().proposals).toHaveLength(1);
+  });
+  it('validates, versions and preserves custom shares through submission', async () => {
+    const [owner, member] = await Promise.all([3, 4].map(signup));
+    const headers = { cookie: owner.cookie, origin: baseURL };
+    const group = await app.inject({ method: 'POST', url: '/api/groups', headers, payload: { name: 'Split group' } });
+    const groupId = group.json().id as string;
+    await pool.query('INSERT INTO "membership" ("groupId", "userId") VALUES ($1, $2)', [groupId, member.id]);
+    const shares = [{ userId: member.id, amountCents: 99 }, { userId: owner.id, amountCents: 1 }];
+    const draft = { item: 'Item', budgetCents: 200, requirements: '', productUrl: 'https://merchant.example/item', totalCents: 100, participantIds: [owner.id, member.id], allocation: { mode: 'custom', shares } };
+    const createUrl = `/api/groups/${groupId}/proposals`;
+    for (const badShares of [shares.slice(0, 1), [{ userId: owner.id, amountCents: -1 }, { userId: member.id, amountCents: 101 }], [{ userId: owner.id, amountCents: 0 }, { userId: member.id, amountCents: 99 }]]) {
+      expect((await app.inject({ method: 'POST', url: createUrl, headers, payload: { ...draft, allocation: { mode: 'custom', shares: badShares } } })).statusCode).toBe(400);
+    }
+    const created = await app.inject({ method: 'POST', url: createUrl, headers, payload: draft });
+    expect(created.statusCode).toBe(201);
+    const url = `/api/proposals/${created.json().id}`;
+    const equal = { ...draft, totalCents: 101, allocation: { mode: 'equal' }, expectedVersion: 1 };
+    expect((await app.inject({ method: 'PUT', url: `${url}/draft`, headers, payload: equal })).statusCode).toBe(200);
+    const invalidEdit = { ...draft, totalCents: 101, expectedVersion: 2 };
+    expect((await app.inject({ method: 'PUT', url: `${url}/draft`, headers, payload: invalidEdit })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'PUT', url: `${url}/draft`, headers, payload: { ...draft, expectedVersion: 2 } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: `${url}/submit`, headers, payload: { expectedVersion: 3 } })).statusCode).toBe(200);
+    const detail = (await app.inject({ method: 'GET', url, headers })).json();
+    expect(detail.versions).toHaveLength(4);
+    for (const index of [0, 2, 3]) expect(detail.versions[index].allocation).toEqual({ mode: 'custom', shares: expect.arrayContaining(shares) });
+    expect(detail.versions[1].allocation.mode).toBe('equal');
+    expect(detail.versions[1].allocation.shares.map((share: { amountCents: number }) => share.amountCents)).toEqual([51, 50]);
   });
 });

@@ -5,6 +5,7 @@ import type { Pool, PoolClient } from 'pg';
 import { editProposalSchema, idParamsSchema, proposalDraftSchema, submitProposalSchema } from '../shared/contracts.js';
 import type { z } from 'zod';
 import type { Auth } from './auth.js';
+import { allocate } from '../shared/allocation.js';
 
 type Draft = z.infer<typeof proposalDraftSchema>;
 
@@ -21,6 +22,11 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     const id = randomUUID();
     await client.query('INSERT INTO "proposal_version" (id, "proposalId", version, item, "budgetCents", requirements, "productUrl", "totalCents", "createdBy") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [id, proposalId, version, draft.item, draft.budgetCents, draft.requirements, draft.productUrl, draft.totalCents, userId]);
     await client.query('INSERT INTO "proposal_participant" ("versionId", "userId") SELECT $1, unnest($2::text[])', [id, draft.participantIds]);
+    if (draft.totalCents !== null) {
+      const shares = allocate(draft.totalCents, draft.participantIds, draft.allocation);
+      await client.query('UPDATE "proposal_version" SET "allocationMode" = $2 WHERE id = $1', [id, draft.allocation?.mode ?? 'equal']);
+      await client.query('UPDATE "proposal_participant" p SET "amountCents" = s.amount FROM unnest($2::text[], $3::integer[]) AS s(uid, amount) WHERE p."versionId" = $1 AND p."userId" = s.uid', [id, shares.map(share => share.userId), shares.map(share => share.amountCents)]);
+    }
     return id;
   }
   app.addHook('onRequest', async (request, reply) => {
@@ -46,7 +52,12 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     if (!params.success) return reply.code(404).send({ error: 'Not found' });
     const result = await pool.query('SELECT p.id, p."groupId", p.status, p."currentVersion", p."createdBy", p."createdAt" FROM "proposal" p JOIN "membership" m ON m."groupId" = p."groupId" AND m."userId" = $2 WHERE p.id = $1', [params.data.id, userId]);
     if (!result.rowCount) return reply.code(404).send({ error: 'Not found' });
-    const versions = await pool.query('SELECT v.id, v.version, v.item, v."budgetCents", v.requirements, v."productUrl", v."totalCents", v.currency, v."createdBy", v."createdAt", ARRAY(SELECT pp."userId" FROM "proposal_participant" pp WHERE pp."versionId" = v.id ORDER BY pp."userId") AS "participantIds" FROM "proposal_version" v WHERE v."proposalId" = $1 ORDER BY v.version', [params.data.id]);
+    const versions = await pool.query(`SELECT v.id, v.version, v.item, v."budgetCents", v.requirements, v."productUrl", v."totalCents", v.currency, v."createdBy", v."createdAt",
+      ARRAY(SELECT pp."userId" FROM "proposal_participant" pp WHERE pp."versionId" = v.id ORDER BY pp."userId" COLLATE "C") AS "participantIds",
+      CASE WHEN v."allocationMode" IS NULL THEN NULL ELSE json_build_object('mode', v."allocationMode", 'shares',
+        (SELECT json_agg(json_build_object('userId', pp."userId", 'amountCents', pp."amountCents") ORDER BY pp."userId" COLLATE "C")
+        FROM "proposal_participant" pp WHERE pp."versionId" = v.id)) END AS allocation
+      FROM "proposal_version" v WHERE v."proposalId" = $1 ORDER BY v.version`, [params.data.id]);
     return { proposal: result.rows[0], versions: versions.rows };
   });
   app.post('/api/groups/:id/proposals', async (request, reply) => {
@@ -104,14 +115,15 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       if (!result.rowCount || !await members(client, result.rows[0].groupId, [userId])) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       const proposal = result.rows[0];
       if (proposal.status !== 'DRAFT' || proposal.currentVersion !== input.data.expectedVersion) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Proposal changed or is not a draft' }); }
-      const current = await client.query('SELECT id, item, "budgetCents", requirements, "productUrl", "totalCents" FROM "proposal_version" WHERE "proposalId" = $1 AND version = $2', [proposal.id, proposal.currentVersion]);
+      const current = await client.query('SELECT id, item, "budgetCents", requirements, "productUrl", "totalCents", "allocationMode" FROM "proposal_version" WHERE "proposalId" = $1 AND version = $2', [proposal.id, proposal.currentVersion]);
       const row = current.rows[0];
       if (!row.productUrl || row.totalCents === null) { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Product link and total required for submission' }); }
-      const participants = await client.query('SELECT "userId" FROM "proposal_participant" WHERE "versionId" = $1', [row.id]);
+      const participants = await client.query('SELECT "userId", "amountCents" FROM "proposal_participant" WHERE "versionId" = $1', [row.id]);
       const participantIds = participants.rows.map(entry => entry.userId as string);
       if (!participantIds.length || !await members(client, proposal.groupId, participantIds)) { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Participants must be group members' }); }
       const version = proposal.currentVersion + 1;
-      await saveVersion(client, proposal.id, version, userId, { ...row, participantIds });
+      const allocation = row.allocationMode === 'custom' ? { mode: 'custom' as const, shares: participants.rows } : { mode: 'equal' as const };
+      await saveVersion(client, proposal.id, version, userId, { ...row, participantIds, allocation });
       await client.query('UPDATE "proposal" SET "currentVersion" = $2, status = \'NEGOTIATING\' WHERE id = $1', [proposal.id, version]);
       await client.query('COMMIT');
       return { id: proposal.id, version, status: 'NEGOTIATING' };
