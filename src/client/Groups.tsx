@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createLatestOnly } from './latest.js';
+import { Purchases } from './Purchases.js';
 
 type Group = { id: string; name: string; ownerId: string };
 type Member = { id: string; name: string };
@@ -23,6 +24,11 @@ export function Groups({ userId }: { userId: string }) {
     setGroups((await response.json()).groups as Group[]);
   }
   useEffect(() => { listGroups().catch(() => setError('Could not load your groups.')); }, []);
+  useEffect(() => {
+    function readInvitation() { setToken(new URLSearchParams(window.location.hash.slice(1)).get('invite') ?? ''); }
+    window.addEventListener('hashchange', readInvitation);
+    return () => window.removeEventListener('hashchange', readInvitation);
+  }, []);
   async function select(group: Group) {
     selectedId.current = group.id;
     setError(''); setInviteLink(''); setSelected(group); setMembers([]); setInvites([]);
@@ -98,6 +104,7 @@ export function Groups({ userId }: { userId: string }) {
         {inviteLink && <label className="block">Share this link<input className="mt-1 block w-full rounded border p-2" readOnly value={inviteLink} onFocus={event => event.currentTarget.select()} /></label>}
         <ul className="space-y-2">{invites.map(invite => { const expired = Date.parse(invite.expiresAt) <= Date.now(); const state = invite.acceptedAt ? 'Used' : invite.revokedAt ? 'Revoked' : expired ? 'Expired' : 'Active'; return <li key={invite.id}>{state} · expires {new Date(invite.expiresAt).toLocaleString()} {state === 'Active' && <button className="ml-2 underline" disabled={busy} onClick={() => revoke(invite.id)}>Revoke</button>}</li>; })}</ul>
       </div>}
+      {members.length > 0 && <Purchases key={selected.id} groupId={selected.id} members={members} userId={userId} />}
     </div>}
     {error && <p className="text-red-700" role="alert">{error}</p>}
   </section>;

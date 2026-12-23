@@ -39,6 +39,10 @@ jobs:
       - run: npm run test:integration
         env:
           DATABASE_URL: postgresql://test:test@localhost:5432/group_purchasing_test
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/group_purchasing_test
       - run: npm run build
       - run: python3 scripts/verify_workflow.py
       - run: python3 -m unittest discover -s scripts -p "test_*.py"
