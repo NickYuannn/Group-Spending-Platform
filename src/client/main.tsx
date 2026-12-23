@@ -49,7 +49,7 @@ function App() {
     </header>
     <main className={user ? 'workspace' : 'welcome'}>
       {loading ? <p className="loading-message">Checking your session…</p> : user ? <>
-        <div className="workspace-intro"><div><p className="eyebrow">YOUR SPACE</p><h1>Welcome, {user.name}.</h1></div><span className="account-chip">{user.email}</span></div>
+        <div className="workspace-intro"><div><p className="eyebrow">YOUR SPACE</p><h1>Good to see you, {user.name}.</h1></div><span className="account-chip">{user.email}</span></div>
         <Groups userId={user.id} />
       </> : <>
         <div className="welcome-copy"><p className="eyebrow">BUY TOGETHER</p><h1>Make room for shared plans.</h1><p>Decide what to buy, together with your people.</p></div>

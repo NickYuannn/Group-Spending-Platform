@@ -3,10 +3,10 @@
 :root { font-family: Inter, ui-sans-serif, system-ui, sans-serif; color: #302520; background: #faf8f3; font-synthesis: none; }
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 320px; }
-button, input { font: inherit; }
+button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: wait; opacity: .55; }
-button:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid #78515d; outline-offset: 3px; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible { outline: 3px solid #78515d; outline-offset: 3px; }
 .app-shell { min-height: 100vh; display: flex; flex-direction: column; }
 .site-header { display: flex; justify-content: space-between; align-items: center; padding: 24px clamp(24px, 5vw, 72px); border-bottom: 1px solid #e6ded5; }
 .brand { color: inherit; text-decoration: none; font-size: 19px; font-weight: 700; letter-spacing: -.04em; }
@@ -24,6 +24,8 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid 
 .auth-card label { display: block; margin: 18px 0; font-size: 14px; font-weight: 600; }
 .auth-card input, .workspace input { display: block; width: 100%; min-height: 46px; margin-top: 8px; padding: 11px 13px; border: 1px solid #b9aaa0; border-radius: 6px; color: #302520; background: #fff; }
 .workspace input[type="checkbox"] { display: inline-block; width: auto; min-height: 0; margin: 0; padding: 0; }
+.workspace select, .workspace textarea { width: 100%; min-height: 46px; margin-top: 8px; border: 1px solid #b9aaa0; border-radius: 6px; background: #fff; color: #302520; }
+.workspace textarea { min-height: 90px; }
 .auth-card input::placeholder { color: #6f655d; }
 .primary-button { display: block; width: 100%; min-height: 48px; margin-top: 24px; padding: 12px 16px; border: 0; border-radius: 6px; background: #40302d; color: #fff; font-weight: 650; }
 .primary-button:hover { background: #62463e; }
@@ -38,6 +40,10 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid 
 .workspace section > form input { margin-top: 0; }
 .workspace section > form button, .workspace section button.bg-slate-900 { min-height: 44px; border-radius: 6px; background: #40302d; }
 .workspace section > div.rounded { border-color: #ded3c9; border-radius: 8px; background: transparent; padding: 22px; }
+.member-list { display: flex; flex-wrap: wrap; gap: 10px 18px; margin-top: 10px; }
+.member-list li { display: flex; align-items: center; gap: 8px; }
+.member-avatar { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: #eadbd5; color: #5d3832; font-size: 13px; font-weight: 700; }
+.group-detail > h3 { font-family: Georgia, 'Times New Roman', serif; font-size: 26px; font-weight: 400; }
 .workspace section button.underline { min-height: 44px; text-underline-offset: 3px; }
 .loading-message, .app-error { grid-column: 1 / -1; }
 .app-error { color: #922e29; margin-top: 20px; }
