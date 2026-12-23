@@ -54,6 +54,15 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
 
     if (await catalogHit.isVisible()) {
       await expect(alice.getByText(/Catalog · Unverified/).first()).toBeVisible();
+      // Compare two catalog offers deterministically against budget and keywords
+      const compareButtons = alice.getByRole('button', { name: 'Compare', exact: true });
+      await compareButtons.nth(0).click();
+      await compareButtons.nth(0).click();
+      await expect(alice.getByRole('heading', { name: /Side-by-side comparison \(2\)/ })).toBeVisible();
+      await alice.getByLabel('Comparison budget ($)').fill('105.00');
+      await alice.getByLabel('Requirements keywords').fill('compact stainless');
+      await expect(alice.getByText('Under budget by $5.00')).toBeVisible();
+      await expect(alice.getByText('Over budget by at least $4.00 (plus unknown fees)')).toBeVisible();
       await alice.getByRole('button', { name: 'Send to group' }).first().click();
       await expect(alice.getByLabel('Estimated total ($)')).toHaveValue('100.00');
     } else {

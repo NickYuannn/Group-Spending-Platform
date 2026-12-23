@@ -1,4 +1,5 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
+import { compareOfferToCriteria, formatBudgetFit } from '../shared/compare.js';
 import { knownOfferSubtotalCents, type Fee, type ManualOffer, type OfferSelection, type ProductOffer } from '../shared/discovery.js';
 import { createLatestOnly } from './latest.js';
 
@@ -116,10 +117,17 @@ export function DiscoveryPanel({
   const [manualBusy, setManualBusy] = useState(false);
   const [shippingStatus, setShippingStatus] = useState<'unknown' | 'known'>(initialManual?.shipping.status ?? 'unknown');
   const [taxStatus, setTaxStatus] = useState<'unknown' | 'known'>(initialManual?.tax.status ?? 'unknown');
+  const [compareIds, setCompareIds] = useState<string[]>([]);
+  const [compareBudget, setCompareBudget] = useState('');
+  const [compareRequirements, setCompareRequirements] = useState('');
   const [error, setError] = useState('');
   const searchInputId = useId();
   const latest = useRef(createLatestOnly());
   const searchGen = useRef(0);
+
+  function toggleCompare(offerId: string) {
+    setCompareIds(ids => ids.includes(offerId) ? ids.filter(id => id !== offerId) : ids.length >= 4 ? ids : [...ids, offerId]);
+  }
 
   async function search(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
@@ -135,6 +143,7 @@ export function DiscoveryPanel({
       });
       if (!data) return;
       setResult(data);
+      setCompareIds([]);
       if (data.status !== 'ok' || data.offers.length === 0) setManualOpen(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not search offers.');
@@ -171,6 +180,13 @@ export function DiscoveryPanel({
   const notice = result ? statusMessage(result) : null;
   const hasGroupPicker = groups !== undefined;
   const canSendToGroup = !hasGroupPicker || (groups.length > 0 && !!selectedGroupId);
+  const comparedOffers = result ? result.offers.filter(offer => compareIds.includes(offer.id)) : [];
+  let parsedCompareBudget: number | null = null;
+  let compareBudgetInvalid = false;
+  if (compareBudget.trim()) {
+    try { parsedCompareBudget = parseDollarCents(compareBudget); }
+    catch { compareBudgetInvalid = true; }
+  }
 
   return <div className="discovery-panel space-y-4">
     <div className="discovery-header">
@@ -218,7 +234,7 @@ export function DiscoveryPanel({
         {result.offers.map(offer => (
           <li key={offer.id} className="offer-list-item">
             <OfferSummary offer={offer} />
-            <div className="offer-actions">
+            <div className="offer-actions row-actions">
               <button
                 type="button"
                 className="ink-button-small"
@@ -226,10 +242,68 @@ export function DiscoveryPanel({
               >
                 {canSendToGroup ? actionLabel : 'Save offer & create group'}
               </button>
+              {result.offers.length >= 2 && (
+                <button
+                  type="button"
+                  className={compareIds.includes(offer.id) ? 'ghost-button ghost-button-active' : 'ghost-button'}
+                  aria-pressed={compareIds.includes(offer.id)}
+                  disabled={!compareIds.includes(offer.id) && compareIds.length >= 4}
+                  onClick={() => toggleCompare(offer.id)}
+                >
+                  {compareIds.includes(offer.id) ? 'In compare' : 'Compare'}
+                </button>
+              )}
             </div>
           </li>
         ))}
       </ul>
+    )}
+
+    {comparedOffers.length >= 2 && (
+      <section className="compare-panel space-y-4" aria-labelledby={`${searchInputId}-compare-heading`}>
+        <div className="discovery-header">
+          <h4 id={`${searchInputId}-compare-heading`} className="discovery-heading">Side-by-side comparison ({comparedOffers.length})</h4>
+          <button type="button" className="text-button" onClick={() => setCompareIds([])}>Clear comparison</button>
+        </div>
+        <p className="prompt-muted">Deterministic budget and keyword check only — no AI, not verified specs, and cannot approve spending.{compareIds.length >= 4 ? ' Maximum of 4 offers selected.' : ''}</p>
+        <div className="fee-row">
+          <label className="block">
+            Comparison budget ($)
+            <input inputMode="decimal" value={compareBudget} onChange={event => setCompareBudget(event.target.value)} placeholder="105.00" />
+          </label>
+          <label className="block">
+            Requirements keywords
+            <input value={compareRequirements} onChange={event => setCompareRequirements(event.target.value)} placeholder="compact stainless 0.7" maxLength={200} />
+          </label>
+        </div>
+        {compareBudgetInvalid && <p className="error-text" role="alert">Enter a nonnegative dollar budget with at most two decimal places.</p>}
+        <div className="compare-grid">
+          {comparedOffers.map(offer => {
+            const cmp = compareOfferToCriteria(offer, compareBudgetInvalid ? null : parsedCompareBudget, compareRequirements);
+            return <div key={offer.id} className="compare-column space-y-2">
+              <p className="offer-title">{offer.title}</p>
+              <p className="offer-meta">{offer.merchant}</p>
+              <p className="offer-price">${formatDollars(offer.priceCents)}</p>
+              <p className="offer-meta">{formatFee('Shipping', offer.shipping)} · {formatFee('Tax', offer.tax)}</p>
+              <p className="compare-fit">{formatBudgetFit(cmp.budgetFit)}</p>
+              <p className={cmp.freshness.stale ? 'offer-provenance' : 'offer-meta'}>{cmp.freshness.label}</p>
+              {(cmp.requirements.matched.length > 0 || cmp.requirements.unmatched.length > 0) && (
+                <p className="offer-meta">
+                  Keyword match: {cmp.requirements.matched.length > 0 ? cmp.requirements.matched.join(', ') : 'none'}
+                  {cmp.requirements.unmatched.length > 0 ? ` · Not in title/merchant: ${cmp.requirements.unmatched.join(', ')}` : ''}
+                </p>
+              )}
+              <button
+                type="button"
+                className="ink-button-small"
+                onClick={() => onSelectOffer({ selection: { source: 'catalog', offerId: offer.id }, preview: offer })}
+              >
+                {canSendToGroup ? actionLabel : 'Save offer & create group'}
+              </button>
+            </div>;
+          })}
+        </div>
+      </section>
     )}
 
     {result && result.offers.length > 0 && (
