@@ -4,3 +4,4 @@ coverage/
 .env
 .env.local
 __pycache__/
+.env.docker

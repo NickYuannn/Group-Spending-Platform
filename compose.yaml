@@ -1,0 +1,39 @@
+﻿services:
+  database:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: group_purchasing
+      POSTGRES_USER: localdev
+      POSTGRES_PASSWORD: localdev
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U localdev -d group_purchasing"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  app:
+    image: node:22-bookworm-slim
+    working_dir: /app
+    depends_on:
+      database:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://localdev:localdev@database:5432/group_purchasing
+      HOST: 0.0.0.0
+      PORT: 3000
+      AUTH_BASE_URL: http://localhost:5173
+      AUTH_SECRET: ${AUTH_SECRET:?Set AUTH_SECRET in .env.docker}
+    volumes:
+      - .:/app
+      - node_modules:/app/node_modules
+    ports:
+      - "127.0.0.1:5173:5173"
+    command: >-
+      sh -c "npm ci && npm run db:migrate &&
+      npx concurrently -k 'npm run dev:api' 'npm run dev:web -- --host 0.0.0.0'"
+
+volumes:
+  postgres_data:
+  node_modules:
