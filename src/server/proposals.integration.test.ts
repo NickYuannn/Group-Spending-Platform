@@ -34,6 +34,40 @@ describe('purchase proposals', () => {
     }
     await app.close(); await pool.end();
   });
+  it('requires version-specific unanimous approval and handles decisions and racing revisions', async () => {
+    const [owner, member, outsider] = await Promise.all([5, 6, 7].map(signup));
+    const headers = { cookie: owner.cookie, origin: baseURL };
+    const memberHeaders = { cookie: member.cookie, origin: baseURL };
+    const group = await app.inject({ method: 'POST', url: '/api/groups', headers, payload: { name: 'Negotiation' } });
+    const groupId = group.json().id as string;
+    await pool.query('INSERT INTO "membership" ("groupId", "userId") VALUES ($1, $2)', [groupId, member.id]);
+    const draft = { item: 'Item', budgetCents: 100, requirements: '', productUrl: 'https://merchant.example/item', totalCents: 100, participantIds: [owner.id, member.id], allocation: { mode: 'custom', shares: [{ userId: owner.id, amountCents: 50 }, { userId: member.id, amountCents: 50 }] } };
+    const created = await app.inject({ method: 'POST', url: `/api/groups/${groupId}/proposals`, headers, payload: draft });
+    const url = `/api/proposals/${created.json().id}`;
+    expect((await app.inject({ method: 'POST', url: `${url}/submit`, headers, payload: { expectedVersion: 1 } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: `${url}/approve`, headers, payload: { expectedVersion: 2 } })).statusCode).toBe(409);
+    expect((await app.inject({ method: 'POST', url: `${url}/respond`, headers: memberHeaders, payload: { expectedVersion: 2, type: 'counteroffer', amountCents: 25 } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: `${url}/respond`, headers: { cookie: outsider.cookie }, payload: { expectedVersion: 2, type: 'decline' } })).statusCode).toBe(404);
+    const revision = { ...draft, expectedVersion: 2, buyerId: owner.id, allocation: { mode: 'custom', shares: [{ userId: owner.id, amountCents: 75 }, { userId: member.id, amountCents: 25 }] } };
+    expect((await app.inject({ method: 'PUT', url: `${url}/revision`, headers, payload: { ...revision, buyerId: outsider.id } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'PUT', url: `${url}/revision`, headers, payload: { ...revision, allocation: { mode: 'custom', shares: [{ userId: owner.id, amountCents: 50 }, { userId: member.id, amountCents: 25 }] } } })).statusCode).toBe(400);
+    const revise = () => app.inject({ method: 'PUT', url: `${url}/revision`, headers, payload: revision });
+    expect((await Promise.all([revise(), revise()])).map(r => r.statusCode).sort()).toEqual([200, 409]);
+    expect((await app.inject({ method: 'POST', url: `${url}/approve`, headers, payload: { expectedVersion: 2 } })).statusCode).toBe(409);
+    expect((await app.inject({ method: 'POST', url: `${url}/approve`, headers: memberHeaders, payload: { expectedVersion: 3 } })).json().status).toBe('NEGOTIATING');
+    expect((await app.inject({ method: 'POST', url: `${url}/approve`, headers, payload: { expectedVersion: 3 } })).json().status).toBe('APPROVED');
+    expect((await app.inject({ method: 'POST', url: `${url}/respond`, headers: memberHeaders, payload: { expectedVersion: 3, type: 'decline' } })).json().status).toBe('NEGOTIATING');
+    const detail = (await app.inject({ method: 'GET', url, headers })).json();
+    expect(detail.versions[1].responses).toEqual([{ userId: member.id, type: 'counteroffer', amountCents: 25 }]);
+    expect(detail.versions[2]).toMatchObject({ buyerId: owner.id, approvals: [{ userId: owner.id }], responses: [{ userId: member.id, type: 'decline', amountCents: null }] });
+    const next = { ...revision, expectedVersion: 3 };
+    expect((await app.inject({ method: 'PUT', url: `${url}/revision`, headers, payload: next })).statusCode).toBe(200);
+    const approvals = await Promise.all([headers, memberHeaders].map(h => app.inject({ method: 'POST', url: `${url}/approve`, headers: h, payload: { expectedVersion: 4 } })));
+    expect(approvals.map(r => r.statusCode)).toEqual([200, 200]);
+    const final = (await app.inject({ method: 'GET', url, headers })).json();
+    expect(final.proposal.status).toBe('APPROVED');
+    expect(final.versions[3].approvals).toHaveLength(2);
+  });
   it('enforces membership, persists immutable revisions and rejects concurrent stale edits', async () => {
     const [owner, member, outsider] = await Promise.all([0, 1, 2].map(signup));
     const headers = { cookie: owner.cookie, origin: baseURL };
