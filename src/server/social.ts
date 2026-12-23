@@ -21,11 +21,13 @@ export function registerSocial(app: FastifyInstance, auth: Auth, pool: Pool, bas
   }
   function checkRateLimit(userId: string) {
     const now = Date.now();
-    const recent = (requestBuckets.get(userId) ?? []).filter(time => now - time < FRIEND_RATE_WINDOW_MS);
-    if (recent.length >= FRIEND_RATE_MAX) {
-      requestBuckets.set(userId, recent);
-      return false;
+    for (const [key, times] of requestBuckets) {
+      const alive = times.filter(time => now - time < FRIEND_RATE_WINDOW_MS);
+      if (alive.length === 0) requestBuckets.delete(key);
+      else requestBuckets.set(key, alive);
     }
+    const recent = requestBuckets.get(userId) ?? [];
+    if (recent.length >= FRIEND_RATE_MAX) return false;
     recent.push(now);
     requestBuckets.set(userId, recent);
     return true;
@@ -45,24 +47,24 @@ export function registerSocial(app: FastifyInstance, auth: Auth, pool: Pool, bas
   app.get('/api/friends', async (request, reply) => {
     const userId = await actor(request);
     if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
+    // Never return pending outgoing requests: exposing them reveals whether a requested email has an account.
     const rows = await pool.query(
-      `SELECT f.id, f.status, f."requesterId", f."addresseeId", f."createdAt",
+      `SELECT f.id, f.status, f."addresseeId", f."createdAt",
          u.id AS "otherId", u.name AS "otherName"
        FROM "friendship" f
        JOIN "user" u ON u.id = CASE WHEN f."requesterId" = $1 THEN f."addresseeId" ELSE f."requesterId" END
-       WHERE f."requesterId" = $1 OR f."addresseeId" = $1
+       WHERE (f."requesterId" = $1 AND f.status = 'ACCEPTED')
+          OR (f."addresseeId" = $1 AND f.status IN ('PENDING', 'ACCEPTED'))
        ORDER BY u.name, f.id`,
       [userId],
     );
     const friends: { id: string; userId: string; name: string }[] = [];
     const incoming: { id: string; userId: string; name: string; createdAt: string }[] = [];
-    const outgoing: { id: string; userId: string; name: string; createdAt: string }[] = [];
     for (const row of rows.rows) {
       if (row.status === 'ACCEPTED') friends.push({ id: row.id as string, userId: row.otherId as string, name: row.otherName as string });
       else if (row.addresseeId === userId) incoming.push({ id: row.id as string, userId: row.otherId as string, name: row.otherName as string, createdAt: row.createdAt as string });
-      else outgoing.push({ id: row.id as string, userId: row.otherId as string, name: row.otherName as string, createdAt: row.createdAt as string });
     }
-    return { friends, incoming, outgoing };
+    return { friends, incoming };
   });
 
   app.post('/api/friends/requests', async (request, reply) => {
@@ -115,12 +117,27 @@ export function registerSocial(app: FastifyInstance, auth: Auth, pool: Pool, bas
     if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
     const params = idParamsSchema.safeParse(request.params);
     if (!params.success) return reply.code(404).send({ error: 'Not found' });
-    const deleted = await pool.query(
-      'DELETE FROM "friendship" WHERE id = $1 AND ("requesterId" = $2 OR "addresseeId" = $2) RETURNING id',
-      [params.data.id, userId],
-    );
-    if (!deleted.rowCount) return reply.code(404).send({ error: 'Not found' });
-    return reply.code(204).send();
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const deleted = await client.query(
+        'DELETE FROM "friendship" WHERE id = $1 AND ("requesterId" = $2 OR "addresseeId" = $2) RETURNING "requesterId", "addresseeId"',
+        [params.data.id, userId],
+      );
+      if (!deleted.rowCount) {
+        await client.query('ROLLBACK');
+        return reply.code(404).send({ error: 'Not found' });
+      }
+      const otherId = deleted.rows[0].requesterId === userId ? deleted.rows[0].addresseeId as string : deleted.rows[0].requesterId as string;
+      // Cancel pending direct group invites between the pair; existing group memberships remain intact.
+      await client.query(
+        `UPDATE "direct_group_invite" SET status = 'CANCELLED', "respondedAt" = clock_timestamp()
+         WHERE status = 'PENDING' AND (("inviterId" = $1 AND "inviteeId" = $2) OR ("inviterId" = $2 AND "inviteeId" = $1))`,
+        [userId, otherId],
+      );
+      await client.query('COMMIT');
+      return reply.code(204).send();
+    } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
   });
 
   app.get('/api/group-invites', async (request, reply) => {

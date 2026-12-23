@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { DiscoveryPanel, type SelectedOfferDraft } from './DiscoveryPanel.js';
 import { createLatestOnly } from './latest.js';
 import { Purchases, type PendingOffer } from './Purchases.js';
@@ -287,30 +287,53 @@ export function Groups({ userId }: { userId: string }) {
     !directInvites.some(invite => invite.inviteeId === friend.userId),
   );
 
+  const tabOrder: Tab[] = ['groups', 'discover', 'people'];
+  function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const index = tabOrder.indexOf(tab);
+    if (event.key === 'ArrowRight') {
+      const next = tabOrder[(index + 1) % tabOrder.length];
+      setTab(next);
+      document.getElementById(`tab-${next}`)?.focus();
+    } else if (event.key === 'ArrowLeft') {
+      const prev = tabOrder[(index - 1 + tabOrder.length) % tabOrder.length];
+      setTab(prev);
+      document.getElementById(`tab-${prev}`)?.focus();
+    }
+  }
+
   return <div className="tabs-shell">
-    <nav className="app-tabs" role="tablist" aria-label="Workspace navigation">
+    <nav className="app-tabs" role="tablist" aria-label="Workspace navigation" onKeyDown={handleTabKeyDown}>
       <button
+        id="tab-groups"
         type="button"
         role="tab"
+        aria-controls="panel-groups"
         aria-selected={tab === 'groups'}
+        tabIndex={tab === 'groups' ? 0 : -1}
         className={tab === 'groups' ? 'tab-button tab-active' : 'tab-button'}
         onClick={() => setTab('groups')}
       >
         <IconGroups /><span>Groups</span>
       </button>
       <button
+        id="tab-discover"
         type="button"
         role="tab"
+        aria-controls="panel-discover"
         aria-selected={tab === 'discover'}
+        tabIndex={tab === 'discover' ? 0 : -1}
         className={tab === 'discover' ? 'tab-button tab-active' : 'tab-button'}
         onClick={() => setTab('discover')}
       >
         <IconDiscover /><span>Discover</span>
       </button>
       <button
+        id="tab-people"
         type="button"
         role="tab"
+        aria-controls="panel-people"
         aria-selected={tab === 'people'}
+        tabIndex={tab === 'people' ? 0 : -1}
         className={tab === 'people' ? 'tab-button tab-active' : 'tab-button'}
         onClick={() => { setTab('people'); refreshBadge().catch(() => {}); }}
       >
@@ -319,7 +342,7 @@ export function Groups({ userId }: { userId: string }) {
       </button>
     </nav>
 
-    <div role="tabpanel" hidden={tab !== 'discover'} className="tab-panel">
+    <div id="panel-discover" role="tabpanel" aria-labelledby="tab-discover" hidden={tab !== 'discover'} className="tab-panel">
       <div className="tab-view space-y-5">
         <div>
           <p className="eyebrow">DISCOVER</p>
@@ -340,11 +363,11 @@ export function Groups({ userId }: { userId: string }) {
       </div>
     </div>
 
-    <div role="tabpanel" hidden={tab !== 'people'} className="tab-panel">
+    <div id="panel-people" role="tabpanel" aria-labelledby="tab-people" hidden={tab !== 'people'} className="tab-panel">
       <SocialPanel onJoinedGroup={handleJoinedFromSocial} onInviteCountChange={setPeopleBadge} />
     </div>
 
-    <div role="tabpanel" hidden={tab !== 'groups'} className="tab-panel">
+    <div id="panel-groups" role="tabpanel" aria-labelledby="tab-groups" hidden={tab !== 'groups'} className="tab-panel">
       <section className="tab-view space-y-5" aria-labelledby="groups-heading">
         <div>
           <p className="eyebrow">GROUPS &amp; SPLITS</p>

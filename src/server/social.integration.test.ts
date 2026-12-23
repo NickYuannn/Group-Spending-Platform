@@ -71,6 +71,9 @@ describe('social menu: friendships and direct group invites', () => {
     expect(existingRes.json()).toEqual(unknownRes.json());
     expect(existingRes.json()).toEqual(selfRes.json());
     expect(existingRes.headers['cache-control']).toBe('no-store');
+    // GET /api/friends must not reveal pending outgoing targets (existence, name, or userId).
+    const aliceAfterRequest = (await app.inject({ method: 'GET', url: '/api/friends', headers: ah })).json();
+    expect(aliceAfterRequest).toEqual({ friends: [], incoming: [] });
 
     // Concurrent reverse request cannot create a duplicate row
     await app.inject({ method: 'POST', url: '/api/friends/requests', headers: bh, payload: { email: alice.email } });
@@ -106,9 +109,12 @@ describe('social menu: friendships and direct group invites', () => {
     const respondRes = await app.inject({ method: 'POST', url: `/api/group-invites/${inviteId}/respond`, headers: bh, payload: { action: 'accept' } });
     expect(respondRes.statusCode).toBe(200);
     expect(respondRes.json()).toMatchObject({ groupId, groupName: 'Apartment 4B', status: 'ACCEPTED' });
-    // Bob is now a member; removing friend does NOT remove group membership
+    // Bob is now a member; removing friend cancels any pending direct invite in another group without removing existing membership
+    const secondGroupId = (await app.inject({ method: 'POST', url: '/api/groups', headers: ah, payload: { name: 'Pending Cancel Test' } })).json().id as string;
+    const pendingInviteId = (await app.inject({ method: 'POST', url: `/api/groups/${secondGroupId}/direct-invites`, headers: ah, payload: { inviteeId: bob.id } })).json().id as string;
     expect((await app.inject({ method: 'DELETE', url: `/api/friends/${requestId}`, headers: ah })).statusCode).toBe(204);
     expect((await app.inject({ method: 'GET', url: `/api/groups/${groupId}`, headers: bh })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: `/api/group-invites/${pendingInviteId}/respond`, headers: bh, payload: { action: 'accept' } })).statusCode).toBe(409);
   });
 
   it('rejects a direct group invite that expires while waiting for a database lock', async () => {

@@ -15,6 +15,16 @@ describe('split pie chart math', () => {
     expect(totalSweep).toBeCloseTo(Math.PI * 2, 10);
   });
 
+  it('handles a single positive slice (including alongside zero-cent participants)', () => {
+    const slices = buildSplitSlices(5000, [
+      { userId: 'a', label: 'Alice', amountCents: 5000 },
+      { userId: 'b', label: 'Bob', amountCents: 0 },
+    ]);
+    expect(slices.map(s => s.percentLabel)).toEqual(['100.0%', '0.0%']);
+    expect(slices.filter(s => s.amountCents > 0)).toHaveLength(1);
+    expect(slices[0].endAngle - slices[0].startAngle).toBeCloseTo(Math.PI * 2, 10);
+  });
+
   it('returns empty slices for zero or invalid totals', () => {
     expect(buildSplitSlices(0, [{ userId: 'a', label: 'Alice', amountCents: 0 }])).toEqual([]);
     expect(buildSplitSlices(-10, [{ userId: 'a', label: 'Alice', amountCents: 0 }])).toEqual([]);

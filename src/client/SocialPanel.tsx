@@ -14,7 +14,6 @@ export function SocialPanel({
 }) {
   const [friends, setFriends] = useState<FriendEntry[]>([]);
   const [incoming, setIncoming] = useState<PendingRequest[]>([]);
-  const [outgoing, setOutgoing] = useState<PendingRequest[]>([]);
   const [groupInvites, setGroupInvites] = useState<IncomingGroupInvite[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -29,14 +28,13 @@ export function SocialPanel({
         fetch('/api/group-invites'),
       ]);
       if (!friendsRes.ok || !invitesRes.ok) throw new Error('Could not load people and invites.');
-      const f = await friendsRes.json() as { friends: FriendEntry[]; incoming: PendingRequest[]; outgoing: PendingRequest[] };
+      const f = await friendsRes.json() as { friends: FriendEntry[]; incoming: PendingRequest[] };
       const g = await invitesRes.json() as { invites: IncomingGroupInvite[] };
       return { ...f, groupInvites: g.invites };
     });
     if (!data) return;
     setFriends(data.friends);
     setIncoming(data.incoming);
-    setOutgoing(data.outgoing);
     setGroupInvites(data.groupInvites);
     onInviteCountChange?.(data.incoming.length + data.groupInvites.length);
   }, [onInviteCountChange]);
@@ -186,23 +184,6 @@ export function SocialPanel({
           </ul>
         )}
       </div>
-
-      {outgoing.length > 0 && (
-        <div className="prompt-card space-y-3">
-          <p className="prompt-label">Sent requests</p>
-          <ul className="person-list">
-            {outgoing.map(request => (
-              <li key={request.id} className="person-row">
-                <div className="person-identity">
-                  <span className="member-avatar" aria-hidden="true">{Array.from(request.name.trim())[0]?.toLocaleUpperCase() ?? ''}</span>
-                  <span className="person-name">{request.name}</span>
-                </div>
-                <button type="button" className="text-button" disabled={busy} onClick={() => removeFriend(request.id, 'Friend request cancelled.')}>Cancel</button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
     </>}
   </section>;
 }
