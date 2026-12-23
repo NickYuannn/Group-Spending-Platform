@@ -40,10 +40,10 @@ export function buildManualOfferPayload(form: FormData): ManualOffer {
   const priceCents = parseDollarCents(form.get('manualPrice'));
   if (priceCents === null) throw new Error('Enter an item price.');
   const shipping: Fee = shippingStatus === 'known'
-    ? { status: 'known', cents: parseDollarCents(form.get('manualShippingCents')) ?? 0 }
+    ? { status: 'known', cents: parseDollarCents(form.get('manualShippingCents'))! }
     : { status: 'unknown' };
   const tax: Fee = taxStatus === 'known'
-    ? { status: 'known', cents: parseDollarCents(form.get('manualTaxCents')) ?? 0 }
+    ? { status: 'known', cents: parseDollarCents(form.get('manualTaxCents'))! }
     : { status: 'unknown' };
   return {
     title: String(form.get('manualTitle') ?? '').trim(),
@@ -90,6 +90,7 @@ export type SelectedOfferDraft = { selection: OfferSelection; preview: ProductOf
 
 export function DiscoveryPanel({
   heading = 'Find a product',
+  headingLevel = 3,
   actionLabel = 'Use this offer',
   onSelectOffer,
   defaultManualOpen = false,
@@ -99,6 +100,7 @@ export function DiscoveryPanel({
   onSelectedGroupChange,
 }: {
   heading?: string;
+  headingLevel?: 2 | 3;
   actionLabel?: string;
   onSelectOffer: (chosen: SelectedOfferDraft) => void;
   defaultManualOpen?: boolean;
@@ -117,11 +119,13 @@ export function DiscoveryPanel({
   const [error, setError] = useState('');
   const searchInputId = useId();
   const latest = useRef(createLatestOnly());
+  const searchGen = useRef(0);
 
   async function search(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
     const trimmed = query.trim();
     if (!trimmed) { setError('Enter a search query.'); return; }
+    const gen = ++searchGen.current;
     setSearching(true); setError('');
     try {
       const data = await latest.current(async () => {
@@ -136,7 +140,7 @@ export function DiscoveryPanel({
       setError(e instanceof Error ? e.message : 'Could not search offers.');
       setManualOpen(true);
     } finally {
-      setSearching(false);
+      if (searchGen.current === gen) setSearching(false);
     }
   }
 
@@ -170,8 +174,8 @@ export function DiscoveryPanel({
 
   return <div className="discovery-panel space-y-4">
     <div className="discovery-header">
-      <h3 className="discovery-heading">{heading}</h3>
-      <button type="button" className="underline" onClick={() => setManualOpen(open => !open)}>
+      {headingLevel === 2 ? <h2 className="editorial-heading">{heading}</h2> : <h3 className="discovery-heading">{heading}</h3>}
+      <button type="button" className="text-button" onClick={() => setManualOpen(open => !open)}>
         {manualOpen ? 'Hide manual entry' : 'Enter offer manually'}
       </button>
     </div>
@@ -186,7 +190,7 @@ export function DiscoveryPanel({
         placeholder="Search catalog (e.g. microwave, toaster)"
         maxLength={200}
       />
-      <button type="submit" className="discovery-button rounded bg-slate-900 px-4 py-2 text-white disabled:opacity-50" disabled={searching}>
+      <button type="submit" className="ink-button" disabled={searching}>
         {searching ? 'Searching…' : 'Search'}
       </button>
     </form>
@@ -204,10 +208,10 @@ export function DiscoveryPanel({
       </label>
     )}
     {hasGroupPicker && groups.length === 0 && (
-      <p className="status-note">Create or join a group below to send an offer for bargaining and splitting.</p>
+      <p className="prompt-muted">Create or join a group in the Groups tab to send an offer for bargaining and splitting.</p>
     )}
 
-    {notice && <p className="status-note" role="status">{notice}</p>}
+    {notice && <p className="status-banner" role="status">{notice}</p>}
 
     {result && result.offers.length > 0 && (
       <ul className="offer-list space-y-3">
@@ -217,7 +221,7 @@ export function DiscoveryPanel({
             <div className="offer-actions">
               <button
                 type="button"
-                className="discovery-button rounded bg-slate-900 px-3 py-2 text-white disabled:opacity-50"
+                className="ink-button-small"
                 onClick={() => onSelectOffer({ selection: { source: 'catalog', offerId: offer.id }, preview: offer })}
               >
                 {canSendToGroup ? actionLabel : 'Save offer & create group'}
@@ -229,7 +233,7 @@ export function DiscoveryPanel({
     )}
 
     {result && result.offers.length > 0 && (
-      <p className="status-note">Recheck price, availability, shipping, and tax with the merchant before approving.</p>
+      <p className="prompt-muted">Recheck price, availability, shipping, and tax with the merchant before approving.</p>
     )}
 
     {manualOpen && (
@@ -263,7 +267,7 @@ export function DiscoveryPanel({
             <label className="block">Tax ($)<input name="manualTaxCents" inputMode="decimal" required defaultValue={initialManual?.tax.status === 'known' ? formatDollars(initialManual.tax.cents) : ''} placeholder="0.00" /></label>
           )}
         </div>
-        <button type="submit" className="discovery-button rounded bg-slate-900 px-3 py-2 text-white disabled:opacity-50" disabled={manualBusy}>
+        <button type="submit" className="ink-button" disabled={manualBusy}>
           {manualBusy ? 'Checking…' : canSendToGroup ? actionLabel : 'Save offer & create group'}
         </button>
       </form>
