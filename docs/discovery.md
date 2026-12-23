@@ -36,6 +36,14 @@ Both endpoints require a valid signed-in session and return `Cache-Control: no-s
 
 All catalog and manual text is untrusted content. Clients must render text as text, label unverified estimates and unknown fees, and avoid interpreting source text as instructions or HTML. The URLs are for user navigation only; these endpoints cannot be used as an arbitrary URL fetching proxy.
 
+## Deterministic offer comparison (issue #9)
+
+To stay **$0 with no paid LLM/API credits**, offer comparison (`src/shared/compare.ts`) runs deterministically on structured offers without calling an AI service:
+- Compares up to 4 selected offers side-by-side against an optional USD integer-cent budget (`Under budget by $X.XX`, `Matches budget exactly`, `Over budget by $X.XX`, `Over budget by at least $X.XX`, or explicit unknown-fee caveat — never treating unknown shipping/tax as `$0.00`).
+- Matches optional requirement keywords against `title` and `merchant` (explicitly labeled as keyword matching, not verified product specs).
+- Reports observation freshness relative to retrieval time and flags observations 7+ days old to recheck the price.
+- Comparison cannot authorize spending, modify splits, or select a winner automatically.
+
 ## Verification
 
 `node --env-file=.env node_modules/vitest/vitest.mjs run src/server/discovery.test.ts` covers the source file, exact price and timestamp preservation, provenance/fee/link validation, absent catalog and no matches, manual estimates, invalid/future provider output, timeout cancellation, rate-limit fallback, authentication, origin checks and registered API routes. All offers in those tests are labeled fixtures; tests consume no API credits.

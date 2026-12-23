@@ -211,7 +211,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   font-weight: 600;
   white-space: nowrap;
 }
-.ghost-button:hover { border-color: var(--plum); color: var(--plum); }
+.ghost-button:hover, .ghost-button-active { border-color: var(--plum); color: var(--plum); }
+.ghost-button-active { background: var(--plum-soft); }
+.compare-panel { border-top: 1px solid var(--line); padding-top: 16px; }
+.compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+.compare-column { border: 1px solid var(--line); border-radius: 10px; padding: 14px; background: var(--surface); overflow-wrap: anywhere; }
+.compare-fit { margin: 0; font-size: 13px; font-weight: 600; color: var(--ink); }
 
 .text-button {
   min-height: 40px;
