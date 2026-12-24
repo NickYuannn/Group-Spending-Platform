@@ -132,7 +132,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .workspace h1 { margin: 8px 0 0; font-size: clamp(28px, 4vw, 38px); line-height: 1.12; }
 .account-chip { max-width: 100%; overflow-wrap: anywhere; color: var(--muted); font-size: 13px; }
 
-.tabs-shell { display: grid; gap: 24px; }
+.tabs-shell { display: grid; gap: 24px; min-width: 0; }
+.tabs-shell > *, .tab-view > *, .tab-view section { min-width: 0; }
 .app-tabs {
   display: flex;
   gap: 4px;
@@ -172,7 +173,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   font-weight: 700;
 }
 
-.tab-view { display: grid; gap: 20px; }
+.tab-view { display: grid; gap: 20px; min-width: 0; }
 .page-heading-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 12px; }
 .editorial-heading { margin: 4px 0 0; font-size: 28px; line-height: 1.15; }
 
@@ -181,6 +182,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 20px 22px;
+  min-width: 0;
 }
 .invite-card { border-color: var(--plum); background: var(--plum-soft); }
 .prompt-label { margin: 0; color: var(--ink); font-size: 13px; font-weight: 700; letter-spacing: .01em; }
@@ -307,9 +309,140 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   font-weight: 700;
   letter-spacing: .04em;
 }
+.pill-draft { border-color: var(--line); background: var(--bg); color: var(--muted); }
 .pill-negotiating { border-color: #d6c3d2; background: var(--plum-soft); color: var(--plum); }
 .pill-approved { border-color: #b7d1c4; background: #eef5f1; color: var(--approved); }
+.pill-funding { border-color: #c7d2e0; background: #f0f4f8; color: #314862; }
+.pill-ready { border-color: #b7d1c4; background: #e3f1ea; color: var(--approved); }
+.pill-refund-pending { border-color: #e3c8b2; background: #fbf4ee; color: #7c4419; }
+.pill-closed { border-color: #d2ccc7; background: #f2efec; color: var(--muted); }
+.pill-danger { border-color: #e4c2c6; background: #faf0f1; color: var(--danger); }
 .status-approved { margin: 0; color: var(--approved); font-size: 13px; font-weight: 600; }
+
+.purchase-list-shell { min-width: 0; max-width: 100%; }
+.purchase-tabs {
+  display: flex;
+  gap: 2px;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+  scrollbar-width: thin;
+}
+.purchase-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.purchase-tab:hover { color: var(--ink); }
+.purchase-tab-active {
+  color: var(--plum);
+  border-bottom-color: var(--plum);
+}
+.purchase-tab-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.purchase-tab-active .purchase-tab-count {
+  background: var(--plum-soft);
+  border-color: #d6c3d2;
+  color: var(--plum);
+}
+.proposal-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
+  gap: 12px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.proposal-card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  overflow-wrap: anywhere;
+}
+.proposal-card-active {
+  border-color: var(--plum);
+  background: var(--plum-soft);
+}
+.proposal-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.proposal-card-title {
+  min-height: 0;
+  padding: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.proposal-card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.sandbox-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border: 1px dashed #c8a8bf;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--plum);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .02em;
+}
+.proposal-card-meta {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.proposal-card-meta dt {
+  margin: 0 0 2px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+.proposal-card-meta dd {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
 
 .split-chart-layout {
   display: grid;

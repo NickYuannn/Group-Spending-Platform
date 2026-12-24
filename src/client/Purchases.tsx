@@ -1,12 +1,13 @@
 ﻿import { useEffect, useState, type FormEvent } from 'react';
 import { knownOfferSubtotalCents, type ManualOffer, type OfferSelection, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
 import { DiscoveryPanel, OfferSummary, formatDollars, parseDollarCents, type SelectedOfferDraft } from './DiscoveryPanel.js';
+import { PurchaseList, proposalStatusTone } from './PurchaseList.js';
 import { SplitChart, type SplitDatum } from './SplitChart.js';
 
 type Member = { id: string; name: string };
 type Share = { userId: string; amountCents: number };
 type Version = { version: number; item: string; budgetCents: number; requirements: string; productUrl: string | null; totalCents: number | null; participantIds: string[]; allocation: { mode: 'equal' | 'custom'; shares: Share[] } | null; buyerId?: string | null; offer?: ProductOfferSnapshot | null; approvals?: { userId: string }[]; responses?: { userId: string; type: string; amountCents: number | null }[] };
-type Proposal = { id: string; item?: string; status: string; currentVersion: number };
+type Proposal = { id: string; item?: string; status: string; currentVersion: number; budgetCents?: number; totalCents?: number | null; currency?: string };
 type Detail = { proposal: Proposal; versions: Version[] };
 export type PendingOffer = SelectedOfferDraft & { nonce: string };
 
@@ -23,12 +24,6 @@ async function request(url: string, options?: RequestInit) {
   return response.json();
 }
 const json = (method: string, body: unknown): RequestInit => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-
-function statusTone(status: string): string {
-  if (status === 'APPROVED') return 'pill pill-approved';
-  if (status === 'NEGOTIATING') return 'pill pill-negotiating';
-  return 'pill';
-}
 
 export function Purchases({
   groupId,
@@ -127,23 +122,13 @@ export function Purchases({
         <h4 id="purchases-heading" className="prompt-label">Purchases</h4>
         <button className="ink-button-small" disabled={busy} onClick={() => { setDetail(null); setEditing(false); setStagedOffer(null); setFormKey(`new-${Date.now()}`); setCreating(true); }}>New proposal</button>
       </div>
-      {loading ? <p className="prompt-muted">Loading proposals…</p> : list.length === 0 ? (
-        <p className="prompt-muted">No proposals yet. Start one above or send a product from Discover.</p>
-      ) : (
-        <ul className="proposal-list">
-          {list.map(p => (
-            <li key={p.id} className="proposal-list-row">
-              <button
-                className="proposal-open-button"
-                disabled={busy}
-                aria-current={detail?.proposal.id === p.id ? 'true' : undefined}
-                onClick={() => action(async () => { setCreating(false); setEditing(false); setStagedOffer(null); setShowHistory(false); setDetail(await request(`/api/proposals/${p.id}`)); })}
-              >
-                {p.item ?? p.id.slice(0, 8)} · {p.status}
-              </button>
-            </li>
-          ))}
-        </ul>
+      {loading ? <p className="prompt-muted">Loading proposals…</p> : (
+        <PurchaseList
+          proposals={list}
+          selectedId={detail?.proposal.id ?? null}
+          busy={busy}
+          onOpen={id => action(async () => { setCreating(false); setEditing(false); setStagedOffer(null); setShowHistory(false); setDetail(await request(`/api/proposals/${id}`)); })}
+        />
       )}
     </div>
 
@@ -169,7 +154,7 @@ export function Purchases({
           </div>
           <div className="split-title-row">
             <h5 className="split-title">{version.item} · version {version.version}</h5>
-            <span className={statusTone(detail.proposal.status)}>{detail.proposal.status}</span>
+            <span className={proposalStatusTone(detail.proposal.status)}>{detail.proposal.status}</span>
           </div>
           <p className="prompt-muted">Status: {detail.proposal.status}</p>
           <p className="split-stats">Budget: ${dollars(version.budgetCents)} · Total: {version.totalCents === null ? 'Unknown' : `$${dollars(version.totalCents)}`}</p>
