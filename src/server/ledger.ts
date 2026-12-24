@@ -366,8 +366,8 @@ export type RecordAuditEventInput = {
   versionId?: string | null;
   actorId: string;
   action: string;
-  environment?: 'sandbox';
-  isSimulated?: true;
+  environment?: 'sandbox' | 'pilot';
+  isSimulated?: boolean;
   details?: string | null;
 };
 
@@ -375,7 +375,14 @@ export async function recordAuditEvent(
   client: QueryableClient,
   input: RecordAuditEventInput,
 ): Promise<void> {
-  assertSandboxInvariant(input);
+  const environment = input.environment ?? 'sandbox';
+  if (environment !== 'sandbox' && environment !== 'pilot') {
+    throw new Error('Audit event environment must be sandbox or pilot');
+  }
+  const isSimulated = environment === 'sandbox';
+  if (input.isSimulated !== undefined && input.isSimulated !== isSimulated) {
+    throw new Error(`Audit event isSimulated must be ${String(isSimulated)} for ${environment}`);
+  }
   const action = input.action.trim();
   if (action.length === 0) {
     throw new Error('Audit event action must not be empty');
@@ -384,8 +391,8 @@ export async function recordAuditEvent(
     `INSERT INTO "audit_event" (
       id, "proposalId", "versionId", "actorId", action, environment, "isSimulated", details
     )
-    VALUES ($1, $2, $3, $4, $5, 'sandbox', true, $6)`,
-    [randomUUID(), input.proposalId, input.versionId ?? null, input.actorId, action, input.details ?? null],
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [randomUUID(), input.proposalId, input.versionId ?? null, input.actorId, action, environment, isSimulated, input.details ?? null],
   );
 }
 
