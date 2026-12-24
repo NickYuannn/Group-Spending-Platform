@@ -9,6 +9,8 @@ export type PurchaseListItem = {
   budgetCents?: number;
   totalCents?: number | null;
   currency?: string;
+  yourShareCents?: number | null;
+  isSimulated?: boolean;
 };
 
 export type PurchaseTab = 'all' | 'drafts' | 'negotiating' | 'approved' | 'funding' | 'closed';
@@ -18,8 +20,8 @@ export const PURCHASE_TABS: readonly { id: PurchaseTab; label: string }[] = [
   { id: 'drafts', label: 'Drafts' },
   { id: 'negotiating', label: 'Negotiating' },
   { id: 'approved', label: 'Approved' },
-  { id: 'funding', label: 'Funding' },
-  { id: 'closed', label: 'Closed' },
+  { id: 'funding', label: 'In progress' },
+  { id: 'closed', label: 'History' },
 ];
 
 const SANDBOX_STATUSES = new Set([
@@ -108,26 +110,44 @@ export function proposalStatusTone(status: string): string {
   }
 }
 
-function formatMoney(cents: number | null | undefined): string {
-  return cents == null ? 'Unknown' : `$${formatDollars(cents)}`;
+const statusLabels: Readonly<Record<string, string>> = {
+  DRAFT: 'Draft',
+  NEGOTIATING: 'Negotiating',
+  APPROVED: 'Approved',
+  AWAITING_FUNDING: 'Awaiting contributions',
+  READY_FOR_CHECKOUT: 'Ready to buy',
+  PURCHASE_RECORDED: 'Simulated purchase recorded',
+  CHECKOUT_OPENED: 'Checkout opened',
+  PURCHASE_REPORTED: 'Purchase reported',
+  CANCELLED: 'Canceled',
+  EXPIRED: 'Expired',
+  REFUND_PENDING: 'Refund pending',
+  REFUNDED: 'Refunded',
+  SETTLED: 'Settled in simulation',
+  EXTERNAL_SETTLEMENT_REPORTED: 'Reimbursement reported',
+};
+
+export function ProposalStatus({ status }: { status: string }) {
+  const label = Object.hasOwn(statusLabels, status) ? statusLabels[status] : 'Status unavailable';
+  return <span className={proposalStatusTone(status)} data-proposal-status>{label}</span>;
 }
 
 export function PurchaseList({
   proposals,
-  selectedId,
   busy,
   onOpen,
 }: {
   proposals: readonly PurchaseListItem[];
-  selectedId: string | null;
   busy: boolean;
   onOpen: (id: string) => void;
 }) {
-  const [activeTab, setActiveTab] = useState<PurchaseTab>('all');
+  const [requestedTab, setActiveTab] = useState<PurchaseTab>('all');
   const idPrefix = useId();
   const tabRefs = useRef<Partial<Record<PurchaseTab, HTMLButtonElement | null>>>({});
 
   const counts = countByTab(proposals);
+  const tabs = PURCHASE_TABS.filter(tab => tab.id === 'all' || counts[tab.id] > 0);
+  const activeTab = counts[requestedTab] > 0 ? requestedTab : 'all';
   const visible = filterProposals(proposals, activeTab);
   const activeDef = PURCHASE_TABS.find(t => t.id === activeTab) ?? PURCHASE_TABS[0];
   const panelId = `${idPrefix}-panel`;
@@ -138,19 +158,19 @@ export function PurchaseList({
   }
 
   function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    const index = PURCHASE_TABS.findIndex(t => t.id === activeTab);
+    const index = tabs.findIndex(t => t.id === activeTab);
     if (event.key === 'ArrowRight') {
       event.preventDefault();
-      selectTab(PURCHASE_TABS[(index + 1) % PURCHASE_TABS.length].id);
+      selectTab(tabs[(index + 1) % tabs.length].id);
     } else if (event.key === 'ArrowLeft') {
       event.preventDefault();
-      selectTab(PURCHASE_TABS[(index - 1 + PURCHASE_TABS.length) % PURCHASE_TABS.length].id);
+      selectTab(tabs[(index - 1 + tabs.length) % tabs.length].id);
     } else if (event.key === 'Home') {
       event.preventDefault();
-      selectTab(PURCHASE_TABS[0].id);
+      selectTab(tabs[0].id);
     } else if (event.key === 'End') {
       event.preventDefault();
-      selectTab(PURCHASE_TABS[PURCHASE_TABS.length - 1].id);
+      selectTab(tabs[tabs.length - 1].id);
     }
   }
 
@@ -166,7 +186,7 @@ export function PurchaseList({
         aria-label="Purchase categories"
         onKeyDown={handleTabKeyDown}
       >
-        {PURCHASE_TABS.map(tab => {
+        {tabs.map(tab => {
           const selected = activeTab === tab.id;
           return (
             <button
@@ -202,44 +222,33 @@ export function PurchaseList({
         ) : (
           <ul className="proposal-card-grid">
             {visible.map(p => {
-              const isSelected = selectedId === p.id;
-              const title = p.item ?? p.id.slice(0, 8);
-              const sandbox = isSandboxStatus(p.status);
+              const title = p.item ?? 'Untitled proposal';
+              const simulated = p.isSimulated ?? isSandboxStatus(p.status);
+              const titleId = idPrefix + '-' + p.id + '-title';
               return (
-                <li
-                  key={p.id}
-                  className={isSelected ? 'proposal-card proposal-card-active' : 'proposal-card'}
-                >
-                  <div className="proposal-card-header">
-                    <button
-                      type="button"
-                      className="proposal-open-button proposal-card-title"
-                      disabled={busy}
-                      aria-current={isSelected ? 'true' : undefined}
-                      onClick={() => onOpen(p.id)}
-                    >
-                      {title} · v{p.currentVersion}
-                    </button>
-                    <div className="proposal-card-badges">
-                      <span className={proposalStatusTone(p.status)}>{p.status}</span>
-                      {sandbox && (
-                        <span className="sandbox-badge">Sandbox · Simulated</span>
-                      )}
-                    </div>
+                <li key={p.id} className="proposal-card">
+                  <h5 id={titleId} className="proposal-card-title">{title}</h5>
+                  <button
+                    type="button"
+                    className="proposal-card-open"
+                    aria-labelledby={titleId}
+                    data-proposal-id={p.id}
+                    disabled={busy}
+                    onClick={() => onOpen(p.id)}
+                  />
+                  <div className="proposal-card-badges">
+                    <ProposalStatus status={p.status} />
+                    {simulated && <span className="sandbox-badge">Simulation</span>}
                   </div>
                   <dl className="proposal-card-meta">
                     <div>
-                      <dt>Budget</dt>
-                      <dd>{formatMoney(p.budgetCents)}</dd>
+                      <dt className={p.totalCents == null ? 'sr-only' : undefined}>Total</dt>
+                      <dd>{p.totalCents == null ? 'Total pending' : '$' + formatDollars(p.totalCents)}</dd>
                     </div>
-                    <div>
-                      <dt>Total</dt>
-                      <dd>{formatMoney(p.totalCents)}</dd>
-                    </div>
-                    <div>
-                      <dt>Version</dt>
-                      <dd>v{p.currentVersion}</dd>
-                    </div>
+                    {p.yourShareCents != null && <div>
+                      <dt>Your share</dt>
+                      <dd>{'$' + formatDollars(p.yourShareCents)}</dd>
+                    </div>}
                   </dl>
                 </li>
               );

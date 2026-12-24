@@ -27,8 +27,8 @@ describe('PURCHASE_TABS', () => {
       { id: 'drafts', label: 'Drafts' },
       { id: 'negotiating', label: 'Negotiating' },
       { id: 'approved', label: 'Approved' },
-      { id: 'funding', label: 'Funding' },
-      { id: 'closed', label: 'Closed' },
+      { id: 'funding', label: 'In progress' },
+      { id: 'closed', label: 'History' },
     ]);
   });
 });

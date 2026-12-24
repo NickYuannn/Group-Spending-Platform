@@ -14,7 +14,7 @@ async function openSession(browser: Browser, name: string) {
   const response = await signup;
   expect(response.status()).toBe(200);
   const { user } = await response.json();
-  await expect(page.getByRole('heading', { name: 'Good to see you, ' + name + '.' })).toBeVisible();
+  await expect(page.locator('header').getByText(name, { exact: true })).toBeVisible();
   return { context, page, id: user.id as string };
 }
 
@@ -78,7 +78,7 @@ test('completes pilot price reapproval and simulated settlement from the purchas
     });
     await buyerPage.route(clickRoute, route => route.fulfill({ status: 201, json: { recorded: true } }));
     await buyer.context.route('https://merchant.example/**', route => route.fulfill({ status: 200, body: 'Mock merchant' }));
-    await buyerPage.getByRole('button', { name: 'Refresh checkout' }).click();
+    await buyerPage.evaluate(() => window.dispatchEvent(new Event('focus')));
     const affiliateLink = buyerPage.getByRole('link', { name: 'Open merchant page manually' });
     await expect(affiliateLink).toHaveAttribute('href', mockAffiliateUrl);
     await expect(affiliateLink).toHaveAccessibleDescription(disclosure);
@@ -94,17 +94,17 @@ test('completes pilot price reapproval and simulated settlement from the purchas
     await buyerPage.getByLabel('Receipt / order reference').fill('SAMPLE-PILOT');
     await buyerPage.getByRole('button', { name: 'Report real purchase (unverified)' }).click();
     await buyerPage.getByRole('button', { name: 'Reopen proposal at $110.00' }).click();
-    await expect(buyerPage.getByText('Status: NEGOTIATING')).toBeVisible();
-    await memberPage.getByRole('button', { name: 'Refresh checkout', exact: true }).click();
-    await expect.soft(memberPage.getByText('Status: NEGOTIATING')).toBeVisible();
+    await expect(buyerPage.locator('.proposal-overview [data-proposal-status]').filter({ hasText: /^Negotiating$/ })).toBeVisible();
+    await memberPage.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect.soft(memberPage.locator('.proposal-overview [data-proposal-status]').filter({ hasText: /^Negotiating$/ })).toBeVisible();
     await buyerPage.getByRole('button', { name: 'Approve this version and buyer' }).click();
     await post(memberApi, `${pilot}/approve`, 200, { expectedVersion: 4 });
-    await buyerPage.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await buyerPage.evaluate(() => window.dispatchEvent(new Event('focus')));
     await buyerPage.getByRole('button', { name: 'Start pilot checkout (unverified funds)' }).click();
     await buyerPage.getByLabel('Receipt / order reference').fill('SAMPLE-PILOT');
     await buyerPage.getByRole('button', { name: 'Report real purchase (unverified)' }).click();
     await expect(buyerPage.getByText('SAMPLE-PILOT')).toBeVisible();
-    await memberPage.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await memberPage.evaluate(() => window.dispatchEvent(new Event('focus')));
     await memberPage.getByLabel('External reimbursement amount ($)').fill('55.00');
     await memberPage.getByLabel('External payment reference').fill('SAMPLE-PAYMENT');
     await memberPage.getByRole('button', { name: 'Report external reimbursement (unverified)' }).click();
@@ -113,7 +113,7 @@ test('completes pilot price reapproval and simulated settlement from the purchas
 
     await post(api, `${sandbox}/funding/start`, 201, { expectedVersion: 3, idempotencyKey: randomUUID() });
     await post(memberApi, `${sandbox}/funding/contributions`, 201, { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: randomUUID() });
-    await buyerPage.getByRole('button', { name: 'Back to proposals' }).click();
+    await buyerPage.getByRole('button', { name: 'Proposals', exact: true }).click();
     await buyerPage.getByRole('button', { name: /^Sandbox microwave/ }).click();
     await buyerPage.getByRole('button', { name: 'Open sandbox checkout (simulated)' }).click();
     await buyerPage.getByLabel('Receipt / order reference').fill('SAMPLE-SIM');
@@ -121,7 +121,7 @@ test('completes pilot price reapproval and simulated settlement from the purchas
     await buyerPage.getByRole('button', { name: 'Simulate buyer reimbursement ($50.00)' }).click();
     await expect(buyerPage.getByRole('list', { name: 'Settlement history' }))
       .toContainText('Simulated reimbursement settled');
-    await expect(buyerPage.getByText('Status: SETTLED')).toBeVisible();
+    await expect(buyerPage.locator('.proposal-overview [data-proposal-status]').filter({ hasText: /^Settled in simulation$/ })).toBeVisible();
     await expect.soft(buyerPage.getByRole('button', { name: 'Revise proposal', exact: true })).toHaveCount(0);
     const ledger = buyerPage.getByRole('button', { name: /View simulated ledger history/ });
     await expect(ledger).toBeVisible();

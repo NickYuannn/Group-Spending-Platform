@@ -85,7 +85,15 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     if (!params.success) return reply.code(404).send({ error: 'Not found' });
     const member = await pool.query('SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2', [params.data.id, userId]);
     if (!member.rowCount) return reply.code(404).send({ error: 'Not found' });
-    const result = await pool.query('SELECT p.id, p.status, p."currentVersion", v.item, v."budgetCents", v."totalCents", v.currency FROM "proposal" p JOIN "proposal_version" v ON v."proposalId" = p.id AND v.version = p."currentVersion" WHERE p."groupId" = $1 ORDER BY p."createdAt", p.id', [params.data.id]);
+    const result = await pool.query(`
+      SELECT p.id, p.status, p."currentVersion", v.item, v."budgetCents", v."totalCents", v.currency,
+        viewer."amountCents" AS "yourShareCents",
+        COALESCE(p.mode = 'sandbox' OR (p.mode IS NULL AND p."fundingVersionId" = v.id), false) AS "isSimulated"
+      FROM "proposal" p
+      JOIN "proposal_version" v ON v."proposalId" = p.id AND v.version = p."currentVersion"
+      LEFT JOIN "proposal_participant" viewer ON viewer."versionId" = v.id AND viewer."userId" = $2
+      WHERE p."groupId" = $1 ORDER BY p."createdAt", p.id
+    `, [params.data.id, userId]);
     return { proposals: result.rows };
   });
   app.get('/api/proposals/:id', async (request, reply) => {

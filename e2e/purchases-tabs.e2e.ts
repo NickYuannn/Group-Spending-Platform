@@ -12,7 +12,7 @@ async function register(browser: Browser, name: string, run: string) {
   const response = page.waitForResponse(res => res.url().includes('/api/auth/sign-up/email'));
   await page.getByRole('button', { name: 'Create account', exact: true }).click();
   expect((await response).status(), `registration for ${name}`).toBe(200);
-  await expect(page.getByRole('heading', { name: `Good to see you, ${name}.` })).toBeVisible();
+  await expect(page.locator('header').getByText(name, { exact: true })).toBeVisible();
   return { context, page };
 }
 
@@ -23,88 +23,84 @@ test('purchases tabs filter proposals, support keyboard navigation, and avoid mo
   const aliceReg = await register(browser, 'Alice', run);
   const alice = aliceReg.page;
   try {
-    await alice.getByLabel('Group name').fill('Loft54');
+    const addGroup = alice.getByRole('button', { name: 'New group', exact: true });
+    const createGroup = alice.getByRole('dialog', { name: 'Create a group' });
+    await addGroup.click();
+    await expect(createGroup.getByLabel('Group name')).toBeFocused();
+    await alice.keyboard.press('Escape');
+    await expect(createGroup).toBeHidden();
+    await expect(addGroup).toBeFocused();
+    await addGroup.click();
+    await createGroup.getByLabel('Group name').fill('Loft54');
     await alice.getByRole('button', { name: 'Create group' }).click();
     await expect(alice.getByRole('heading', { name: 'Loft54' })).toBeVisible();
+    await expect(createGroup).toBeHidden();
 
     // Create a Draft proposal with an unknown total
     await alice.getByRole('button', { name: 'New proposal' }).click();
     await alice.getByLabel('Item', { exact: true }).fill('Vacuum');
     await alice.getByLabel('Budget ($)').fill('150.00');
     await alice.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(alice.getByText('Status: DRAFT')).toBeVisible();
+    await expect(alice.locator('.proposal-overview [data-proposal-status]').filter({ hasText: /^Draft$/ })).toBeVisible();
+
+    await alice.getByRole('button', { name: 'Proposals', exact: true }).click();
 
     // Create and submit a Negotiating proposal with a known total
     await alice.getByRole('button', { name: 'New proposal' }).click();
-    await alice.getByLabel('Item', { exact: true }).fill('Toaster');
+    await alice.getByLabel('Item', { exact: true }).fill('Toaster \u2014 four-slice');
     await alice.getByLabel('Budget ($)').fill('80.00');
     await alice.getByLabel('Product link').fill('https://merchant.example/toaster');
-    await alice.getByLabel('Estimated total ($)').fill('65.50');
+    await alice.getByLabel('Estimated total ($)').fill('0.00');
     await alice.getByRole('button', { name: 'Save', exact: true }).click();
     await alice.getByRole('button', { name: 'Submit', exact: true }).click();
-    await expect(alice.getByText('Status: NEGOTIATING')).toBeVisible();
+    await expect(alice.locator('.proposal-overview [data-proposal-status]').filter({ hasText: /^Negotiating$/ })).toBeVisible();
 
+    await alice.getByRole('button', { name: 'Proposals', exact: true }).click();
     const tablist = alice.getByRole('tablist', { name: 'Purchase categories' });
-    await expect(tablist).toBeVisible();
+    await expect(tablist.getByRole('tab', { name: 'All 2' })).toBeVisible();
+    await expect(tablist.getByRole('tab', { name: 'Drafts 1' })).toBeVisible();
+    await expect(tablist.getByRole('tab', { name: 'Negotiating 1' })).toBeVisible();
+    await expect(tablist.getByRole('tab')).toHaveCount(3);
 
-    // Verify accurate counts on every tab
-    await expect(tablist.getByRole('tab', { name: /All/ })).toContainText('2');
-    await expect(tablist.getByRole('tab', { name: /Drafts/ })).toContainText('1');
-    await expect(tablist.getByRole('tab', { name: /Negotiating/ })).toContainText('1');
-    await expect(tablist.getByRole('tab', { name: /Approved/ })).toContainText('0');
-    await expect(tablist.getByRole('tab', { name: /Funding/ })).toContainText('0');
-    await expect(tablist.getByRole('tab', { name: /Closed/ })).toContainText('0');
+    const toaster = alice.getByRole('button', { name: 'Toaster \u2014 four-slice', exact: true });
+    const toasterCard = toaster.locator('xpath=ancestor::li');
+    await expect(toasterCard.getByText('$0.00', { exact: true })).toHaveCount(2);
+    await expect(toasterCard).toContainText('Your share');
+    await expect(toasterCard).not.toContainText('$80.00');
 
-    // Verify card metadata and sibling status pill (not merged into button accessible name)
-    const toasterButton = alice.getByRole('button', { name: 'Toaster · v2', exact: true });
-    await expect(toasterButton).toHaveAttribute('aria-current', 'true');
-    const toasterCard = toasterButton.locator('xpath=ancestor::li');
-    await expect(toasterCard).toHaveClass(/proposal-card-active/);
-    await expect(toasterCard).toContainText('NEGOTIATING');
-    await expect(toasterCard).toContainText('$80.00');
-    await expect(toasterCard).toContainText('$65.50');
-    await expect(toasterCard).toContainText('v2');
+    const vacuum = alice.getByRole('button', { name: 'Vacuum', exact: true });
+    const vacuumCard = vacuum.locator('xpath=ancestor::li');
+    await expect(vacuumCard).toContainText('Total pending');
+    await expect(vacuumCard).not.toContainText('Your share');
 
-    const vacuumButton = alice.getByRole('button', { name: 'Vacuum · v1', exact: true });
-    const vacuumCard = vacuumButton.locator('xpath=ancestor::li');
-    await expect(vacuumCard).toContainText('DRAFT');
-    await expect(vacuumCard).toContainText('$150.00');
-    await expect(vacuumCard).toContainText('Unknown');
+    const drafts = tablist.getByRole('tab', { name: 'Drafts 1' });
+    const negotiating = tablist.getByRole('tab', { name: 'Negotiating 1' });
+    const all = tablist.getByRole('tab', { name: 'All 2' });
+    await drafts.click();
+    await expect(vacuum).toBeVisible();
+    await expect(toaster).toBeHidden();
 
-    // Filtering via clicks and empty state
-    await tablist.getByRole('tab', { name: /Drafts/ }).click();
-    await expect(vacuumButton).toBeVisible();
-    await expect(toasterButton).toBeHidden();
-
-    await tablist.getByRole('tab', { name: /Negotiating/ }).click();
-    await expect(toasterButton).toBeVisible();
-    await expect(vacuumButton).toBeHidden();
-
-    await tablist.getByRole('tab', { name: /Approved/ }).click();
-    await expect(alice.getByText('No proposals in Approved yet.')).toBeVisible();
-
-    // Keyboard navigation: ArrowRight, ArrowLeft, Home, End
-    const approvedTab = tablist.getByRole('tab', { name: /Approved/ });
-    await approvedTab.focus();
     await alice.keyboard.press('ArrowRight');
-    await expect(tablist.getByRole('tab', { name: /Funding/ })).toHaveAttribute('aria-selected', 'true');
-    await expect(tablist.getByRole('tab', { name: /Funding/ })).toBeFocused();
-    await expect(alice.getByText('No proposals in Funding yet.')).toBeVisible();
+    await expect(negotiating).toBeFocused();
+    await expect(negotiating).toHaveAttribute('aria-selected', 'true');
+    await expect(vacuum).toBeHidden();
+    await toaster.click();
+    await expect(alice.getByRole('heading', { name: 'Toaster \u2014 four-slice', exact: true })).toBeFocused();
+    await expect(tablist).toBeHidden();
+    await alice.getByRole('button', { name: 'Proposals', exact: true }).click();
+    await expect(toaster).toBeFocused();
+    await expect(negotiating).toHaveAttribute('aria-selected', 'true');
 
+    await negotiating.focus();
+    await alice.keyboard.press('ArrowRight');
+    await expect(all).toBeFocused();
+    await expect(vacuum).toBeVisible();
     await alice.keyboard.press('End');
-    await expect(tablist.getByRole('tab', { name: /Closed/ })).toHaveAttribute('aria-selected', 'true');
-    await expect(tablist.getByRole('tab', { name: /Closed/ })).toBeFocused();
-    await expect(alice.getByText('No proposals in Closed yet.')).toBeVisible();
-
+    await expect(negotiating).toBeFocused();
     await alice.keyboard.press('ArrowLeft');
-    await expect(tablist.getByRole('tab', { name: /Funding/ })).toHaveAttribute('aria-selected', 'true');
-    await expect(tablist.getByRole('tab', { name: /Funding/ })).toBeFocused();
-
+    await expect(drafts).toBeFocused();
     await alice.keyboard.press('Home');
-    await expect(tablist.getByRole('tab', { name: /All/ })).toHaveAttribute('aria-selected', 'true');
-    await expect(tablist.getByRole('tab', { name: /All/ })).toBeFocused();
-    await expect(vacuumButton).toBeVisible();
-    await expect(toasterButton).toBeVisible();
+    await expect(all).toBeFocused();
 
     // Zero horizontal page overflow at 390x844
     const overflow = await alice.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);

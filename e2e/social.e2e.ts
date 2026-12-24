@@ -13,7 +13,7 @@ async function register(browser: Browser, name: string, run: string) {
   const response = page.waitForResponse(res => res.url().includes('/api/auth/sign-up/email'));
   await page.getByRole('button', { name: 'Create account', exact: true }).click();
   expect((await response).status(), `registration for ${name}`).toBe(200);
-  await expect(page.getByRole('heading', { name: `Good to see you, ${name}.` })).toBeVisible();
+  await expect(page.locator('header').getByText(name, { exact: true })).toBeVisible();
   return { context, page, email };
 }
 
@@ -34,28 +34,31 @@ test('friends connect in People tab, invite directly in-app, and inspect pie-cha
 
     // Bob opens People tab and accepts
     await bob.getByRole('tab', { name: /People/ }).click();
-    await bob.getByRole('button', { name: 'Refresh' }).click();
+    await bob.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expect(bob.getByText('Friend requests')).toBeVisible();
     await bob.getByRole('button', { name: 'Accept' }).click();
     await expect(bob.getByText('Friends (1)')).toBeVisible();
 
     // Alice creates a group and sends a direct in-app invite to Bob (no link copying)
     await alice.getByRole('tab', { name: 'Groups' }).click();
+    await alice.getByRole('button', { name: 'New group', exact: true }).click();
     await alice.getByLabel('Group name').fill('Loft 2B');
     await alice.getByRole('button', { name: 'Create group' }).click();
-    await alice.getByRole('button', { name: 'Refresh group' }).click();
+    await alice.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await alice.locator('summary').filter({ hasText: 'Invitations' }).click();
     await alice.getByRole('button', { name: 'Invite', exact: true }).click();
     await expect(alice.getByText(/Sent an in-app invite to Bob/)).toBeVisible();
 
     // Bob sees the direct group invite in People tab, accepts, and auto-opens Loft 2B
-    await bob.getByRole('button', { name: 'Refresh' }).click();
+    await bob.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expect(bob.getByText('Loft 2B')).toBeVisible();
     await bob.getByRole('button', { name: 'Accept' }).click();
     await expect(bob.getByRole('heading', { name: 'Loft 2B' })).toBeVisible();
     await expect(bob.getByText('Members (2)')).toBeVisible();
 
-    // Alice creates a proposal with a total and inspects the pie-chart Split View
-    await alice.getByRole('button', { name: 'Refresh group' }).click();
+    // Alice sees Bob join before opening a proposal for both roommates.
+    await alice.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(alice.getByText('Members (2)')).toBeVisible();
     await alice.getByRole('button', { name: 'New proposal' }).click();
     await alice.getByLabel('Item', { exact: true }).fill('Coffee Grinder');
     await alice.getByLabel('Budget ($)').fill('100.00');
@@ -64,7 +67,7 @@ test('friends connect in People tab, invite directly in-app, and inspect pie-cha
     await alice.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(alice.getByRole('img', { name: /Split pie chart totaling \$80\.00/ })).toBeVisible();
     await expect(alice.getByRole('list', { name: 'Split breakdown' }).getByText('50.0%')).toHaveCount(2);
-    await expect(alice.getByText("Who's willing to split?")).toBeVisible();
+    await expect(alice.getByText('Participants', { exact: true })).toBeVisible();
 
     const overflow = await alice.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
     expect(overflow, 'mobile layout should not overflow horizontally').toBe(false);

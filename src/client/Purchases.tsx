@@ -3,8 +3,9 @@ import { knownOfferSubtotalCents, type ManualOffer, type OfferSelection, type Pr
 import { isProposalLockedStatus } from '../shared/checkout.js';
 import { isFundingLockedStatus } from '../shared/sandbox.js';
 import { DiscoveryPanel, OfferSummary, formatDollars, parseDollarCents, type SelectedOfferDraft } from './DiscoveryPanel.js';
-import { PurchaseList, proposalStatusTone } from './PurchaseList.js';
+import { PurchaseList, ProposalStatus, type PurchaseListItem } from './PurchaseList.js';
 import { createLatestOnly } from './latest.js';
+import { useRevalidate } from './revalidate.js';
 import { SandboxFunding } from './SandboxFunding.js';
 import { CheckoutAndSettlementPanel } from './CheckoutAndSettlementPanel.js';
 import { SplitChart, type SplitDatum } from './SplitChart.js';
@@ -12,18 +13,19 @@ import { SplitChart, type SplitDatum } from './SplitChart.js';
 type Member = { id: string; name: string };
 type Share = { userId: string; amountCents: number };
 type Version = { version: number; item: string; budgetCents: number; requirements: string; productUrl: string | null; totalCents: number | null; participantIds: string[]; allocation: { mode: 'equal' | 'custom'; shares: Share[] } | null; buyerId?: string | null; offer?: ProductOfferSnapshot | null; approvals?: { userId: string }[]; responses?: { userId: string; type: string; amountCents: number | null }[] };
-type Proposal = { id: string; item?: string; status: string; currentVersion: number; budgetCents?: number; totalCents?: number | null; currency?: string };
-type Detail = { proposal: Proposal; versions: Version[] };
+type Detail = { proposal: PurchaseListItem; versions: Version[] };
 export type PendingOffer = SelectedOfferDraft & { nonce: string };
 
 export const cents = parseDollarCents;
 const dollars = formatDollars;
 
+class ProposalConflict extends Error {}
+
 async function request(url: string, options?: RequestInit) {
-  const response = await fetch(url, options);
+  const response = await fetch(url, options ?? { cache: 'no-store' });
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: string } | null;
-    if (response.status === 409) throw new Error(body?.error ?? 'The proposal changed. Refresh it and try again.');
+    if (response.status === 409) throw new ProposalConflict(body?.error ?? 'The proposal changed.');
     throw new Error(body?.error ?? 'Request failed. Check the details and try again.');
   }
   return response.json();
@@ -32,27 +34,35 @@ const json = (method: string, body: unknown): RequestInit => ({ method, headers:
 
 export function Purchases({
   groupId,
+  active,
   members,
   userId,
   pendingOffer,
   onPendingOfferConsumed,
 }: {
   groupId: string;
+  active: boolean;
   members: Member[];
   userId: string;
   pendingOffer?: PendingOffer | null;
   onPendingOfferConsumed?: (nonce: string) => void;
 }) {
-  const [list, setList] = useState<Proposal[]>([]);
+  const [list, setList] = useState<PurchaseListItem[]>([]);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
   const [creating, setCreating] = useState(false);
-  const [editing, setEditing] = useState(false);
+  const [editBase, setEditBase] = useState<Detail | null>(null);
+  const editing = editBase !== null;
   const [stagedOffer, setStagedOffer] = useState<SelectedOfferDraft | null>(null);
   const [formKey, setFormKey] = useState('new');
   const [showHistory, setShowHistory] = useState(false);
+  const indexRef = useRef<HTMLDivElement>(null);
+  const viewHeading = useRef<HTMLHeadingElement>(null);
+  const returnCard = useRef<string | null>(null);
+  const returnToList = useRef(false);
   const selection = useRef<string | null>(null);
   const latestDetail = useRef(createLatestOnly());
   const latestList = useRef(createLatestOnly());
@@ -60,6 +70,7 @@ export function Purchases({
   function clearDetail() {
     selection.current = null;
     setDetail(null);
+    setError('');
   }
 
   useEffect(() => {
@@ -67,7 +78,7 @@ export function Purchases({
     const loadList = latestList.current;
     loadList(() => request(`/api/groups/${groupId}/proposals`))
       .then(data => { if (active && data) setList(data.proposals); })
-      .catch(() => { if (active) setError('Could not load proposals.'); })
+      .catch(() => { if (active) setLoadError('Could not load proposals.'); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [groupId]);
@@ -75,7 +86,7 @@ export function Purchases({
   useEffect(() => {
     if (!pendingOffer) return;
     clearDetail();
-    setEditing(false);
+    setEditBase(null);
     setCreating(true);
     setStagedOffer({ selection: pendingOffer.selection, preview: pendingOffer.preview });
     setFormKey(`pending-${pendingOffer.nonce}`);
@@ -93,13 +104,31 @@ export function Purchases({
       if (data) setList(data.proposals);
     };
     await Promise.all([loadList(), id ? loadDetail(id) : undefined]);
+    setLoadError('');
   }
+
+  async function reload() {
+    try { await refresh(selection.current ?? undefined); }
+    catch { setLoadError('Could not load the latest purchases.'); }
+  }
+
+  useRevalidate(active, reload, busy);
   async function action(task: () => Promise<void>) {
+    latestList.current.invalidate();
+    latestDetail.current.invalidate();
     setBusy(true); setError('');
-    try { await task(); } catch (e) { setError(e instanceof Error ? e.message : 'Request failed.'); } finally { setBusy(false); }
+    try { await task(); }
+    catch (e) {
+      if (e instanceof ProposalConflict) await reload();
+      setError(e instanceof ProposalConflict
+        ? 'The proposal changed. Check the latest details before trying again.'
+        : e instanceof Error ? e.message : 'Request failed.');
+    } finally { setBusy(false); }
   }
   const proposalLocked = detail ? isProposalLockedStatus(detail.proposal.status) : false;
   const version = detail?.versions.find(v => v.version === detail.proposal.currentVersion);
+  const editVersion = editBase?.versions.find(v => v.version === editBase.proposal.currentVersion);
+  const editIsStale = editing && (version?.version !== editVersion?.version || proposalLocked);
   async function save(event: FormEvent<HTMLFormElement>, offerSelection: OfferSelection | null | undefined) {
     event.preventDefault();
     await action(async () => {
@@ -121,11 +150,17 @@ export function Purchases({
       };
       let id = detail?.proposal.id;
       if (creating) { const result = await request(`/api/groups/${groupId}/proposals`, json('POST', body)); id = result.id; }
-      else if (detail && version) {
-        const revision = detail.proposal.status !== 'DRAFT';
-        await request(`/api/proposals/${id}/${revision ? 'revision' : 'draft'}`, json('PUT', { ...body, expectedVersion: version.version, ...(revision ? { buyerId: String(form.get('buyer') ?? '') } : {}) }));
+      else if (editBase && editVersion && !editIsStale) {
+        const revision = editBase.proposal.status !== 'DRAFT';
+        await request(`/api/proposals/${id}/${revision ? 'revision' : 'draft'}`, json('PUT', { ...body, expectedVersion: editVersion.version, ...(revision ? { buyerId: String(form.get('buyer') ?? '') } : {}) }));
+      } else {
+        throw new ProposalConflict('The proposal changed.');
       }
-      setCreating(false); setEditing(false); setStagedOffer(null); selection.current = id ?? null; await refresh(id);
+      selection.current = id ?? null;
+      returnCard.current = id ?? null;
+      try { await refresh(id); }
+      catch { setLoadError('Saved. Could not load the latest purchase details.'); }
+      setCreating(false); setEditBase(null); setStagedOffer(null);
     });
   }
   async function mutate(path: string, body: object) {
@@ -133,7 +168,28 @@ export function Purchases({
     await action(async () => { await request(`/api/proposals/${detail.proposal.id}/${path}`, json('POST', { expectedVersion: version.version, ...body })); await refresh(detail.proposal.id); });
   }
   const formVisible = creating || editing;
+  const viewKey = creating ? 'create' : editing ? 'edit' : detail?.proposal.id;
 
+  useEffect(() => {
+    if (viewKey) {
+      viewHeading.current?.focus();
+    } else if (returnToList.current) {
+      const card = [...(indexRef.current?.querySelectorAll<HTMLButtonElement>('[data-proposal-id]') ?? [])]
+        .find(button => button.dataset.proposalId === returnCard.current);
+      (card ?? indexRef.current?.querySelector<HTMLButtonElement>('[data-new-proposal]'))?.focus();
+      returnToList.current = false;
+    }
+  }, [viewKey]);
+
+  function backToList() {
+    returnToList.current = true;
+    clearDetail();
+    setEditBase(null);
+    setCreating(false);
+    setStagedOffer(null);
+  }
+
+  const currentShare = version?.allocation?.shares.find(share => share.userId === userId)?.amountCents;
   const chartItems: SplitDatum[] = version
     ? version.participantIds.map(id => ({
         userId: id,
@@ -142,63 +198,76 @@ export function Purchases({
       }))
     : [];
 
-  return <section className="space-y-4" aria-labelledby="purchases-heading">
-    <div className="prompt-card space-y-3">
+  return <section className="purchase-workspace space-y-4" aria-label="Purchases">
+    <div ref={indexRef} className="purchase-index space-y-3" hidden={!!viewKey}>
       <div className="group-detail-header">
-        <h4 id="purchases-heading" className="prompt-label">Purchases</h4>
-        <button className="ink-button-small" disabled={busy} onClick={() => { clearDetail(); setEditing(false); setStagedOffer(null); setFormKey(`new-${Date.now()}`); setCreating(true); }}>New proposal</button>
+        <h4 id="purchases-heading" className="purchase-heading">Purchases</h4>
+        <button data-new-proposal className="ink-button-small" disabled={busy} onClick={() => { returnCard.current = null; clearDetail(); setEditBase(null); setStagedOffer(null); setFormKey(`new-${Date.now()}`); setCreating(true); }}>New proposal</button>
       </div>
       {loading ? <p className="prompt-muted">Loading proposals…</p> : (
         <PurchaseList
           proposals={list}
-          selectedId={detail?.proposal.id ?? null}
           busy={busy}
           onOpen={id => action(async () => {
-            setCreating(false); setEditing(false); setStagedOffer(null); setShowHistory(false);
+            setCreating(false); setEditBase(null); setStagedOffer(null); setShowHistory(false);
             selection.current = id;
+            returnCard.current = id;
             await loadDetail(id);
           })}
         />
       )}
     </div>
 
-    {formVisible && (
-      <ProposalForm
-        key={creating ? formKey : `${detail?.proposal.id}-${version?.version}`}
-        members={members}
-        initial={creating ? undefined : version}
-        initialOffer={creating ? stagedOffer : version?.offer ? { selection: { source: 'existing', id: version.offer.id }, preview: version.offer } : null}
-        revision={!creating && detail?.proposal.status !== 'DRAFT'}
-        busy={busy}
-        onSubmit={save}
-        onCancel={() => { setCreating(false); setEditing(false); setStagedOffer(null); }}
-      />
+    {viewKey && (
+      <button type="button" className="proposals-back" disabled={busy} onClick={backToList}>
+        <span aria-hidden="true">&larr;</span> Proposals
+      </button>
     )}
+
+    {formVisible && <div className="proposal-editor space-y-3">
+      <h4 ref={viewHeading} tabIndex={-1} className="purchase-heading">
+        {creating ? 'New proposal' : editBase?.proposal.status === 'DRAFT' ? 'Edit draft' : 'Revise proposal'}
+      </h4>
+      {editIsStale && <p className="status-banner" role="status">The proposal changed while you were editing. Your entries are still here. Cancel to see the latest proposal.</p>}
+      <ProposalForm
+        key={creating ? formKey : editBase?.proposal.id}
+        members={members}
+        initial={creating ? undefined : editVersion}
+        initialOffer={creating ? stagedOffer : editVersion?.offer ? { selection: { source: 'existing', id: editVersion.offer.id }, preview: editVersion.offer } : null}
+        revision={editing && editBase.proposal.status !== 'DRAFT'}
+        busy={busy}
+        saveDisabled={editIsStale}
+        onSubmit={save}
+        onCancel={creating ? backToList : () => { setEditBase(null); setError(''); setStagedOffer(null); }}
+      />
+    </div>}
 
     {detail && version && !formVisible && (
       <div className="split-view space-y-4">
-        <div className="prompt-card space-y-3">
-          <div className="split-view-topbar">
-            <button type="button" className="text-button" onClick={clearDetail}>Back to proposals</button>
-            <button type="button" className="ghost-button" disabled={busy} onClick={() => action(async () => { await refresh(detail.proposal.id); })}>Refresh</button>
-          </div>
+        <header className="proposal-overview space-y-3">
           <div className="split-title-row">
-            <h5 className="split-title">{version.item} · version {version.version}</h5>
-            <span className={proposalStatusTone(detail.proposal.status)}>{detail.proposal.status}</span>
+            <h4 ref={viewHeading} tabIndex={-1} className="split-title">{version.item}</h4>
+            <div className="proposal-card-badges">
+              <ProposalStatus status={detail.proposal.status} />
+              {list.find(proposal => proposal.id === detail.proposal.id)?.isSimulated && <span className="sandbox-badge">Simulation</span>}
+            </div>
           </div>
-          <p className="prompt-muted">Status: {detail.proposal.status}</p>
-          <p className="split-stats">Budget: ${dollars(version.budgetCents)} · Total: {version.totalCents === null ? 'Unknown' : `$${dollars(version.totalCents)}`}</p>
+          <dl className="proposal-card-meta">
+            <div><dt>Total</dt><dd>{version.totalCents === null ? 'Pending' : '$' + dollars(version.totalCents)}</dd></div>
+            {currentShare != null && <div><dt>Your share</dt><dd>{'$' + dollars(currentShare)}</dd></div>}
+          </dl>
+          <p className="split-stats">{'Budget: $' + dollars(version.budgetCents)}</p>
           {version.requirements && <p className="split-requirements">{version.requirements}</p>}
           <p className="split-buyer">Buyer: {members.find(m => m.id === version.buyerId)?.name ?? 'Not selected'}</p>
-        </div>
+        </header>
 
-        <div className="prompt-card space-y-3">
-          <p className="prompt-label">The cut</p>
+        <div className="proposal-section space-y-3">
+          <p className="prompt-label">Split breakdown</p>
           <SplitChart totalCents={version.totalCents} items={chartItems} />
         </div>
 
-        <div className="prompt-card space-y-3">
-          <p className="prompt-label">Who&apos;s willing to split?</p>
+        <div className="proposal-section space-y-3">
+          <p className="prompt-label">Participants</p>
           <ul className="willingness-list">
             {version.participantIds.map(id => {
               const name = members.find(m => m.id === id)?.name ?? id;
@@ -223,8 +292,8 @@ export function Purchases({
         </div>
 
         {(version.offer || version.productUrl) && (
-          <div className="prompt-card space-y-3">
-            <p className="prompt-label">Where it&apos;s from</p>
+          <div className="proposal-section space-y-3">
+            <p className="prompt-label">Product</p>
             {version.offer ? <OfferSummary offer={version.offer} /> : <a className="offer-link underline" href={version.productUrl!} target="_blank" rel="noreferrer">Product link</a>}
           </div>
         )}
@@ -237,6 +306,7 @@ export function Purchases({
           members={members}
           userId={userId}
           isParticipant={version.participantIds.includes(userId)}
+          active={active}
           onStatusChange={() => refresh(detail.proposal.id)}
         />
 
@@ -248,11 +318,12 @@ export function Purchases({
           members={members}
           userId={userId}
           isParticipant={version.participantIds.includes(userId)}
+          active={active}
           onStatusChange={() => refresh(detail.proposal.id)}
         />
 
-        <div className="prompt-card space-y-4">
-          <p className="prompt-label">{proposalLocked ? 'Proposal history' : 'Your decision'}</p>
+        <div className="proposal-section space-y-4">
+          {!proposalLocked && <p className="prompt-label">Your decision</p>}
           {proposalLocked ? (
             <p className="prompt-muted">
               {['CANCELLED', 'EXPIRED', 'REFUNDED'].includes(detail.proposal.status)
@@ -264,7 +335,7 @@ export function Purchases({
           ) : (
             <>
               <div className="row-actions">
-                <button className="ghost-button" disabled={busy} onClick={() => setEditing(true)}>{detail.proposal.status === 'DRAFT' ? 'Edit draft' : 'Revise proposal'}</button>
+                <button className="ghost-button" disabled={busy} onClick={() => setEditBase(detail)}>{detail.proposal.status === 'DRAFT' ? 'Edit draft' : 'Revise proposal'}</button>
                 {detail.proposal.status === 'DRAFT' && <button className="ink-button-small" disabled={busy} onClick={() => mutate('submit', {})}>Submit</button>}
                 {detail.proposal.status !== 'DRAFT' && version.participantIds.includes(userId) && <>
                   <button className="ink-button-small" disabled={busy || !version.buyerId} onClick={() => mutate('approve', {})}>Approve this version and buyer</button>
@@ -283,7 +354,7 @@ export function Purchases({
 
           {detail.versions.length > 1 && (
             <div>
-              <button className="text-button" type="button" onClick={() => setShowHistory(open => !open)}>
+              <button className="proposals-back" type="button" aria-expanded={showHistory} onClick={() => setShowHistory(open => !open)}>
                 {showHistory ? 'Hide version history' : `View version history (${detail.versions.length})`}
               </button>
               {showHistory && (
@@ -312,6 +383,7 @@ export function Purchases({
       </div>
     )}
 
+    {loadError && <p role="alert" className="error-text">{loadError} <button type="button" className="ghost-button" onClick={() => void reload()}>Try again</button></p>}
     {error && <p role="alert" className="error-text">{error}</p>}
   </section>;
 }
@@ -334,6 +406,7 @@ function ProposalForm({
   initialOffer,
   revision,
   busy,
+  saveDisabled,
   onSubmit,
   onCancel,
 }: {
@@ -342,6 +415,7 @@ function ProposalForm({
   initialOffer: SelectedOfferDraft | null;
   revision: boolean;
   busy: boolean;
+  saveDisabled: boolean;
   onSubmit: (event: FormEvent<HTMLFormElement>, offerSelection: OfferSelection | null | undefined) => void;
   onCancel: () => void;
 }) {
@@ -437,7 +511,7 @@ function ProposalForm({
       <fieldset><legend className="prompt-label">Participants</legend>{members.map(member => <label className="participant-option" key={member.id}><input type="checkbox" name="participant" value={member.id} checked={participants.includes(member.id)} onChange={event => setParticipants(ids => event.target.checked ? [...ids, member.id] : ids.filter(id => id !== member.id))} /><span>{member.name}</span></label>)}</fieldset>
       {revision && <label className="block">Buyer<select name="buyer" defaultValue={initial?.buyerId ?? ''} required><option value="">Select a buyer</option>{members.filter(member => participants.includes(member.id)).map(member => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>}
       <label className="block">Split<select name="mode" value={mode} onChange={event => setMode(event.target.value as 'equal' | 'custom')}><option value="equal">Equal</option><option value="custom">Custom</option></select></label>{mode === 'custom' && members.filter(member => participants.includes(member.id)).map(member => <label className="block" key={member.id}>{member.name} share ($)<input name={`share-${member.id}`} inputMode="decimal" defaultValue={dollars(initial?.allocation?.shares.find(s => s.userId === member.id)?.amountCents)} /></label>)}
-      <div className="row-actions"><button className="ink-button" disabled={busy}>Save</button><button type="button" className="text-button" disabled={busy} onClick={onCancel}>Cancel</button></div>
+      <div className="row-actions"><button className="ink-button" disabled={busy || saveDisabled}>Save</button><button type="button" className="text-button" disabled={busy} onClick={onCancel}>Cancel</button></div>
     </form>
   </div>;
 }
