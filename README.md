@@ -28,6 +28,7 @@ Keep approval, pricing arithmetic, permissions and funding rules deterministic o
 ## Documentation
 
 - [Product requirements document](docs/PRD.md): requirements, acceptance criteria, lifecycle, validation and roadmap.
+- [Roommate pilot runbook](docs/pilot-runbook.md): local rehearsal, launch prerequisites and participant feedback.
 
 ## Getting started
 

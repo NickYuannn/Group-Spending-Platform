@@ -20,7 +20,7 @@ async function openPurchase(page: Page) {
   await page.getByRole('button', { name: /Microwave ·/ }).click();
 }
 
-test('four group members negotiate and approve the same version', async ({ browser }) => {
+test('four group members join, approve, and report a pilot purchase and reimbursements', async ({ browser }) => {
   // Better Auth allows three sign-ups per IP per ten seconds; wait for prior specs sharing 127.0.0.1.
   await new Promise(resolve => setTimeout(resolve, 11_000));
   const run = randomUUID();
@@ -76,6 +76,31 @@ test('four group members negotiate and approve the same version', async ({ brows
     await alice.getByRole('button', { name: 'Refresh', exact: true }).click();
     await expect(alice.getByText('Status: APPROVED')).toBeVisible();
     await expect(alice.getByText(/· Approved/)).toHaveCount(4);
+
+    await alice.getByRole('button', { name: 'Start pilot checkout (unverified funds)' }).click();
+    const merchantLink = alice.getByRole('link', { name: 'Open merchant page manually' });
+    await expect(merchantLink).toHaveAttribute('href', 'https://merchant.example/microwave');
+    await alice.getByLabel('Receipt / order reference').fill('M6-SAMPLE-ORDER');
+    await alice.getByRole('button', { name: 'Report real purchase (unverified)' }).click();
+    await expect(alice.getByText('Status: PURCHASE_REPORTED')).toBeVisible();
+
+    for (const [page, amount, reference] of [
+      [bob, '15.00', 'M6-SAMPLE-BOB'],
+      [carol, '30.00', 'M6-SAMPLE-CAROL'],
+      [dana, '25.00', 'M6-SAMPLE-DANA'],
+    ] as const) {
+      await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+      await expect(page.getByText('M6-SAMPLE-ORDER')).toBeVisible();
+      await page.getByLabel('External reimbursement amount ($)').fill(amount);
+      await page.getByLabel('External payment reference').fill(reference);
+      await page.getByRole('button', { name: 'Report external reimbursement (unverified)' }).click();
+      await expect(page.getByRole('list', { name: 'Settlement history' }))
+        .toContainText(`Self-reported (UNVERIFIED) · ${reference}`);
+    }
+
+    await alice.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await expect(alice.getByText('Status: EXTERNAL_SETTLEMENT_REPORTED')).toBeVisible();
+    await expect(alice.getByRole('list', { name: 'Settlement history' }).getByRole('listitem')).toHaveCount(3);
   } finally {
     await Promise.all(people.map(person => person.context.close()));
   }
