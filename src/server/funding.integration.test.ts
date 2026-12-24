@@ -94,15 +94,18 @@ describe('funding eligibility, cancellation and expiry', () => {
     const startKey = `start-${randomUUID()}`;
     const started = await app.inject({ method: 'POST', url: `${base}/funding/start`, headers: buyer.headers, payload: { expectedVersion: 3, idempotencyKey: startKey } });
     expect(started.statusCode).toBe(201);
+    expect(started.headers['cache-control']).toBe('no-store');
     expect(started.json()).toMatchObject({ status: 'AWAITING_FUNDING', requiredCents: 7000, availableCents: 0, buyerShareCents: 3000, checkoutEligible: false, isSimulated: true, environment: 'sandbox' });
 
-    // Idempotent replay of start
+    // Idempotent replay of start (same actor -> 200; different actor -> 409)
     expect((await app.inject({ method: 'POST', url: `${base}/funding/start`, headers: buyer.headers, payload: { expectedVersion: 3, idempotencyKey: startKey } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: `${base}/funding/start`, headers: bob.headers, payload: { expectedVersion: 3, idempotencyKey: startKey } })).statusCode).toBe(409);
 
-    // Revision & decline locked once funding starts
+    // Revision, approve, & decline locked once funding starts
     const rev = await app.inject({ method: 'PUT', url: `${base}/revision`, headers: buyer.headers, payload: { ...draft, expectedVersion: 3, buyerId: buyer.id } });
     expect(rev.statusCode).toBe(409);
     expect(rev.json().error).toMatch(/Cancel or refund simulated funding/i);
+    expect((await app.inject({ method: 'POST', url: `${base}/approve`, headers: buyer.headers, payload: { expectedVersion: 3 } })).statusCode).toBe(409);
     expect((await app.inject({ method: 'POST', url: `${base}/respond`, headers: bob.headers, payload: { expectedVersion: 3, type: 'decline' } })).statusCode).toBe(409);
 
     // Buyer cannot deposit
@@ -122,10 +125,14 @@ describe('funding eligibility, cancellation and expiry', () => {
     // Another member cannot settle Carol's pending contribution
     expect((await app.inject({ method: 'POST', url: `${base}/funding/contributions/${carolCid}/settle-pending`, headers: bob.headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: `bad-st-${randomUUID()}` } })).statusCode).toBe(403);
 
-    // Carol settles pending -> $30 available
-    const settled = await app.inject({ method: 'POST', url: `${base}/funding/contributions/${carolCid}/settle-pending`, headers: carol.headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: `carol-s-${randomUUID()}` } });
+    // Carol settles pending -> $30 available (replay -> 200; mismatched outcome or actor -> 409)
+    const settleKey = `carol-s-${randomUUID()}`;
+    const settled = await app.inject({ method: 'POST', url: `${base}/funding/contributions/${carolCid}/settle-pending`, headers: carol.headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: settleKey } });
     expect(settled.statusCode).toBe(200);
     expect(settled.json()).toMatchObject({ availableCents: 3000, pendingCents: 0, checkoutEligible: false });
+    expect((await app.inject({ method: 'POST', url: `${base}/funding/contributions/${carolCid}/settle-pending`, headers: carol.headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: settleKey } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: `${base}/funding/contributions/${carolCid}/settle-pending`, headers: carol.headers, payload: { expectedVersion: 3, outcome: 'failed', idempotencyKey: settleKey } })).statusCode).toBe(409);
+    expect((await app.inject({ method: 'POST', url: `${base}/funding/contributions/${carolCid}/settle-pending`, headers: bob.headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: settleKey } })).statusCode).toBe(409);
 
     // Bob retries concurrently with same idempotency key -> only ONE deposit
     const bobKey = `bob-ok-${randomUUID()}`;
@@ -142,8 +149,9 @@ describe('funding eligibility, cancellation and expiry', () => {
     expect(danaRes.json()).toMatchObject({ status: 'READY_FOR_CHECKOUT', availableCents: 7000, requiredCents: 7000, checkoutEligible: true });
 
     const gateAfter = await app.inject({ method: 'GET', url: `${base}/checkout-eligibility`, headers: buyer.headers });
+    expect(gateAfter.headers['cache-control']).toBe('no-store');
     expect(gateAfter.json()).toMatchObject({ eligible: true, availableCents: 7000, requiredCents: 7000 });
-  });
+  }, 15_000);
 
   it('immediately marks READY_FOR_CHECKOUT when required prefunding is $0', async () => {
     const { base, buyer } = await createApprovedProposal(2, [5000, 0], 0);
@@ -178,7 +186,35 @@ describe('funding eligibility, cancellation and expiry', () => {
     const done = await app.inject({ method: 'POST', url: `${f2.base}/funding/refunds/complete`, headers: f2.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `rf4-${randomUUID()}` } });
     expect(done.statusCode).toBe(200);
     expect(done.json()).toMatchObject({ status: 'REFUNDED', availableCents: 0, refundedCents: 8000, checkoutEligible: false });
-  });
+    // Duplicate complete-refunds and duplicate cancel do not create extra refund entries
+    const doneAgain = await app.inject({ method: 'POST', url: `${f2.base}/funding/refunds/complete`, headers: f2.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `rf4b-${randomUUID()}` } });
+    expect(doneAgain.statusCode).toBe(200);
+    expect(doneAgain.json().ledgerEntries.filter((e: { entryKind: string }) => e.entryKind === 'refund_succeeded')).toHaveLength(1);
+    const cancelAgain = await app.inject({ method: 'POST', url: `${f2.base}/funding/cancel`, headers: f2.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `cnl4b-${randomUUID()}` } });
+    expect(cancelAgain.statusCode).toBe(200);
+    expect(cancelAgain.json().refundedCents).toBe(8000);
+
+    // Cancel with an active pending contribution marks it failed and blocks later settlement
+    const f3 = await createApprovedProposal(6, [2000, 8000], 0);
+    expect((await app.inject({ method: 'POST', url: `${f3.base}/funding/start`, headers: f3.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `st6-${randomUUID()}` } })).statusCode).toBe(201);
+    const pend3 = await app.inject({ method: 'POST', url: `${f3.base}/funding/contributions`, headers: f3.participants[1].headers, payload: { expectedVersion: 3, outcome: 'pending', idempotencyKey: `dep6-${randomUUID()}` } });
+    const cid3 = pend3.json().members.find((m: { userId: string }) => m.userId === f3.participants[1].id).activeContributionId as string;
+    const cnl3 = await app.inject({ method: 'POST', url: `${f3.base}/funding/cancel`, headers: f3.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `cnl6-${randomUUID()}` } });
+    expect(cnl3.statusCode).toBe(200);
+    expect(cnl3.json()).toMatchObject({ status: 'CANCELLED', pendingCents: 0, availableCents: 0 });
+    expect((await app.inject({ method: 'POST', url: `${f3.base}/funding/contributions/${cid3}/settle-pending`, headers: f3.participants[1].headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: `stl6-${randomUUID()}` } })).statusCode).toBe(409);
+  }, 15_000);
+
+  it('commits expiry and rejects late contributions after fundingExpiresAt', async () => {
+    const { proposalId, base, participants, buyer } = await createApprovedProposal(7, [3000, 7000], 0);
+    expect((await app.inject({ method: 'POST', url: `${base}/funding/start`, headers: buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `st7-${randomUUID()}` } })).statusCode).toBe(201);
+    await pool.query('UPDATE "proposal" SET "fundingExpiresAt" = clock_timestamp() - INTERVAL \'1 second\' WHERE id = $1', [proposalId]);
+    const late = await app.inject({ method: 'POST', url: `${base}/funding/contributions`, headers: participants[1].headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: `late7-${randomUUID()}` } });
+    expect(late.statusCode).toBe(409);
+    const dbRow = await pool.query('SELECT status, "expiredAt" FROM "proposal" WHERE id = $1', [proposalId]);
+    expect(dbRow.rows[0].status).toBe('EXPIRED');
+    expect(dbRow.rows[0].expiredAt).not.toBeNull();
+  }, 15_000);
 
   it('expires funding windows against clock_timestamp() after lock waits and refunds deposits', async () => {
     const { proposalId, base, participants, buyer } = await createApprovedProposal(5, [2500, 7500], 0);

@@ -441,9 +441,9 @@ export function registerFunding(
       const targetVersion = proposal.fundingVersionId
         ? await loadVersionContext(client, proposal.id, { versionId: proposal.fundingVersionId })
         : await loadVersionContext(client, proposal.id, { version: proposal.currentVersion });
-      await client.query('COMMIT');
 
       if (!targetVersion || !hasValidApprovedSplit(targetVersion)) {
+        await client.query('COMMIT');
         const result: CheckoutEligibility = {
           eligible: false,
           reason: `Proposal is not approved for sandbox funding (${proposal.status}).`,
@@ -458,6 +458,7 @@ export function registerFunding(
       }
 
       const summary = await buildSummary(client, proposal, targetVersion);
+      await client.query('COMMIT');
       const result: CheckoutEligibility = {
         eligible: summary.checkoutEligible,
         reason: summary.checkoutBlockReason ?? 'Simulated prefunding requirements are satisfied.',
@@ -508,19 +509,20 @@ export function registerFunding(
         action: 'start_funding',
         proposalId: proposal.id,
         versionId: currentVersion.id,
+        userId,
         expectedVersion: input.data.expectedVersion,
       });
 
       if (proposal.fundingVersionId === currentVersion.id && ['AWAITING_FUNDING', 'READY_FOR_CHECKOUT'].includes(proposal.status)) {
-        const priorAudit = await client.query<{ details: string | null }>(
-          `SELECT details FROM "audit_event"
+        const priorAudit = await client.query<{ actorId: string; details: string | null }>(
+          `SELECT "actorId", details FROM "audit_event"
            WHERE "proposalId" = $1 AND "versionId" = $2 AND action = 'funding.started'
            ORDER BY "createdAt" DESC LIMIT 1`,
           [proposal.id, currentVersion.id],
         );
-        const raw = priorAudit.rows[0]?.details;
-        if (raw) {
-          const parsed = JSON.parse(raw) as { idempotencyKey?: string; requestHash?: string };
+        const row = priorAudit.rows[0];
+        if (row?.details && row.actorId === userId) {
+          const parsed = JSON.parse(row.details) as { idempotencyKey?: string; requestHash?: string };
           if (parsed.idempotencyKey === input.data.idempotencyKey && parsed.requestHash === startHash) {
             const summary = await buildSummary(client, proposal, currentVersion);
             await client.query('COMMIT');
@@ -639,7 +641,7 @@ export function registerFunding(
       }
 
       if (proposal.status !== 'AWAITING_FUNDING' || proposal.fundingVersionId !== currentVersion.id) {
-        await client.query('ROLLBACK');
+        await client.query('COMMIT');
         return reply.code(409).send({ error: 'Sandbox funding is not active for this proposal version' });
       }
       if (!hasValidApprovedSplit(currentVersion)) {
@@ -758,7 +760,7 @@ export function registerFunding(
       }
 
       if (proposal.status !== 'AWAITING_FUNDING' || proposal.fundingVersionId !== currentVersion.id) {
-        await client.query('ROLLBACK');
+        await client.query('COMMIT');
         return reply.code(409).send({ error: 'Sandbox funding is not active for this proposal version' });
       }
 
