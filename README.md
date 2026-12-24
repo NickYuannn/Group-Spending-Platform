@@ -106,6 +106,10 @@ In the UI (`src/client/SandboxFunding.tsx`), every approved or sandbox-funded pr
 
 ## Manual merchant checkout and purchase confirmation (M5)
 
+Open a proposal under **Purchases** to see its lifecycle, buyer, shares, and prior versions. The designated buyer can open pilot checkout and follow the merchant link, or open sandbox checkout when simulated contributions are ready. A changed final total blocks confirmation and offers to reopen the proposal for renewed approval. Participants can see receipt and settlement references from the same proposal detail.
+
+Use disposable data for browser verification with `npm run test:e2e -- e2e/checkout.e2e.ts`. The mobile walkthrough uses sample references and tests pilot reapproval, unverified external reporting, and simulated settlement. The sandbox funding test covers failed contributions, retries, and cancellation and refund history.
+
 Members can read the current version's settlement at `GET /api/proposals/:id/settlement`. After recording a sandbox purchase, the designated buyer can submit `POST /api/proposals/:id/settlement/sandbox`. The reimbursement equals the available simulated nonbuyer shares and is applied once per version. After a pilot purchase, nonbuyer participants can submit `POST /api/proposals/:id/settlement/external` to record reimbursements as self-reported and unverified. Both writes require the approved proposal version and an idempotency key.
 
 To verify locally, use a disposable database and test accounts. Record a sandbox purchase with a $30 buyer share and a $70 simulated contribution, then send the same settlement request twice. Expect one $70 simulated reimbursement and the same settlement summary on replay. Repeat with a $100 buyer share and $0 nonbuyer share to verify that one zero-dollar settlement receipt is recorded. For a pilot purchase, report the other participant's share using a sample payment reference and check that it appears as unverified.
