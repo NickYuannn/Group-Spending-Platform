@@ -64,8 +64,22 @@ test('completes pilot price reapproval and simulated settlement from the purchas
       await page.getByRole('button', { name: /^Pilot microwave/ }).click();
     }
 
-    await buyerPage.getByRole('button', { name: 'Start pilot checkout (unverified funds)' }).click();
-    await expect(buyerPage.getByRole('link', { name: 'Open merchant page manually' })).toHaveAttribute('href', 'https://merchant.example/microwave');
+    // Deliver the updated detail before the list to exercise a late post-write response.
+    const listRoute = '**/api/groups/' + group + '/proposals';
+    let releaseList = () => {};
+    const listGate = new Promise<void>(resolve => { releaseList = resolve; });
+    await buyerPage.route(listRoute, async route => {
+      await listGate;
+      await route.continue();
+    });
+    try {
+      await buyerPage.getByRole('button', { name: 'Start pilot checkout (unverified funds)' }).click();
+      await expect(buyerPage.getByRole('link', { name: 'Open merchant page manually' })).toHaveAttribute('href', 'https://merchant.example/microwave');
+    } finally {
+      releaseList();
+    }
+    await expect(buyerPage.getByRole('button', { name: 'Report real purchase (unverified)' })).toBeEnabled();
+    await buyerPage.unroute(listRoute);
     await expect.soft(buyerPage.getByRole('button', { name: 'Revise proposal', exact: true })).toHaveCount(0);
     const checkoutRoute = '**' + pilot + '/checkout';
     const clickRoute = '**' + pilot + '/affiliate/click';

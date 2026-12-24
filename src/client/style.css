@@ -477,18 +477,28 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .group-create-trigger {
   anchor-name: --create-group;
   display: grid;
-  place-items: center;
+  place-items: center end;
   width: 44px;
   height: 44px;
-  border: 1px solid var(--line);
-  border-radius: 50%;
-  background: var(--surface);
-  color: var(--plum);
-  font-size: 24px;
-  line-height: 1;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
   flex-shrink: 0;
 }
-.group-create-trigger:hover { background: var(--plum-soft); border-color: #a49a92; }
+.group-create-trigger span {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  font-size: 20px;
+  line-height: 1;
+}
+.group-create-trigger:hover span, .group-create-trigger:focus-visible span {
+  background: #e9e5e1;
+  color: var(--ink);
+}
 .group-create-popover {
   position: fixed;
   inset: 80px 16px auto auto;

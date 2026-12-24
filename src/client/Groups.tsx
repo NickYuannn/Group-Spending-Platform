@@ -121,7 +121,7 @@ export function Groups({ userId }: { userId: string }) {
   const select = useCallback(async (group: Group, clearMessages = true) => {
     const changed = selectedId.current !== group.id;
     selectedId.current = group.id;
-    setTargetGroupId(group.id);
+    if (changed || clearMessages) setTargetGroupId(group.id);
     if (clearMessages) { setError(''); setNotice(''); }
     setSelected(group);
     if (changed) {
@@ -192,7 +192,11 @@ export function Groups({ userId }: { userId: string }) {
       const group = await result.json() as Group;
       form.reset();
       form.closest<HTMLElement>('[popover]')?.hidePopover();
-      await listGroups(); await select(group);
+      latestGroups.current.invalidate();
+      setGroups(current => current.some(entry => entry.id === group.id) ? current : [...current, group]);
+      await select(group);
+      try { await listGroups(); }
+      catch { setLoadError('Group created. Could not reload your groups.'); }
     } catch { setCreateError('Could not create the group. Please try again.'); }
     finally { setBusy(false); }
   }

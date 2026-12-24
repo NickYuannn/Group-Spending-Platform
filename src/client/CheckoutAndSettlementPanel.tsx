@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { CheckoutSummary } from '../shared/checkout.js';
 import type { SettlementSummary } from '../shared/settlement.js';
 import { formatDollars, parseDollarCents } from './DiscoveryPanel.js';
@@ -81,6 +81,17 @@ export function CheckoutAndSettlementPanel({
   const [notice, setNotice] = useState('');
   const [priceChangedCents, setPriceChangedCents] = useState<number | null>(null);
   const latest = useRef(createLatestOnly());
+  const scope = [proposalId, proposalVersion, proposalStatus, visible].join(':');
+  const committedScope = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const requests = latest.current;
+    committedScope.current = scope;
+    return () => {
+      committedScope.current = null;
+      requests.invalidate();
+    };
+  }, [scope]);
+
   const keys = useRef<Record<string, string>>({});
 
   const keyFor = (slot: string) => {
@@ -89,7 +100,7 @@ export function CheckoutAndSettlementPanel({
   };
 
   const loadAll = useCallback(async () => {
-    if (!visible) return;
+    if (!visible || committedScope.current !== scope) return;
     const loaded = await latest.current(async () => {
       const read = async () => {
         const [c, s] = await Promise.all([
@@ -101,7 +112,7 @@ export function CheckoutAndSettlementPanel({
       const first = await read();
       return first.c.version !== first.s.version || first.c.status !== first.s.status ? read() : first;
     });
-    if (!loaded) return;
+    if (!loaded || committedScope.current !== scope) return;
     if (loaded.c.version !== proposalVersion || loaded.s.version !== proposalVersion ||
         loaded.c.status !== proposalStatus || loaded.s.status !== proposalStatus) {
       setCheckout(null);
@@ -112,12 +123,14 @@ export function CheckoutAndSettlementPanel({
     setCheckout(loaded.c);
     setSettlement(loaded.s);
     setLoadError('');
-  }, [proposalId, proposalStatus, proposalVersion, visible]);
+  }, [proposalId, proposalStatus, proposalVersion, scope, visible]);
 
   const refreshCheckout = useCallback(async () => {
     try { await loadAll(); }
-    catch (error) { setLoadError(error instanceof Error ? error.message : 'Could not load checkout state.'); }
-  }, [loadAll]);
+    catch (error) {
+      if (committedScope.current === scope) setLoadError(error instanceof Error ? error.message : 'Could not load checkout state.');
+    }
+  }, [loadAll, scope]);
 
   useEffect(() => { if (active) void refreshCheckout(); }, [active, refreshCheckout]);
   useRevalidate(active && visible, refreshCheckout, busy);

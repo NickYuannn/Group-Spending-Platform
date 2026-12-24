@@ -30,11 +30,29 @@ test('purchases tabs filter proposals, support keyboard navigation, and avoid mo
     await alice.keyboard.press('Escape');
     await expect(createGroup).toBeHidden();
     await expect(addGroup).toBeFocused();
+    const groupsEndpoint = '**/api/groups';
+    let failListRead = false;
+    await alice.route(groupsEndpoint, async route => {
+      if (route.request().method() === 'POST') {
+        const created = await route.fetch();
+        failListRead = created.ok();
+        await route.fulfill({ response: created });
+      } else if (failListRead) {
+        failListRead = false;
+        await route.fulfill({ status: 503, json: { error: 'Temporary read failure' } });
+      } else {
+        await route.continue();
+      }
+    });
     await addGroup.click();
     await createGroup.getByLabel('Group name').fill('Loft54');
     await alice.getByRole('button', { name: 'Create group' }).click();
     await expect(alice.getByRole('heading', { name: 'Loft54' })).toBeVisible();
     await expect(createGroup).toBeHidden();
+    await expect(alice.getByText('Group created. Could not reload your groups.')).toBeVisible();
+    await alice.getByRole('button', { name: 'Try again', exact: true }).click();
+    await expect(alice.getByText('Group created. Could not reload your groups.')).toBeHidden();
+    await alice.unroute(groupsEndpoint);
 
     // Create a Draft proposal with an unknown total
     await alice.getByRole('button', { name: 'New proposal' }).click();
