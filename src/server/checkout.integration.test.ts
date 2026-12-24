@@ -190,6 +190,11 @@ describe('manual merchant checkout and purchase confirmation (#13)', () => {
     const reopened = await app.inject({ method: 'POST', url: `${p.base}/checkout/reopen-price-change`, headers: p.buyer.headers, payload: { expectedVersion: 3, newTotalCents: 11000, reason: 'Tax increased', idempotencyKey: reopenKey } });
     expect(reopened.statusCode).toBe(200);
     expect(reopened.json()).toMatchObject({ version: 4, status: 'NEGOTIATING', totalCents: 11000, allocationMode: 'equal' });
+    // Exact replay returns 200 with allocationMode; mismatched payload with same key returns 409
+    const replayed = await app.inject({ method: 'POST', url: `${p.base}/checkout/reopen-price-change`, headers: p.buyer.headers, payload: { expectedVersion: 3, newTotalCents: 11000, reason: 'Tax increased', idempotencyKey: reopenKey } });
+    expect(replayed.statusCode).toBe(200);
+    expect(replayed.json()).toMatchObject({ version: 4, status: 'NEGOTIATING', totalCents: 11000, allocationMode: 'equal', replayed: true });
+    expect((await app.inject({ method: 'POST', url: `${p.base}/checkout/reopen-price-change`, headers: p.buyer.headers, payload: { expectedVersion: 3, newTotalCents: 12000, reason: 'Tax increased', idempotencyKey: reopenKey } })).statusCode).toBe(409);
     const detail = (await app.inject({ method: 'GET', url: p.base, headers: p.buyer.headers })).json();
     expect(detail.versions[3].approvals).toHaveLength(0);
 

@@ -616,14 +616,6 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         await client.query('ROLLBACK');
         return reply.code(403).send({ error: 'Participant required' });
       }
-      if (proposal.currentVersion !== input.data.expectedVersion) {
-        await client.query('ROLLBACK');
-        return reply.code(409).send({ error: 'Proposal version changed' });
-      }
-      if (!version.buyerId || version.buyerId !== userId) {
-        await client.query('ROLLBACK');
-        return reply.code(403).send({ error: 'Only the designated buyer can reopen checkout for a price change' });
-      }
       const reopenHash = hashIdempotencyPayload({
         action: 'reopen_price_change',
         proposalId: proposal.id,
@@ -632,29 +624,38 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         newTotalCents: input.data.newTotalCents,
         reason: input.data.reason ?? null,
       });
-      const priorReopen = await client.query<{ actorId: string; versionId: string | null; details: string | null }>(
+      const priorReopens = await client.query<{ actorId: string; versionId: string | null; details: string | null }>(
         `SELECT "actorId", "versionId", details FROM "audit_event"
          WHERE "proposalId" = $1 AND action = 'checkout.reopened_for_price_change'
-         ORDER BY "createdAt" DESC, id DESC LIMIT 1`,
+         ORDER BY "createdAt" DESC, id DESC`,
         [proposal.id],
       );
-      const prevRow = priorReopen.rows[0];
-      if (prevRow?.details) {
+      for (const prevRow of priorReopens.rows) {
+        if (!prevRow.details) continue;
         const parsed = JSON.parse(prevRow.details) as { idempotencyKey?: string; requestHash?: string; newTotalCents?: number; previousVersion?: number };
         if (parsed.idempotencyKey === input.data.idempotencyKey) {
           if (prevRow.actorId === userId && parsed.requestHash === reopenHash) {
             await client.query('COMMIT');
             return reply.code(200).send({
               id: proposal.id,
-              version: (parsed.previousVersion ?? proposal.currentVersion - 1) + 1,
+              version: (parsed.previousVersion ?? input.data.expectedVersion) + 1,
               status: 'NEGOTIATING',
               totalCents: parsed.newTotalCents,
+              allocationMode: 'equal',
               replayed: true,
             });
           }
           await client.query('ROLLBACK');
           return reply.code(409).send({ error: 'Idempotency key was already used with a different request payload' });
         }
+      }
+      if (proposal.currentVersion !== input.data.expectedVersion) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Proposal version changed' });
+      }
+      if (!version.buyerId || version.buyerId !== userId) {
+        await client.query('ROLLBACK');
+        return reply.code(403).send({ error: 'Only the designated buyer can reopen checkout for a price change' });
       }
       if (
         proposal.mode === 'sandbox'
