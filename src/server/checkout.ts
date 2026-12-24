@@ -16,6 +16,7 @@ import {
 } from '../shared/checkout.js';
 import { idParamsSchema } from '../shared/contracts.js';
 import { deriveFundingSummary } from '../shared/sandbox.js';
+import { recordAnalyticsEvent } from './analytics.js';
 import type { Auth } from './auth.js';
 import { hashIdempotencyPayload, readProposalLedger, recordAuditEvent } from './ledger.js';
 
@@ -366,6 +367,10 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
             verifiedFunds: true,
           }),
         });
+        await recordAnalyticsEvent(client, {
+          eventName: 'checkout_opened', mode: 'sandbox', groupId: proposal.groupId,
+          proposalId: proposal.id, versionId: version.id,
+        });
         const summary = await buildCheckoutSummary(client, updated.rows[0], version);
         await client.query('COMMIT');
         return summary;
@@ -399,6 +404,10 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
           isSimulated: false,
           verifiedFunds: false,
         }),
+      });
+      await recordAnalyticsEvent(client, {
+        eventName: 'checkout_opened', mode: 'pilot', groupId: proposal.groupId,
+        proposalId: proposal.id, versionId: version.id,
       });
       const summary = await buildCheckoutSummary(client, updated.rows[0], version);
       await client.query('COMMIT');
@@ -582,6 +591,12 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         }),
       });
 
+      if (!isSandbox) {
+        await recordAnalyticsEvent(client, {
+          eventName: 'purchase_reported', mode: 'pilot', groupId: proposal.groupId,
+          proposalId: proposal.id, versionId: version.id,
+        });
+      }
       const summary = await buildCheckoutSummary(client, updated.rows[0], version);
       await client.query('COMMIT');
       return reply.code(201).send(summary);
