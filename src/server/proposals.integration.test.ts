@@ -110,7 +110,9 @@ describe('purchase proposals', () => {
     expect(detail.json().versions[3].allocation).toMatchObject({ mode: 'equal', shares: expect.arrayContaining([
       { userId: owner.id, amountCents: 5000 }, { userId: member.id, amountCents: 5000 },
     ]) });
-    expect((await app.inject({ method: 'GET', url: createUrl, headers })).json().proposals).toHaveLength(1);
+    expect((await app.inject({ method: 'GET', url: createUrl, headers })).json().proposals).toMatchObject([
+      { id, currentVersion: 4, yourShareCents: 5000, isSimulated: false },
+    ]);
   });
   it('validates, versions and preserves custom shares through submission', async () => {
     const [owner, member] = await Promise.all([3, 4].map(signup));
@@ -127,6 +129,11 @@ describe('purchase proposals', () => {
     const created = await app.inject({ method: 'POST', url: createUrl, headers, payload: draft });
     expect(created.statusCode).toBe(201);
     const url = `/api/proposals/${created.json().id}`;
+    const listFor = async (cookie: string) => (
+      await app.inject({ url: createUrl, headers: { cookie } })
+    ).json().proposals;
+    expect(await listFor(owner.cookie)).toMatchObject([{ currentVersion: 1, yourShareCents: 1 }]);
+    expect(await listFor(member.cookie)).toMatchObject([{ currentVersion: 1, yourShareCents: 99 }]);
     const equal = { ...draft, totalCents: 101, allocation: { mode: 'equal' }, expectedVersion: 1 };
     expect((await app.inject({ method: 'PUT', url: `${url}/draft`, headers, payload: equal })).statusCode).toBe(200);
     const invalidEdit = { ...draft, totalCents: 101, expectedVersion: 2 };

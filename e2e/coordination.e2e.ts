@@ -12,12 +12,12 @@ async function register(browser: Browser, name: string, run: string) {
   const response = page.waitForResponse(response => response.url().includes('/api/auth/sign-up/email'));
   await page.getByRole('button', { name: 'Create account', exact: true }).click();
   expect((await response).status(), `registration for ${name}`).toBe(200);
-  await expect(page.getByRole('heading', { name: `Good to see you, ${name}.` })).toBeVisible();
+  await expect(page.locator('header').getByText(name, { exact: true })).toBeVisible();
   return { context, page };
 }
 async function openPurchase(page: Page) {
   await page.getByRole('button', { name: 'Roommates', exact: true }).click();
-  await page.getByRole('button', { name: /Microwave ·/ }).click();
+  await page.getByRole('button', { name: 'Microwave', exact: true }).click();
 }
 
 test('four group members join, approve, and report a pilot purchase and reimbursements', async ({ browser }) => {
@@ -31,9 +31,11 @@ test('four group members join, approve, and report a pilot purchase and reimburs
   people.push(await register(browser, 'Dana', run));
   const [alice, bob, carol, dana] = people.map(person => person.page);
   try {
+    await alice.getByRole('button', { name: 'New group', exact: true }).click();
     await alice.getByLabel('Group name').fill('Roommates');
     await alice.getByRole('button', { name: 'Create group' }).click();
     let previousLink = '';
+    await alice.locator('summary').filter({ hasText: 'Invitations' }).click();
     for (const member of [bob, carol, dana]) {
       await alice.getByRole('button', { name: 'Create invitation link' }).click();
       await expect.poll(async () => alice.getByLabel('Share this link').inputValue()).not.toBe(previousLink);
@@ -56,7 +58,9 @@ test('four group members join, approve, and report a pilot purchase and reimburs
     await bob.getByLabel('Counteroffer ($)').fill('15.00');
     await bob.getByRole('button', { name: 'Offer my share' }).click();
     await expect(bob.getByText(/counteroffer \$15.00/)).toBeVisible();
-    await alice.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await bob.getByRole('button', { name: 'Revise proposal' }).click();
+    await bob.getByLabel('Item', { exact: true }).fill('My unsaved edit');
+    await alice.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expect(alice.getByText(/counteroffer \$15.00/)).toBeVisible();
     await alice.getByRole('button', { name: 'Revise proposal' }).click();
     await alice.getByLabel(/^Buyer/).selectOption({ label: 'Alice' });
@@ -68,13 +72,20 @@ test('four group members join, approve, and report a pilot purchase and reimburs
     await alice.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(alice.getByText('Buyer: Alice')).toBeVisible();
     for (const page of [alice, bob, carol, dana]) {
-      if (page === bob) await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+      if (page === bob) {
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await expect(page.getByText(/The proposal changed while you were editing/)).toBeVisible();
+        await expect(page.getByLabel('Item', { exact: true })).toHaveValue('My unsaved edit');
+        await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+        await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+        await expect(page.getByText('Buyer: Alice')).toBeVisible();
+      }
       if (page === carol || page === dana) await openPurchase(page);
       await page.getByRole('button', { name: 'Approve this version and buyer' }).click();
     }
-    await expect(dana.getByText('Status: APPROVED')).toBeVisible();
-    await alice.getByRole('button', { name: 'Refresh', exact: true }).click();
-    await expect(alice.getByText('Status: APPROVED')).toBeVisible();
+    await expect(dana.locator('.proposal-overview [data-proposal-status]').filter({ hasText: /^Approved$/ })).toBeVisible();
+    // A visible peer receives the last approval even without a focus event.
+    await expect(alice.locator('.proposal-overview [data-proposal-status]').filter({ hasText: /^Approved$/ })).toBeVisible({ timeout: 20_000 });
     await expect(alice.getByText(/· Approved/)).toHaveCount(4);
 
     await alice.getByRole('button', { name: 'Start pilot checkout (unverified funds)' }).click();
@@ -82,14 +93,14 @@ test('four group members join, approve, and report a pilot purchase and reimburs
     await expect(merchantLink).toHaveAttribute('href', 'https://merchant.example/microwave');
     await alice.getByLabel('Receipt / order reference').fill('M6-SAMPLE-ORDER');
     await alice.getByRole('button', { name: 'Report real purchase (unverified)' }).click();
-    await expect(alice.getByText('Status: PURCHASE_REPORTED')).toBeVisible();
+    await expect(alice.locator('.proposal-overview [data-proposal-status]').filter({ hasText: /^Purchase reported$/ })).toBeVisible();
 
     for (const [page, amount, reference] of [
       [bob, '15.00', 'M6-SAMPLE-BOB'],
       [carol, '30.00', 'M6-SAMPLE-CAROL'],
       [dana, '25.00', 'M6-SAMPLE-DANA'],
     ] as const) {
-      await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
       await expect(page.getByText('M6-SAMPLE-ORDER')).toBeVisible();
       await page.getByLabel('External reimbursement amount ($)').fill(amount);
       await page.getByLabel('External payment reference').fill(reference);
@@ -98,8 +109,8 @@ test('four group members join, approve, and report a pilot purchase and reimburs
         .toContainText(`Self-reported (UNVERIFIED) · ${reference}`);
     }
 
-    await alice.getByRole('button', { name: 'Refresh', exact: true }).click();
-    await expect(alice.getByText('Status: EXTERNAL_SETTLEMENT_REPORTED')).toBeVisible();
+    await alice.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(alice.locator('.proposal-overview [data-proposal-status]').filter({ hasText: /^Reimbursement reported$/ })).toBeVisible();
     await expect(alice.getByRole('list', { name: 'Settlement history' }).getByRole('listitem')).toHaveCount(3);
   } finally {
     await Promise.all(people.map(person => person.context.close()));

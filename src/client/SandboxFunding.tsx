@@ -7,6 +7,7 @@ import {
 } from '../shared/sandbox.js';
 import { formatDollars } from './DiscoveryPanel.js';
 import { createLatestOnly } from './latest.js';
+import { useRevalidate } from './revalidate.js';
 import './sandboxFunding.css';
 
 type Member = { id: string; name: string };
@@ -91,10 +92,10 @@ function makeKey(): string {
 }
 
 async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(url, options);
+  const response = await fetch(url, options ?? { cache: 'no-store' });
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: string } | null;
-    throw new Error(body?.error ?? 'Sandbox funding request failed.');
+    throw Object.assign(new Error(body?.error ?? 'Sandbox funding request failed.'), { status: response.status });
   }
   return response.json() as Promise<T>;
 }
@@ -117,6 +118,7 @@ export function SandboxFunding({
   members,
   userId,
   isParticipant,
+  active,
   onStatusChange,
 }: {
   proposalId: string;
@@ -125,6 +127,7 @@ export function SandboxFunding({
   members: Member[];
   userId: string;
   isParticipant: boolean;
+  active: boolean;
   onStatusChange?: () => Promise<void> | void;
 }) {
   const purchaseRecorded = proposalStatus === 'PURCHASE_RECORDED' || proposalStatus === 'SETTLED';
@@ -132,6 +135,7 @@ export function SandboxFunding({
   const [summary, setSummary] = useState<FundingSummary | null>(null);
   const [loading, setLoading] = useState(shouldLoad);
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [outcome, setOutcome] = useState<SimulatedOutcome>('succeeded');
@@ -163,18 +167,17 @@ export function SandboxFunding({
       );
       if (data) {
         setSummary(data);
-        setError('');
+        setLoadError('');
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not load sandbox funding status.');
+      setLoadError(e instanceof Error ? e.message : 'Could not load sandbox funding status.');
     } finally {
       setLoading(false);
     }
   }, [proposalId, shouldLoad]);
 
-  useEffect(() => {
-    void loadFunding();
-  }, [loadFunding, proposalStatus, proposalVersion]);
+  useEffect(() => { if (active) void loadFunding(); }, [active, loadFunding, proposalStatus, proposalVersion]);
+  useRevalidate(active && shouldLoad, loadFunding, busy);
 
   if (!shouldLoad) return null;
 
@@ -186,6 +189,7 @@ export function SandboxFunding({
     payload: Record<string, unknown>,
     successMessage: string,
   ) {
+    latest.current.invalidate();
     setBusy(true);
     setError('');
     setNotice('');
@@ -200,11 +204,13 @@ export function SandboxFunding({
       setSummary(updated);
       setConfirmCancelOpen(false);
       setNotice(successMessage);
-      if (updated.status !== proposalStatus) {
-        await onStatusChange?.();
-      }
+      await onStatusChange?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Sandbox funding action failed.');
+      if ((e as { status?: number }).status === 409) {
+        await Promise.resolve(onStatusChange?.()).catch(() => setLoadError('Could not load the latest proposal.'));
+        await loadFunding();
+      }
     } finally {
       setBusy(false);
     }
@@ -225,14 +231,6 @@ export function SandboxFunding({
       <div className="sf-card">
         <div className="sf-header">
           <h6 id={`sf-heading-${proposalId}`} className="sf-heading">{purchaseRecorded ? 'Sandbox funding history' : 'Sandbox funding'}</h6>
-          <button
-            type="button"
-            className="sf-btn-secondary"
-            disabled={busy || loading}
-            onClick={() => void loadFunding()}
-          >
-            Refresh funding
-          </button>
         </div>
 
         {loading && !summary && <p className="sf-muted">Loading simulated funding status…</p>}
@@ -472,7 +470,7 @@ export function SandboxFunding({
               {!purchaseRecorded && canCancelFunding(summary, userId) && confirmCancelOpen && (
                 <div className="sf-confirm-box" role="region" aria-label="Confirm simulated funding cancellation">
                   <p className="sf-confirm-text">
-                    This cancels simulated funding for version {summary.version} and appends offsetting refund entries so simulated available balance returns to $0.00.
+                    Cancel this simulation and refund its contributions. The available simulated balance returns to $0.00 once refunds finish.
                   </p>
                   <label className="sf-checkbox-label">
                     <input
@@ -550,6 +548,7 @@ export function SandboxFunding({
         )}
 
         {notice && <p className="sf-notice" role="status">{notice}</p>}
+        {loadError && <p className="sf-error" role="status">{loadError} <button type="button" className="ghost-button" onClick={() => void loadFunding()}>Try again</button></p>}
         {error && <p className="sf-error" role="alert">{error}</p>}
       </div>
     </section>

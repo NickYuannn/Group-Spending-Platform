@@ -12,7 +12,7 @@ async function register(browser: Browser, name: string, run: string) {
   const response = page.waitForResponse(res => res.url().includes('/api/auth/sign-up/email'));
   await page.getByRole('button', { name: 'Create account', exact: true }).click();
   expect((await response).status(), `registration for ${name}`).toBe(200);
-  await expect(page.getByRole('heading', { name: `Good to see you, ${name}.` })).toBeVisible();
+  await expect(page.locator('header').getByText(name, { exact: true })).toBeVisible();
   return { context, page };
 }
 
@@ -26,8 +26,10 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
   const bob = bobReg.page;
   try {
     // Alice creates group and generates invite link
+    await alice.getByRole('button', { name: 'New group', exact: true }).click();
     await alice.getByLabel('Group name').fill('Kitchen67');
     await alice.getByRole('button', { name: 'Create group' }).click();
+    await alice.locator('summary').filter({ hasText: 'Invitations' }).click();
     await alice.getByRole('button', { name: 'Create invitation link' }).click();
     const link = await alice.getByLabel('Share this link').inputValue();
 
@@ -40,7 +42,7 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
     await expect(bob.getByText('Members (2)')).toBeVisible();
 
     // Alice refreshes group header and sees Bob immediately
-    await alice.getByRole('button', { name: 'Refresh group' }).click();
+    await alice.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expect(alice.getByText('Members (2)')).toBeVisible();
     await expect(alice.getByText('Bob', { exact: true })).toBeVisible();
 
@@ -80,7 +82,7 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
 
     await alice.getByRole('button', { name: 'Save', exact: true }).click();
     await alice.getByRole('button', { name: 'Submit', exact: true }).click();
-    await expect(alice.getByText('Status: NEGOTIATING')).toBeVisible();
+    await expect(alice.locator('.proposal-overview [data-proposal-status]').filter({ hasText: /^Negotiating$/ })).toBeVisible();
 
     // Verify persistence across reload and no horizontal overflow at mobile viewport
     await alice.reload();
@@ -103,7 +105,7 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
     await alice.getByLabel('Estimated total ($)').fill('105.00');
     await alice.getByLabel(/^Buyer/).selectOption({ label: 'Alice' });
     await alice.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(alice.getByRole('heading', { name: /version 3/ })).toBeVisible();
+    await expect(alice.locator('.proposal-overview').getByRole('heading', { name: /Microwave/ })).toBeVisible();
     await expect(alice.getByText(/Tax: Unknown/)).toBeVisible();
     await expect(alice.getByText(/User-entered estimate · Unverified/)).toBeVisible();
     await alice.getByRole('button', { name: /View version history/ }).click();

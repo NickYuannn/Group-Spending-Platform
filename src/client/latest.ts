@@ -1,6 +1,6 @@
 export function createLatestOnly() {
   let generation = 0;
-  return async function run<T>(work: () => Promise<T>): Promise<T | undefined> {
+  async function run<T>(work: () => Promise<T>): Promise<T | undefined> {
     const current = ++generation;
     try {
       const result = await work();
@@ -9,5 +9,6 @@ export function createLatestOnly() {
       if (current !== generation) return undefined;
       throw error;
     }
-  };
+  }
+  return Object.assign(run, { invalidate: () => { generation++; } });
 }

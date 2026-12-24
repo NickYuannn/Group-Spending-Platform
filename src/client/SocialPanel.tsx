@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createLatestOnly } from './latest.js';
+import { useRevalidate } from './revalidate.js';
 
 export type FriendEntry = { id: string; userId: string; name: string };
 type PendingRequest = { id: string; userId: string; name: string; createdAt: string };
 export type IncomingGroupInvite = { id: string; groupId: string; groupName: string; inviterName: string; expiresAt: string };
 
 export function SocialPanel({
+  active,
   onJoinedGroup,
   onInviteCountChange,
 }: {
+  active: boolean;
   onJoinedGroup: (groupId: string, groupName: string) => void;
   onInviteCountChange?: (count: number) => void;
 }) {
@@ -18,6 +21,7 @@ export function SocialPanel({
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
   const latest = useRef(createLatestOnly());
 
@@ -33,15 +37,21 @@ export function SocialPanel({
       return { ...f, groupInvites: g.invites };
     });
     if (!data) return;
+    setLoadError('');
     setFriends(data.friends);
     setIncoming(data.incoming);
     setGroupInvites(data.groupInvites);
     onInviteCountChange?.(data.incoming.length + data.groupInvites.length);
   }, [onInviteCountChange]);
 
-  useEffect(() => {
-    load().catch(() => setError('Could not load people and invites.')).finally(() => setLoading(false));
+  const reload = useCallback(async () => {
+    try { await load(); }
+    catch { setLoadError('Could not load people and invites.'); }
+    finally { setLoading(false); }
   }, [load]);
+
+  useEffect(() => { if (active) void reload(); }, [active, reload]);
+  useRevalidate(active, reload, busy);
 
   async function runAction(task: () => Promise<void>) {
     setBusy(true); setError(''); setNotice('');
@@ -108,7 +118,6 @@ export function SocialPanel({
         <p className="eyebrow">PEOPLE</p>
         <h2 id="people-heading" className="editorial-heading">Your circle</h2>
       </div>
-      <button type="button" className="ghost-button" disabled={busy} onClick={() => runAction(load)}>Refresh</button>
     </div>
 
     <div className="prompt-card space-y-3">
@@ -122,6 +131,7 @@ export function SocialPanel({
     </div>
 
     {notice && <p className="status-banner" role="status">{notice}</p>}
+    {loadError && <p className="error-text" role="alert">{loadError} <button type="button" className="ghost-button" onClick={() => void reload()}>Try again</button></p>}
     {error && <p className="error-text" role="alert">{error}</p>}
 
     {loading ? <p className="prompt-muted">Loading people…</p> : <>

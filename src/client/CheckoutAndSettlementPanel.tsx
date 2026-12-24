@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { CheckoutSummary } from '../shared/checkout.js';
 import type { SettlementSummary } from '../shared/settlement.js';
 import { formatDollars, parseDollarCents } from './DiscoveryPanel.js';
 import { createLatestOnly } from './latest.js';
+import { useRevalidate } from './revalidate.js';
 import './checkoutPanel.css';
 
 type Member = { id: string; name: string };
@@ -38,10 +39,11 @@ function makeKey(): string {
 }
 
 async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(url, options);
+  const response = await fetch(url, options ?? { cache: 'no-store' });
   const body = await response.json().catch(() => null) as (T & { error?: string; code?: string; approvedTotalCents?: number; finalTotalCents?: number }) | null;
   if (!response.ok) {
-    const err = new Error(body?.error ?? 'Checkout request failed.') as Error & { code?: string; approvedTotalCents?: number; finalTotalCents?: number };
+    const err = new Error(body?.error ?? 'Checkout request failed.') as Error & { code?: string; approvedTotalCents?: number; finalTotalCents?: number; status?: number };
+    err.status = response.status;
     err.code = body?.code;
     err.approvedTotalCents = body?.approvedTotalCents;
     err.finalTotalCents = body?.finalTotalCents;
@@ -58,6 +60,7 @@ export function CheckoutAndSettlementPanel({
   members,
   userId,
   isParticipant,
+  active,
   onStatusChange,
 }: {
   proposalId: string;
@@ -66,16 +69,29 @@ export function CheckoutAndSettlementPanel({
   members: Member[];
   userId: string;
   isParticipant: boolean;
+  active: boolean;
   onStatusChange?: () => Promise<void> | void;
 }) {
   const visible = canShowCheckoutPanel(proposalStatus);
   const [checkout, setCheckout] = useState<CheckoutSummary | null>(null);
   const [settlement, setSettlement] = useState<SettlementSummary | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [priceChangedCents, setPriceChangedCents] = useState<number | null>(null);
   const latest = useRef(createLatestOnly());
+  const scope = [proposalId, proposalVersion, proposalStatus, visible].join(':');
+  const committedScope = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const requests = latest.current;
+    committedScope.current = scope;
+    return () => {
+      committedScope.current = null;
+      requests.invalidate();
+    };
+  }, [scope]);
+
   const keys = useRef<Record<string, string>>({});
 
   const keyFor = (slot: string) => {
@@ -84,46 +100,46 @@ export function CheckoutAndSettlementPanel({
   };
 
   const loadAll = useCallback(async () => {
-    if (!visible) return;
+    if (!visible || committedScope.current !== scope) return;
     const loaded = await latest.current(async () => {
-      const [c, s] = await Promise.all([
-        fetchJson<CheckoutSummary>(`/api/proposals/${proposalId}/checkout`),
-        fetchJson<SettlementSummary>(`/api/proposals/${proposalId}/settlement`),
-      ]);
-      return { c, s };
+      const read = async () => {
+        const [c, s] = await Promise.all([
+          fetchJson<CheckoutSummary>('/api/proposals/' + proposalId + '/checkout'),
+          fetchJson<SettlementSummary>('/api/proposals/' + proposalId + '/settlement'),
+        ]);
+        return { c, s };
+      };
+      const first = await read();
+      return first.c.version !== first.s.version || first.c.status !== first.s.status ? read() : first;
     });
-    if (loaded) {
-      if (loaded.c.version !== proposalVersion || loaded.s.version !== proposalVersion || loaded.c.status !== loaded.s.status) {
-        setCheckout(null);
-        setSettlement(null);
-        setError('Checkout changed. Refresh checkout to see the latest proposal.');
-        return;
-      }
-      setCheckout(loaded.c);
-      setSettlement(loaded.s);
-      setError('');
+    if (!loaded || committedScope.current !== scope) return;
+    if (loaded.c.version !== proposalVersion || loaded.s.version !== proposalVersion ||
+        loaded.c.status !== proposalStatus || loaded.s.status !== proposalStatus) {
+      setCheckout(null);
+      setSettlement(null);
+      setLoadError('Checkout details changed. Waiting for the latest proposal.');
+      return;
     }
-  }, [proposalId, proposalVersion, visible]);
+    setCheckout(loaded.c);
+    setSettlement(loaded.s);
+    setLoadError('');
+  }, [proposalId, proposalStatus, proposalVersion, scope, visible]);
 
   const refreshCheckout = useCallback(async () => {
-    try {
-      await loadAll();
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Could not load checkout state.');
+    try { await loadAll(); }
+    catch (error) {
+      if (committedScope.current === scope) setLoadError(error instanceof Error ? error.message : 'Could not load checkout state.');
     }
-  }, [loadAll]);
+  }, [loadAll, scope]);
 
-  useEffect(() => {
-    void refreshCheckout();
-  }, [refreshCheckout, proposalStatus, proposalVersion]);
+  useEffect(() => { if (active) void refreshCheckout(); }, [active, refreshCheckout]);
+  useRevalidate(active && visible, refreshCheckout, busy);
 
-  async function refreshProposalAndCheckout() {
+  async function retryCheckout() {
     try {
       await onStatusChange?.();
       await refreshCheckout();
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Could not refresh the proposal.');
-    }
+    } catch { setLoadError('Could not load the latest checkout details.'); }
   }
 
   if (!visible) return null;
@@ -133,17 +149,20 @@ export function CheckoutAndSettlementPanel({
   const activeMode = checkout?.mode ?? (proposalStatus === 'READY_FOR_CHECKOUT' ? 'sandbox' : 'pilot');
 
   async function runAction(slot: string, task: (idempotencyKey: string) => Promise<void>) {
+    latest.current.invalidate();
     setBusy(true);
     setError('');
     setNotice('');
     try {
       await task(keyFor(slot));
-      await loadAll();
       await onStatusChange?.();
+      await refreshCheckout();
     } catch (e) {
-      const err = e as Error & { code?: string; finalTotalCents?: number };
+      const err = e as Error & { code?: string; finalTotalCents?: number; status?: number };
       if (err.code === 'price_changed' && typeof err.finalTotalCents === 'number') {
         setPriceChangedCents(err.finalTotalCents);
+      } else if (err.status === 409) {
+        await retryCheckout();
       }
       setError(err.message || 'Action failed.');
     } finally {
@@ -266,9 +285,6 @@ export function CheckoutAndSettlementPanel({
       <div className="cp-card">
         <div className="cp-header">
           <h6 id={`cp-heading-${proposalId}`} className="cp-heading">Checkout &amp; settlement</h6>
-          <button type="button" className="ghost-button" disabled={busy} onClick={() => void refreshProposalAndCheckout()}>
-            Refresh checkout
-          </button>
         </div>
 
         {checkout && (
@@ -435,6 +451,7 @@ export function CheckoutAndSettlementPanel({
         )}
 
         {notice && <p className="cp-notice" role="status">{notice}</p>}
+        {loadError && <p className="cp-error" role="status">{loadError} <button type="button" className="ghost-button" onClick={() => void retryCheckout()}>Try again</button></p>}
         {error && <p className="cp-error" role="alert">{error}</p>}
       </div>
     </section>
