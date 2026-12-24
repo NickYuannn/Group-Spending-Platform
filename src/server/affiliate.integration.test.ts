@@ -108,4 +108,77 @@ describe('disclosed affiliate link API (#17)', () => {
       confirmedCommissionCents: before.confirmedCommissionCents + 300,
     });
   }, 25_000);
+
+  it('namespaces idempotency keys across checkout versions and operator commissions', async () => {
+    const buyer = await signup(3);
+    async function post(url: string, status: number, payload: object) {
+      const response = await app.inject({ method: 'POST', url, headers: buyer.headers, payload });
+      expect(response.statusCode, url).toBe(status);
+      return response.json();
+    }
+
+    const { id: group } = await post('/api/groups', 201, { name: 'Affiliate key-scope group' });
+    const draft = {
+      item: 'Microwave', budgetCents: 12000, requirements: '',
+      productUrl: 'https://example-store.test/microwave?sku=1',
+      totalCents: 10000, participantIds: [buyer.id],
+    };
+    const { id } = await post('/api/groups/' + group + '/proposals', 201, draft);
+    const base = '/api/proposals/' + id;
+    await post(base + '/submit', 200, { expectedVersion: 1 });
+    const revise = await app.inject({
+      method: 'PUT', url: base + '/revision', headers: buyer.headers,
+      payload: { ...draft, allocation: { mode: 'equal' }, expectedVersion: 2, buyerId: buyer.id },
+    });
+    expect(revise.statusCode).toBe(200);
+    await post(base + '/approve', 200, { expectedVersion: 3 });
+    const openedV3 = await post(base + '/checkout/open', 200, {
+      mode: 'pilot', expectedVersion: 3, idempotencyKey: randomUUID(),
+    });
+
+    const before = await readAffiliateSummary(pool);
+    const sharedKey = randomUUID();
+    const clickUrl = base + '/affiliate/click';
+    await post(clickUrl, 201, { expectedVersion: 3, idempotencyKey: sharedKey });
+    await post(clickUrl, 200, { expectedVersion: 3, idempotencyKey: sharedKey });
+
+    // Reopen for a price change reusing the same offer/URL, approve v4, and open pilot checkout.
+    await post(base + '/checkout/reopen-price-change', 200, {
+      expectedVersion: 3, newTotalCents: 11000, idempotencyKey: randomUUID(),
+    });
+    await post(base + '/approve', 200, { expectedVersion: 4 });
+    const openedV4 = await post(base + '/checkout/open', 200, {
+      mode: 'pilot', expectedVersion: 4, idempotencyKey: randomUUID(),
+    });
+    expect(openedV4.affiliateLink).toEqual(openedV3.affiliateLink);
+
+    // The same raw key must record a distinct click on v4 and replay within v4.
+    await post(clickUrl, 201, { expectedVersion: 4, idempotencyKey: sharedKey });
+    await post(clickUrl, 200, { expectedVersion: 4, idempotencyKey: sharedKey });
+
+    // The same raw key must independently record a trusted commission for the approved program.
+    const commission = {
+      proposalId: id, merchant: programs[0].merchant, programId: programs[0].programId,
+      destinationUrl: openedV4.merchantUrl, commissionCents: 300, idempotencyKey: sharedKey,
+    };
+    expect(await recordConfirmedAffiliateCommission(pool, programs, commission)).toEqual({ recorded: true, deduplicated: false });
+    expect(await recordConfirmedAffiliateCommission(pool, programs, commission)).toEqual({ recorded: true, deduplicated: true });
+
+    const events = await pool.query<{ eventKind: string; idempotencyKey: string }>(
+      'SELECT "eventKind", "idempotencyKey" FROM "affiliate_link_event" WHERE "proposalId" = $1 ORDER BY seq ASC',
+      [id],
+    );
+    expect(events.rows.map(row => row.eventKind)).toEqual(['click', 'click', 'confirmed_commission']);
+    expect(events.rows[0].idempotencyKey).toMatch(/^click:[0-9a-f]{64}$/);
+    expect(events.rows[1].idempotencyKey).toMatch(/^click:[0-9a-f]{64}$/);
+    expect(events.rows[1].idempotencyKey).not.toBe(events.rows[0].idempotencyKey);
+    expect(events.rows[2].idempotencyKey).toMatch(/^commission:[0-9a-f]{64}$/);
+
+    const after = await readAffiliateSummary(pool);
+    expect(after).toMatchObject({
+      affiliateClicks: before.affiliateClicks + 2,
+      confirmedCommissionCount: before.confirmedCommissionCount + 1,
+      confirmedCommissionCents: before.confirmedCommissionCents + 300,
+    });
+  }, 25_000);
 });

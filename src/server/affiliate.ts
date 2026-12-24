@@ -9,6 +9,7 @@ import { isValidMerchantUrl } from '../shared/checkout.js';
 import { idParamsSchema } from '../shared/contracts.js';
 import { idempotencyKeySchema } from '../shared/sandbox.js';
 import type { Auth } from './auth.js';
+import { hashIdempotencyPayload } from './ledger.js';
 
 export type AffiliateOptions = { programs?: readonly AffiliateProgramConfig[] };
 
@@ -37,6 +38,14 @@ function merchantPage(url: string) {
   return destination.origin + destination.pathname;
 }
 
+function scopedClickKey(versionId: string, rawKey: string) {
+  return `click:${hashIdempotencyPayload({ kind: 'click', versionId, idempotencyKey: rawKey })}`;
+}
+
+function scopedCommissionKey(programId: string, rawKey: string) {
+  return `commission:${hashIdempotencyPayload({ kind: 'confirmed_commission', programId, idempotencyKey: rawKey })}`;
+}
+
 export function registerAffiliate(app: FastifyInstance, auth: Auth, pool: Pool, baseURL: string, options: AffiliateOptions = {}) {
   const programs = options.programs ?? [];
   app.post('/api/proposals/:id/affiliate/click', async (request, reply) => {
@@ -52,10 +61,10 @@ export function registerAffiliate(app: FastifyInstance, auth: Auth, pool: Pool, 
     if (!input.success) return reply.code(400).send({ error: 'Invalid affiliate click request' });
 
     const proposal = await pool.query<{
-      status: string; mode: string | null; currentVersion: number; buyerId: string | null;
-      offerId: string | null; productUrl: string | null;
+      status: string; mode: string | null; currentVersion: number; versionId: string;
+      buyerId: string | null; offerId: string | null; productUrl: string | null;
     }>(
-      'SELECT p.status, p.mode, p."currentVersion", v."buyerId", v."offerId", v."productUrl" ' +
+      'SELECT p.status, p.mode, p."currentVersion", v.id AS "versionId", v."buyerId", v."offerId", v."productUrl" ' +
       'FROM "proposal" p JOIN "membership" m ON m."groupId" = p."groupId" AND m."userId" = $2 ' +
       'JOIN "proposal_version" v ON v."proposalId" = p.id AND v.version = p."currentVersion" WHERE p.id = $1',
       [params.data.id, session.user.id],
@@ -72,19 +81,20 @@ export function registerAffiliate(app: FastifyInstance, auth: Auth, pool: Pool, 
 
     const destination = merchantPage(link.url);
     const merchant = programs.find(program => program.programId === link.programId)?.merchant ?? new URL(destination).hostname;
+    const idempotencyKey = scopedClickKey(row.versionId, input.data.idempotencyKey);
     const inserted = await pool.query(
       `INSERT INTO "affiliate_link_event" (
         id, "eventKind", "offerId", "proposalId", merchant, "programId", "isAffiliate",
         "destinationUrl", currency, "idempotencyKey"
       ) VALUES ($1, 'click', $2, $3, $4, $5, true, $6, 'USD', $7)
       ON CONFLICT ("idempotencyKey") DO NOTHING RETURNING id`,
-      [randomUUID(), row.offerId, params.data.id, merchant, link.programId, destination, input.data.idempotencyKey],
+      [randomUUID(), row.offerId, params.data.id, merchant, link.programId, destination, idempotencyKey],
     );
     if (inserted.rowCount) return reply.code(201).send({ recorded: true });
     const prior = await pool.query(
       `SELECT 1 FROM "affiliate_link_event" WHERE "idempotencyKey" = $1 AND "eventKind" = 'click'
        AND "proposalId" = $2 AND "offerId" IS NOT DISTINCT FROM $3 AND "programId" = $4 AND "destinationUrl" = $5`,
-      [input.data.idempotencyKey, params.data.id, row.offerId, link.programId, destination],
+      [idempotencyKey, params.data.id, row.offerId, link.programId, destination],
     );
     if (!prior.rowCount) return reply.code(409).send({ error: 'Affiliate event key already used' });
     return reply.code(200).send({ recorded: true });
@@ -102,9 +112,10 @@ export async function recordConfirmedAffiliateCommission(pool: Pool, programs: r
   }
 
   const destination = merchantPage(event.destinationUrl);
+  const idempotencyKey = scopedCommissionKey(event.programId, event.idempotencyKey);
   const params = [
     event.offerId ?? null, event.proposalId ?? null, event.merchant, event.programId,
-    destination, event.commissionCents, event.idempotencyKey,
+    destination, event.commissionCents, idempotencyKey,
   ];
   const inserted = await pool.query(
     `INSERT INTO "affiliate_link_event" (
