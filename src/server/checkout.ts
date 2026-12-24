@@ -107,14 +107,16 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
     client: PoolClient,
     proposalId: string,
     userId: string,
+    readOnly = false,
   ): Promise<ProposalRow | null> {
+    const lockClause = readOnly ? 'FOR SHARE' : 'FOR UPDATE';
     const result = await client.query<ProposalRow>(
       `SELECT id, "groupId", status, "currentVersion", "fundingVersionId",
               "fundingStartedAt", "fundingExpiresAt", "cancelledAt", "expiredAt",
               mode, "checkoutOpenedAt", "purchaseRecordedAt", "settledAt"
        FROM "proposal"
        WHERE id = $1
-       FOR UPDATE`,
+       ${lockClause}`,
       [proposalId],
     );
     if (!result.rowCount) return null;
@@ -192,7 +194,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
       proposalId: proposal.id,
       versionId: version.id,
       version: version.version,
-      status: proposal.status === 'READY_FOR_CHECKOUT' ? 'READY_FOR_CHECKOUT' : 'READY_FOR_CHECKOUT',
+      status: 'READY_FOR_CHECKOUT',
       totalCents: version.totalCents,
       buyerId: version.buyerId,
       shares: version.shares,
@@ -213,16 +215,14 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
   ): Promise<CheckoutSummary> {
     const record = await readPurchaseRecord(client, proposal.id, version.id);
     const mode = record?.mode ?? proposal.mode ?? null;
-    const sandboxReady = proposal.status === 'READY_FOR_CHECKOUT'
-      && await isSandboxCheckoutEligible(client, proposal, version);
+    const sandboxEligible = await isSandboxCheckoutEligible(client, proposal, version);
+    const sandboxReady = proposal.status === 'READY_FOR_CHECKOUT' && sandboxEligible;
     const hasMerchantUrl = isValidMerchantUrl(version.productUrl);
     const canOpenPilot = proposal.status === 'APPROVED' && !!version.buyerId && version.totalCents !== null && hasMerchantUrl;
     const canOpenSandbox = sandboxReady && !!version.buyerId && version.totalCents !== null && hasMerchantUrl;
     const isSimulated = mode === 'sandbox' || (mode === null && proposal.status === 'READY_FOR_CHECKOUT');
     // Pilot mode MUST NEVER claim verified funds.
-    const verifiedFunds = mode === 'sandbox'
-      ? await isSandboxCheckoutEligible(client, proposal, version)
-      : false;
+    const verifiedFunds = mode === 'sandbox' ? sandboxEligible : false;
 
     return {
       proposalId: proposal.id,
@@ -255,7 +255,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const proposal = await lockProposalForMember(client, params.data.id, userId);
+      const proposal = await lockProposalForMember(client, params.data.id, userId, true);
       if (!proposal) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       const version = await loadCurrentVersion(client, proposal.id, proposal.currentVersion);
       if (!version) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
@@ -311,16 +311,16 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         mode: input.data.mode,
       });
 
-      // Allow idempotent replay if already opened with the same key & mode & actor
-      if (proposal.mode === input.data.mode && proposal.checkoutOpenedAt !== null) {
+      // Once opened in any mode, accept only an exact idempotent replay; never overwrite checkoutOpenedAt.
+      if (proposal.checkoutOpenedAt !== null && proposal.mode !== null) {
         const prior = await client.query<{ actorId: string; details: string | null }>(
           `SELECT "actorId", details FROM "audit_event"
            WHERE "proposalId" = $1 AND "versionId" = $2 AND action = 'checkout.opened'
-           ORDER BY "createdAt" DESC LIMIT 1`,
+           ORDER BY "createdAt" DESC, id DESC LIMIT 1`,
           [proposal.id, version.id],
         );
         const row = prior.rows[0];
-        if (row?.details && row.actorId === userId) {
+        if (row?.details && row.actorId === userId && proposal.mode === input.data.mode) {
           const parsed = JSON.parse(row.details) as { idempotencyKey?: string; requestHash?: string };
           if (parsed.idempotencyKey === input.data.idempotencyKey && parsed.requestHash === openHash) {
             const summary = await buildCheckoutSummary(client, proposal, version);
@@ -328,6 +328,8 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
             return summary;
           }
         }
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Checkout has already been opened for this proposal version' });
       }
 
       if (input.data.mode === 'sandbox') {
@@ -354,6 +356,8 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
           versionId: version.id,
           actorId: userId,
           action: 'checkout.opened',
+          environment: 'sandbox',
+          isSimulated: true,
           details: JSON.stringify({
             idempotencyKey: input.data.idempotencyKey,
             requestHash: openHash,
@@ -386,6 +390,8 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         versionId: version.id,
         actorId: userId,
         action: 'checkout.opened',
+        environment: 'pilot',
+        isSimulated: false,
         details: JSON.stringify({
           idempotencyKey: input.data.idempotencyKey,
           requestHash: openHash,
@@ -497,6 +503,8 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
           versionId: version.id,
           actorId: userId,
           action: 'checkout.price_change_blocked',
+          environment: input.data.mode,
+          isSimulated: input.data.mode === 'sandbox',
           details: JSON.stringify({
             mode: input.data.mode,
             approvedTotalCents: priceCheck.approvedTotalCents,
@@ -563,6 +571,8 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         versionId: version.id,
         actorId: userId,
         action: isSandbox ? 'checkout.purchase_recorded' : 'checkout.purchase_reported',
+        environment: input.data.mode,
+        isSimulated: isSandbox,
         details: JSON.stringify({
           purchaseRecordId: recordId,
           mode: input.data.mode,
@@ -577,6 +587,9 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
       return reply.code(201).send(summary);
     } catch (error) {
       await client.query('ROLLBACK');
+      if (typeof error === 'object' && error !== null && 'code' in error && (error as { code?: string }).code === '23505') {
+        return reply.code(409).send({ error: 'Idempotency key or purchase record conflicts with an existing record' });
+      }
       throw error;
     } finally {
       client.release();
@@ -607,7 +620,46 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Proposal version changed' });
       }
-      if (proposal.mode === 'sandbox' || proposal.status === 'READY_FOR_CHECKOUT' || proposal.status === 'AWAITING_FUNDING') {
+      if (!version.buyerId || version.buyerId !== userId) {
+        await client.query('ROLLBACK');
+        return reply.code(403).send({ error: 'Only the designated buyer can reopen checkout for a price change' });
+      }
+      const reopenHash = hashIdempotencyPayload({
+        action: 'reopen_price_change',
+        proposalId: proposal.id,
+        expectedVersion: input.data.expectedVersion,
+        userId,
+        newTotalCents: input.data.newTotalCents,
+        reason: input.data.reason ?? null,
+      });
+      const priorReopen = await client.query<{ actorId: string; versionId: string | null; details: string | null }>(
+        `SELECT "actorId", "versionId", details FROM "audit_event"
+         WHERE "proposalId" = $1 AND action = 'checkout.reopened_for_price_change'
+         ORDER BY "createdAt" DESC, id DESC LIMIT 1`,
+        [proposal.id],
+      );
+      const prevRow = priorReopen.rows[0];
+      if (prevRow?.details) {
+        const parsed = JSON.parse(prevRow.details) as { idempotencyKey?: string; requestHash?: string; newTotalCents?: number; previousVersion?: number };
+        if (parsed.idempotencyKey === input.data.idempotencyKey) {
+          if (prevRow.actorId === userId && parsed.requestHash === reopenHash) {
+            await client.query('COMMIT');
+            return reply.code(200).send({
+              id: proposal.id,
+              version: (parsed.previousVersion ?? proposal.currentVersion - 1) + 1,
+              status: 'NEGOTIATING',
+              totalCents: parsed.newTotalCents,
+              replayed: true,
+            });
+          }
+          await client.query('ROLLBACK');
+          return reply.code(409).send({ error: 'Idempotency key was already used with a different request payload' });
+        }
+      }
+      if (
+        proposal.mode === 'sandbox'
+        || ['READY_FOR_CHECKOUT', 'AWAITING_FUNDING', 'REFUND_PENDING'].includes(proposal.status)
+      ) {
         await client.query('ROLLBACK');
         return reply.code(409).send({
           error: 'Cancel and refund simulated funding before revising the total for a price change.',
@@ -617,6 +669,10 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
       if (proposal.status !== 'CHECKOUT_OPENED' || proposal.mode !== 'pilot') {
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Only an open pilot checkout can be reopened for a changed price' });
+      }
+      if (input.data.newTotalCents === version.totalCents) {
+        await client.query('ROLLBACK');
+        return reply.code(400).send({ error: 'New total must differ from the current approved total' });
       }
 
       const participantIds = version.shares.map(s => s.userId);
@@ -657,8 +713,11 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         versionId: nextVersionId,
         actorId: userId,
         action: 'checkout.reopened_for_price_change',
+        environment: 'pilot',
+        isSimulated: false,
         details: JSON.stringify({
           idempotencyKey: input.data.idempotencyKey,
+          requestHash: reopenHash,
           previousVersion: version.version,
           previousTotalCents: version.totalCents,
           newTotalCents: input.data.newTotalCents,
@@ -671,6 +730,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         version: nextVersion,
         status: 'NEGOTIATING',
         totalCents: input.data.newTotalCents,
+        allocationMode: 'equal',
       });
     } catch (error) {
       await client.query('ROLLBACK');

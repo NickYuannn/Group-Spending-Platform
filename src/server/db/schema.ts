@@ -237,8 +237,8 @@ export const auditEvent = pgTable('audit_event', {
 }, table => [
   index('audit_event_proposal_idx').on(table.proposalId, table.createdAt, table.id),
   index('audit_event_actor_idx').on(table.actorId),
-  check('audit_event_environment_chk', sql`${table.environment} = 'sandbox'`),
-  check('audit_event_simulated_chk', sql`${table.isSimulated} = true`),
+  check('audit_event_environment_chk', sql`${table.environment} IN ('sandbox', 'pilot')`),
+  check('audit_event_simulated_chk', sql`(${table.environment} = 'sandbox' AND ${table.isSimulated} = true) OR (${table.environment} = 'pilot' AND ${table.isSimulated} = false)`),
   check('audit_event_action_chk', sql`char_length(btrim(${table.action})) > 0`),
 ]);
 

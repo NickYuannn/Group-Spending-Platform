@@ -1,5 +1,5 @@
 {
-  "id": "6dc8a02e-8a8b-437d-9485-2748db463ee7",
+  "id": "eae4ee99-76e6-44d3-b638-39d7c4f3ce20",
   "prevId": "f9e2a660-890d-4c50-8596-c22468679662",
   "version": "7",
   "dialect": "postgresql",
@@ -645,11 +645,11 @@
       "checkConstraints": {
         "audit_event_environment_chk": {
           "name": "audit_event_environment_chk",
-          "value": "\"audit_event\".\"environment\" = 'sandbox'"
+          "value": "\"audit_event\".\"environment\" IN ('sandbox', 'pilot')"
         },
         "audit_event_simulated_chk": {
           "name": "audit_event_simulated_chk",
-          "value": "\"audit_event\".\"isSimulated\" = true"
+          "value": "(\"audit_event\".\"environment\" = 'sandbox' AND \"audit_event\".\"isSimulated\" = true) OR (\"audit_event\".\"environment\" = 'pilot' AND \"audit_event\".\"isSimulated\" = false)"
         },
         "audit_event_action_chk": {
           "name": "audit_event_action_chk",

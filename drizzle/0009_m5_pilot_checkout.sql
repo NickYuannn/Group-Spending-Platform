@@ -94,6 +94,8 @@ CREATE TABLE "settlement" (
 	CONSTRAINT "settlement_mode_flags_chk" CHECK (("settlement"."mode" = 'sandbox' AND "settlement"."status" = 'settled' AND "settlement"."isSimulated" = true AND "settlement"."verified" = true) OR ("settlement"."mode" = 'pilot' AND "settlement"."status" = 'self_reported_unverified' AND "settlement"."isSimulated" = false AND "settlement"."verified" = false))
 );
 --> statement-breakpoint
+ALTER TABLE "audit_event" DROP CONSTRAINT "audit_event_environment_chk";--> statement-breakpoint
+ALTER TABLE "audit_event" DROP CONSTRAINT "audit_event_simulated_chk";--> statement-breakpoint
 ALTER TABLE "proposal" ADD COLUMN "mode" text;--> statement-breakpoint
 ALTER TABLE "proposal" ADD COLUMN "checkoutOpenedAt" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "proposal" ADD COLUMN "purchaseRecordedAt" timestamp with time zone;--> statement-breakpoint
@@ -119,6 +121,8 @@ CREATE UNIQUE INDEX "purchase_record_proposal_version_idx" ON "purchase_record" 
 CREATE INDEX "purchase_record_buyer_idx" ON "purchase_record" USING btree ("buyerId");--> statement-breakpoint
 CREATE UNIQUE INDEX "settlement_sandbox_once_idx" ON "settlement" USING btree ("proposalId","versionId") WHERE "settlement"."mode" = 'sandbox';--> statement-breakpoint
 CREATE INDEX "settlement_proposal_version_idx" ON "settlement" USING btree ("proposalId","versionId","seq");--> statement-breakpoint
+ALTER TABLE "audit_event" ADD CONSTRAINT "audit_event_environment_chk" CHECK ("audit_event"."environment" IN ('sandbox', 'pilot'));--> statement-breakpoint
+ALTER TABLE "audit_event" ADD CONSTRAINT "audit_event_simulated_chk" CHECK (("audit_event"."environment" = 'sandbox' AND "audit_event"."isSimulated" = true) OR ("audit_event"."environment" = 'pilot' AND "audit_event"."isSimulated" = false));--> statement-breakpoint
 ALTER TABLE "proposal" ADD CONSTRAINT "proposal_mode_chk" CHECK ("proposal"."mode" IS NULL OR "proposal"."mode" IN ('sandbox', 'pilot'));--> statement-breakpoint
 CREATE TRIGGER "purchase_record_append_only" BEFORE UPDATE OR DELETE ON "purchase_record" FOR EACH ROW EXECUTE FUNCTION "reject_append_only_mutation"();--> statement-breakpoint
 CREATE TRIGGER "purchase_record_no_truncate" BEFORE TRUNCATE ON "purchase_record" FOR EACH STATEMENT EXECUTE FUNCTION "reject_append_only_mutation"();--> statement-breakpoint

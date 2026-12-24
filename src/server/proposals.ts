@@ -6,6 +6,7 @@ import { decisionSchema, editProposalSchema, idParamsSchema, proposalDraftSchema
 import type { z } from 'zod';
 import type { Auth } from './auth.js';
 import { allocate } from '../shared/allocation.js';
+import { isFundingLockedStatus } from '../shared/sandbox.js';
 import { isProposalLockedStatus } from '../shared/checkout.js';
 import { DiscoveryService } from './discovery.js';
 import type { OfferSelection, ProductOfferSnapshot } from '../shared/discovery.js';
@@ -220,7 +221,13 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       proposal.versionId = current.rows[0].id;
       const participant = await client.query('SELECT 1 FROM "proposal_participant" WHERE "versionId" = $1 AND "userId" = $2', [proposal.versionId, userId]);
       if (!participant.rowCount) { await client.query('ROLLBACK'); return reply.code(403).send({ error: 'Participant required' }); }
-      if (isProposalLockedStatus(proposal.status)) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Cancel or refund simulated funding before changing this proposal.' }); }
+      if (isProposalLockedStatus(proposal.status)) {
+        const msg = isFundingLockedStatus(proposal.status)
+          ? 'Cancel or refund simulated funding before changing this proposal.'
+          : 'Reopen or finish checkout before changing this proposal.';
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: msg });
+      }
       if (!['NEGOTIATING', 'APPROVED'].includes(proposal.status) || proposal.currentVersion !== input.data.expectedVersion) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Proposal changed or cannot be revised' }); }
       if (!await members(client, proposal.groupId, input.data.participantIds)) { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Participants must be group members' }); }
       const persisted = await persistOffer(client, proposal.id, userId, resolvedOffer.value);
@@ -252,7 +259,13 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       proposal.buyerId = current.rows[0].buyerId;
       const participant = await client.query('SELECT 1 FROM "proposal_participant" WHERE "versionId" = $1 AND "userId" = $2', [proposal.versionId, userId]);
       if (!participant.rowCount) { await client.query('ROLLBACK'); return reply.code(403).send({ error: 'Participant required' }); }
-      if (isProposalLockedStatus(proposal.status)) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Cancel or refund simulated funding before changing this proposal.' }); }
+      if (isProposalLockedStatus(proposal.status)) {
+        const msg = isFundingLockedStatus(proposal.status)
+          ? 'Cancel or refund simulated funding before changing this proposal.'
+          : 'Reopen or finish checkout before changing this proposal.';
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: msg });
+      }
       if (!['NEGOTIATING', 'APPROVED'].includes(proposal.status) || proposal.currentVersion !== input.data.expectedVersion) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Proposal changed or cannot be decided' }); }
       if (action === 'approve' && !proposal.buyerId) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Buyer required' }); }
       const decision = 'type' in input.data ? input.data.type : 'approve';

@@ -109,6 +109,15 @@ describe('manual merchant checkout and purchase confirmation (#13)', () => {
     expect(lower.statusCode).toBe(409);
     expect(lower.json()).toMatchObject({ code: 'price_changed', deltaCents: -500, direction: 'lower' });
 
+    // Second /checkout/open with a different key is rejected (never overwrites checkoutOpenedAt)
+    expect((await app.inject({ method: 'POST', url: `${f.base}/checkout/open`, headers: f.buyer.headers, payload: { mode: 'pilot', expectedVersion: 3, idempotencyKey: `open-dup-${randomUUID()}` } })).statusCode).toBe(409);
+    // Exact replay of /checkout/open returns 200
+    expect((await app.inject({ method: 'POST', url: `${f.base}/checkout/open`, headers: f.buyer.headers, payload: { mode: 'pilot', expectedVersion: 3, idempotencyKey: openKey } })).statusCode).toBe(200);
+
+    // Pilot audit event is stored with environment='pilot', isSimulated=false (never misclassified as sandbox)
+    const pilotAudit = await pool.query('SELECT environment, "isSimulated" FROM "audit_event" WHERE "proposalId" = $1 AND action = \'checkout.opened\'', [f.proposalId]);
+    expect(pilotAudit.rows[0]).toEqual({ environment: 'pilot', isSimulated: false });
+
     // Confirm exact approved total -> PURCHASE_REPORTED with verifiedFunds: false
     const confirmKey = `conf-p-${randomUUID()}`;
     const confirmed = await app.inject({ method: 'POST', url: `${f.base}/checkout/confirm`, headers: f.buyer.headers, payload: { mode: 'pilot', expectedVersion: 3, finalTotalCents: 10000, receiptReference: 'ORD-9876', idempotencyKey: confirmKey } });
@@ -131,20 +140,56 @@ describe('manual merchant checkout and purchase confirmation (#13)', () => {
     expect((await app.inject({ method: 'POST', url: `${f.base}/checkout/confirm`, headers: f.buyer.headers, payload: { mode: 'pilot', expectedVersion: 3, finalTotalCents: 10000, receiptReference: 'ORD-9876', idempotencyKey: confirmKey } })).statusCode).toBe(200);
     expect((await app.inject({ method: 'POST', url: `${f.base}/checkout/confirm`, headers: f.buyer.headers, payload: { mode: 'pilot', expectedVersion: 3, finalTotalCents: 10000, receiptReference: 'ORD-DIFF', idempotencyKey: confirmKey } })).statusCode).toBe(409);
 
-    // DB constraints reject verifiedFunds=true on pilot and mutations on append-only purchase_record
+    // DB constraints reject verifiedFunds=true on pilot, mismatched prices, settlement/analytics/affiliate invariants, and append-only mutations
     const recId = confirmed.json().purchaseRecord.id as string;
+    const versionRow = await pool.query('SELECT id FROM "proposal_version" WHERE "proposalId" = $1 AND version = 3', [f.proposalId]);
+    const vId = versionRow.rows[0].id as string;
     await expect(pool.query('UPDATE "purchase_record" SET "receiptReference" = \'MUTATED\' WHERE id = $1', [recId])).rejects.toThrow(/append-only/i);
     await expect(pool.query('DELETE FROM "purchase_record" WHERE id = $1', [recId])).rejects.toThrow(/append-only/i);
     await expect(pool.query('TRUNCATE TABLE "purchase_record" CASCADE')).rejects.toThrow(/append-only/i);
+    await expect(pool.query(
+      `INSERT INTO "purchase_record" (id, "proposalId", "versionId", mode, "buyerId", "idempotencyKey", "requestHash", "approvedTotalCents", "finalTotalCents", currency, "merchantUrl", "receiptReference", "isSimulated", "verifiedFunds", "recordedBy")
+       VALUES ($1, $2, $3, 'pilot', $4, $5, 'h', 10000, 10000, 'USD', 'https://merchant.example/x', 'R', false, true, $4)`,
+      [randomUUID(), f.proposalId, vId, f.buyer.id, `badflag-${randomUUID()}`],
+    )).rejects.toThrow();
+    await expect(pool.query(
+      `INSERT INTO "purchase_record" (id, "proposalId", "versionId", mode, "buyerId", "idempotencyKey", "requestHash", "approvedTotalCents", "finalTotalCents", currency, "merchantUrl", "receiptReference", "isSimulated", "verifiedFunds", "recordedBy")
+       VALUES ($1, $2, $3, 'pilot', $4, $5, 'h', 10000, 10001, 'USD', 'https://merchant.example/x', 'R', false, false, $4)`,
+      [randomUUID(), f.proposalId, vId, f.buyer.id, `badprice-${randomUUID()}`],
+    )).rejects.toThrow();
+    await expect(pool.query(
+      `INSERT INTO "settlement" (id, "proposalId", "versionId", "purchaseRecordId", mode, "recipientId", "idempotencyKey", "requestHash", "amountCents", currency, status, "isSimulated", verified, "createdBy")
+       VALUES ($1, $2, $3, $4, 'pilot', $5, $6, 'h', 1000, 'USD', 'self_reported_unverified', false, true, $5)`,
+      [randomUUID(), f.proposalId, vId, recId, f.buyer.id, `badset-${randomUUID()}`],
+    )).rejects.toThrow();
+    await expect(pool.query(
+      `INSERT INTO "analytics_event" (id, "eventKey", "eventName", mode, "isSimulated")
+       VALUES ($1, $2, 'purchase_reported', 'sandbox', false)`,
+      [randomUUID(), `badan-${randomUUID()}`],
+    )).rejects.toThrow();
+    await expect(pool.query(
+      `INSERT INTO "affiliate_link_event" (id, "eventKind", merchant, "isAffiliate", "destinationUrl", "commissionCents", currency, "idempotencyKey")
+       VALUES ($1, 'click', 'Store', true, 'https://store.example/x', 100, 'USD', $2)`,
+      [randomUUID(), `badaff-${randomUUID()}`],
+    )).rejects.toThrow();
+    await expect(pool.query(
+      `INSERT INTO "audit_event" (id, "proposalId", "actorId", action, environment, "isSimulated")
+       VALUES ($1, $2, $3, 'bad.flag', 'pilot', true)`,
+      [randomUUID(), f.proposalId, f.buyer.id],
+    )).rejects.toThrow();
   }, 15_000);
 
   it('reopens pilot checkout for renewed approval on price change, and runs sandbox checkout from READY_FOR_CHECKOUT', async () => {
     // Pilot price-change reopen resets approvals on new version
     const p = await createApprovedProposal(2, 10000, 3000);
     expect((await app.inject({ method: 'POST', url: `${p.base}/checkout/open`, headers: p.buyer.headers, payload: { mode: 'pilot', expectedVersion: 3, idempotencyKey: `op2-${randomUUID()}` } })).statusCode).toBe(200);
-    const reopened = await app.inject({ method: 'POST', url: `${p.base}/checkout/reopen-price-change`, headers: p.buyer.headers, payload: { expectedVersion: 3, newTotalCents: 11000, reason: 'Tax increased', idempotencyKey: `rp2-${randomUUID()}` } });
+    // Non-buyer cannot reopen; same total rejected with 400; idempotent replay returns 200
+    expect((await app.inject({ method: 'POST', url: `${p.base}/checkout/reopen-price-change`, headers: p.member.headers, payload: { expectedVersion: 3, newTotalCents: 11000, idempotencyKey: `rpnb-${randomUUID()}` } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: `${p.base}/checkout/reopen-price-change`, headers: p.buyer.headers, payload: { expectedVersion: 3, newTotalCents: 10000, idempotencyKey: `rpsame-${randomUUID()}` } })).statusCode).toBe(400);
+    const reopenKey = `rp2-${randomUUID()}`;
+    const reopened = await app.inject({ method: 'POST', url: `${p.base}/checkout/reopen-price-change`, headers: p.buyer.headers, payload: { expectedVersion: 3, newTotalCents: 11000, reason: 'Tax increased', idempotencyKey: reopenKey } });
     expect(reopened.statusCode).toBe(200);
-    expect(reopened.json()).toMatchObject({ version: 4, status: 'NEGOTIATING', totalCents: 11000 });
+    expect(reopened.json()).toMatchObject({ version: 4, status: 'NEGOTIATING', totalCents: 11000, allocationMode: 'equal' });
     const detail = (await app.inject({ method: 'GET', url: p.base, headers: p.buyer.headers })).json();
     expect(detail.versions[3].approvals).toHaveLength(0);
 
