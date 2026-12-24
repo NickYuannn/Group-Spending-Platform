@@ -57,7 +57,7 @@ function assertContributionId(contributionId: string): void {
 }
 
 function makeSimulatedRef(prefix: string, parts: readonly string[]): string {
-  const digest = createHash('sha256').update(parts.join('|')).digest('hex').slice(0, 16);
+  const digest = createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16);
   return `sim_${prefix}_${digest}`;
 }
 

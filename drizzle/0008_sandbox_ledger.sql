@@ -15,6 +15,7 @@ CREATE TABLE "audit_event" (
 --> statement-breakpoint
 CREATE TABLE "funding_event" (
 	"id" text PRIMARY KEY NOT NULL,
+	"seq" bigint GENERATED ALWAYS AS IDENTITY (sequence name "funding_event_seq_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1),
 	"proposalId" text NOT NULL,
 	"versionId" text NOT NULL,
 	"contributionId" text NOT NULL,
@@ -30,6 +31,7 @@ CREATE TABLE "funding_event" (
 	"reason" text,
 	"createdBy" text NOT NULL,
 	"createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "funding_event_seq_unique" UNIQUE("seq"),
 	CONSTRAINT "funding_event_idempotencyKey_unique" UNIQUE("idempotencyKey"),
 	CONSTRAINT "funding_event_currency_chk" CHECK ("funding_event"."currency" = 'USD'),
 	CONSTRAINT "funding_event_amount_chk" CHECK ("funding_event"."amountCents" > 0),
@@ -40,6 +42,7 @@ CREATE TABLE "funding_event" (
 --> statement-breakpoint
 CREATE TABLE "ledger_entry" (
 	"id" text PRIMARY KEY NOT NULL,
+	"seq" bigint GENERATED ALWAYS AS IDENTITY (sequence name "ledger_entry_seq_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1),
 	"proposalId" text NOT NULL,
 	"versionId" text NOT NULL,
 	"contributionId" text NOT NULL,
@@ -52,6 +55,7 @@ CREATE TABLE "ledger_entry" (
 	"environment" text DEFAULT 'sandbox' NOT NULL,
 	"isSimulated" boolean DEFAULT true NOT NULL,
 	"createdAt" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "ledger_entry_seq_unique" UNIQUE("seq"),
 	CONSTRAINT "ledger_entry_eventId_unique" UNIQUE("eventId"),
 	CONSTRAINT "ledger_entry_currency_chk" CHECK ("ledger_entry"."currency" = 'USD'),
 	CONSTRAINT "ledger_entry_amount_chk" CHECK ("ledger_entry"."amountCents" > 0),
@@ -80,10 +84,10 @@ ALTER TABLE "ledger_entry" ADD CONSTRAINT "ledger_entry_eventId_funding_event_id
 ALTER TABLE "ledger_entry" ADD CONSTRAINT "ledger_entry_userId_user_id_fk" FOREIGN KEY ("userId") REFERENCES "public"."user"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "audit_event_proposal_idx" ON "audit_event" USING btree ("proposalId","createdAt","id");--> statement-breakpoint
 CREATE INDEX "audit_event_actor_idx" ON "audit_event" USING btree ("actorId");--> statement-breakpoint
-CREATE INDEX "funding_event_proposal_version_idx" ON "funding_event" USING btree ("proposalId","versionId","createdAt","id");--> statement-breakpoint
+CREATE INDEX "funding_event_proposal_version_idx" ON "funding_event" USING btree ("proposalId","versionId","seq");--> statement-breakpoint
 CREATE INDEX "funding_event_contribution_idx" ON "funding_event" USING btree ("contributionId");--> statement-breakpoint
 CREATE INDEX "funding_event_user_idx" ON "funding_event" USING btree ("userId");--> statement-breakpoint
-CREATE INDEX "ledger_entry_proposal_version_idx" ON "ledger_entry" USING btree ("proposalId","versionId","createdAt","id");--> statement-breakpoint
+CREATE INDEX "ledger_entry_proposal_version_idx" ON "ledger_entry" USING btree ("proposalId","versionId","seq");--> statement-breakpoint
 CREATE INDEX "ledger_entry_contribution_idx" ON "ledger_entry" USING btree ("contributionId");--> statement-breakpoint
 CREATE INDEX "ledger_entry_user_idx" ON "ledger_entry" USING btree ("userId");--> statement-breakpoint
 ALTER TABLE "proposal" ADD CONSTRAINT "proposal_fundingVersionId_proposal_version_id_fk" FOREIGN KEY ("fundingVersionId") REFERENCES "public"."proposal_version"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -94,4 +98,7 @@ END;
 $$ LANGUAGE plpgsql;--> statement-breakpoint
 CREATE TRIGGER "funding_event_append_only" BEFORE UPDATE OR DELETE ON "funding_event" FOR EACH ROW EXECUTE FUNCTION "reject_append_only_mutation"();--> statement-breakpoint
 CREATE TRIGGER "ledger_entry_append_only" BEFORE UPDATE OR DELETE ON "ledger_entry" FOR EACH ROW EXECUTE FUNCTION "reject_append_only_mutation"();--> statement-breakpoint
-CREATE TRIGGER "audit_event_append_only" BEFORE UPDATE OR DELETE ON "audit_event" FOR EACH ROW EXECUTE FUNCTION "reject_append_only_mutation"();
+CREATE TRIGGER "audit_event_append_only" BEFORE UPDATE OR DELETE ON "audit_event" FOR EACH ROW EXECUTE FUNCTION "reject_append_only_mutation"();--> statement-breakpoint
+CREATE TRIGGER "funding_event_no_truncate" BEFORE TRUNCATE ON "funding_event" FOR EACH STATEMENT EXECUTE FUNCTION "reject_append_only_mutation"();--> statement-breakpoint
+CREATE TRIGGER "ledger_entry_no_truncate" BEFORE TRUNCATE ON "ledger_entry" FOR EACH STATEMENT EXECUTE FUNCTION "reject_append_only_mutation"();--> statement-breakpoint
+CREATE TRIGGER "audit_event_no_truncate" BEFORE TRUNCATE ON "audit_event" FOR EACH STATEMENT EXECUTE FUNCTION "reject_append_only_mutation"();

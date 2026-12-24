@@ -1,5 +1,5 @@
 {
-  "id": "c94e5e4e-8eb0-4b1d-9b6f-29ffe4eff6dd",
+  "id": "f9e2a660-890d-4c50-8596-c22468679662",
   "prevId": "fa2a1b39-a2f0-4aa9-b4e1-30c1c38126a2",
   "version": "7",
   "dialect": "postgresql",
@@ -609,6 +609,23 @@
           "primaryKey": true,
           "notNull": true
         },
+        "seq": {
+          "name": "seq",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "funding_event_seq_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "9223372036854775807",
+            "cache": "1",
+            "cycle": false
+          }
+        },
         "proposalId": {
           "name": "proposalId",
           "type": "text",
@@ -721,13 +738,7 @@
               "nulls": "last"
             },
             {
-              "expression": "createdAt",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
+              "expression": "seq",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -825,6 +836,13 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
+        "funding_event_seq_unique": {
+          "name": "funding_event_seq_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "seq"
+          ]
+        },
         "funding_event_idempotencyKey_unique": {
           "name": "funding_event_idempotencyKey_unique",
           "nullsNotDistinct": false,
@@ -1052,6 +1070,23 @@
           "primaryKey": true,
           "notNull": true
         },
+        "seq": {
+          "name": "seq",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "ledger_entry_seq_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "9223372036854775807",
+            "cache": "1",
+            "cycle": false
+          }
+        },
         "proposalId": {
           "name": "proposalId",
           "type": "text",
@@ -1146,13 +1181,7 @@
               "nulls": "last"
             },
             {
-              "expression": "createdAt",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
+              "expression": "seq",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -1250,6 +1279,13 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
+        "ledger_entry_seq_unique": {
+          "name": "ledger_entry_seq_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "seq"
+          ]
+        },
         "ledger_entry_eventId_unique": {
           "name": "ledger_entry_eventId_unique",
           "nullsNotDistinct": false,

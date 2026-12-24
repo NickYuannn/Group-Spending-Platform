@@ -1,4 +1,4 @@
-import { type AnyPgColumn, boolean, check, index, integer, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
+import { type AnyPgColumn, bigint, boolean, check, index, integer, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
 export const user = pgTable('user', {
@@ -159,6 +159,7 @@ export const directGroupInvite = pgTable('direct_group_invite', {
 
 export const fundingEvent = pgTable('funding_event', {
   id: text('id').primaryKey(),
+  seq: bigint('seq', { mode: 'number' }).generatedAlwaysAsIdentity().notNull().unique(),
   proposalId: text('proposalId').notNull().references(() => proposal.id),
   versionId: text('versionId').notNull().references(() => proposalVersion.id),
   contributionId: text('contributionId').notNull(),
@@ -175,7 +176,7 @@ export const fundingEvent = pgTable('funding_event', {
   createdBy: text('createdBy').notNull().references(() => user.id),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [
-  index('funding_event_proposal_version_idx').on(table.proposalId, table.versionId, table.createdAt, table.id),
+  index('funding_event_proposal_version_idx').on(table.proposalId, table.versionId, table.seq),
   index('funding_event_contribution_idx').on(table.contributionId),
   index('funding_event_user_idx').on(table.userId),
   check('funding_event_currency_chk', sql`${table.currency} = 'USD'`),
@@ -187,6 +188,7 @@ export const fundingEvent = pgTable('funding_event', {
 
 export const ledgerEntry = pgTable('ledger_entry', {
   id: text('id').primaryKey(),
+  seq: bigint('seq', { mode: 'number' }).generatedAlwaysAsIdentity().notNull().unique(),
   proposalId: text('proposalId').notNull().references(() => proposal.id),
   versionId: text('versionId').notNull().references(() => proposalVersion.id),
   contributionId: text('contributionId').notNull(),
@@ -200,7 +202,7 @@ export const ledgerEntry = pgTable('ledger_entry', {
   isSimulated: boolean('isSimulated').notNull().default(true),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [
-  index('ledger_entry_proposal_version_idx').on(table.proposalId, table.versionId, table.createdAt, table.id),
+  index('ledger_entry_proposal_version_idx').on(table.proposalId, table.versionId, table.seq),
   index('ledger_entry_contribution_idx').on(table.contributionId),
   index('ledger_entry_user_idx').on(table.userId),
   check('ledger_entry_currency_chk', sql`${table.currency} = 'USD'`),

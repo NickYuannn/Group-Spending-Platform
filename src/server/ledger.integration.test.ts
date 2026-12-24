@@ -160,6 +160,51 @@ describe('sandbox payment provider and immutable ledger', () => {
       const ledger = await readProposalLedger(client, f.proposalId, f.v1Id);
       expect(ledger.events).toHaveLength(1);
       expect(ledger.ledgerEntries).toHaveLength(1);
+      const audits = await client.query('SELECT COUNT(*)::int AS cnt FROM "audit_event" WHERE "proposalId" = $1', [f.proposalId]);
+      expect(audits.rows[0].cnt).toBe(1);
+    } finally {
+      client.release();
+    }
+  });
+
+  it('preserves exact monotonic ordering for multiple transitions inside a single transaction', async () => {
+    const f = await seedProposalFixture();
+    const contributionId = randomUUID();
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const sequence: Array<'pending' | 'succeeded' | 'refund_pending' | 'refunded'> = [
+        'pending',
+        'succeeded',
+        'refund_pending',
+        'refunded',
+      ];
+      for (const step of sequence) {
+        await recordFundingEventAndLedger(client, {
+          proposalId: f.proposalId,
+          versionId: f.v1Id,
+          contributionId,
+          userId: f.memberId,
+          idempotencyKey: `seq-${step}-${randomUUID()}`,
+          requestHash: hashIdempotencyPayload({ step }),
+          providerRef: `sim_seq_${step}`,
+          eventType: step,
+          amountCents: 7000,
+          createdBy: f.memberId,
+        });
+      }
+      await client.query('COMMIT');
+
+      const ledger = await readProposalLedger(client, f.proposalId, f.v1Id);
+      expect(ledger.events.map(e => e.eventType)).toEqual(sequence);
+      expect(ledger.ledgerEntries.map(e => e.entryKind)).toEqual([
+        'deposit_pending',
+        'deposit_succeeded',
+        'refund_pending',
+        'refund_succeeded',
+      ]);
+      // All events inside a single transaction share createdAt, proving seq ordering is essential
+      expect(new Set(ledger.events.map(e => e.createdAt)).size).toBe(1);
     } finally {
       client.release();
     }
@@ -210,6 +255,24 @@ describe('sandbox payment provider and immutable ledger', () => {
           [randomUUID(), f.proposalId, f.v1Id, randomUUID(), f.memberId, `chk-cur-${randomUUID()}`],
         ),
       ).rejects.toThrow();
+
+      await expect(
+        client.query(
+          `INSERT INTO "funding_event" (id, "proposalId", "versionId", "contributionId", "userId", "idempotencyKey", "requestHash", "providerRef", "eventType", "amountCents", currency, environment, "isSimulated", "createdBy")
+           VALUES ($1, $2, $3, $4, $5, $6, 'h', 'sim_1', 'succeeded', 100, 'USD', 'production', true, $5)`,
+          [randomUUID(), f.proposalId, f.v1Id, randomUUID(), f.memberId, `chk-env-${randomUUID()}`],
+        ),
+      ).rejects.toThrow();
+
+      await expect(
+        client.query(
+          `INSERT INTO "ledger_entry" (id, "proposalId", "versionId", "contributionId", "eventId", "userId", "entryKind", direction, "amountCents", currency, environment, "isSimulated")
+           VALUES ($1, $2, $3, $4, $5, $6, 'deposit_succeeded', 'debit', 100, 'USD', 'sandbox', true)`,
+          [randomUUID(), f.proposalId, f.v1Id, randomUUID(), rec.event.id, f.memberId],
+        ),
+      ).rejects.toThrow();
+
+      await expect(client.query('TRUNCATE TABLE "ledger_entry"')).rejects.toThrow(/append-only/i);
     } finally {
       client.release();
     }

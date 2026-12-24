@@ -55,10 +55,17 @@ function canonicalizeJson(value: unknown): string {
     }
     return JSON.stringify(value);
   }
+  if (value instanceof Date) {
+    return JSON.stringify(value.toISOString());
+  }
   if (Array.isArray(value)) {
     return `[${value.map(item => (item === undefined ? 'null' : canonicalizeJson(item))).join(',')}]`;
   }
   if (typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      throw new Error(`Unsupported object type in idempotency payload: ${String(value.constructor?.name ?? 'object')}`);
+    }
     const entries = Object.entries(value as Record<string, unknown>)
       .filter(([, entryValue]) => entryValue !== undefined)
       .sort(([left], [right]) => compareCodePoints(left, right));
@@ -341,7 +348,11 @@ export async function recordFundingEventAndLedger(
     existing.event_request_hash !== input.requestHash ||
     existing.event_proposal_id !== input.proposalId ||
     existing.event_version_id !== input.versionId ||
-    existing.event_user_id !== input.userId
+    existing.event_user_id !== input.userId ||
+    existing.event_event_type !== eventType ||
+    existing.event_amount_cents !== input.amountCents ||
+    existing.event_contribution_id !== input.contributionId ||
+    existing.event_provider_ref !== input.providerRef
   ) {
     throw new LedgerConflictError('Idempotency key was already used with a different request payload');
   }
@@ -424,7 +435,7 @@ export async function readProposalLedger(
         "isSimulated", reason, "createdBy", "createdAt"
       FROM "funding_event"
       WHERE "proposalId" = $1 AND "versionId" = $2
-      ORDER BY "createdAt" ASC, id ASC`,
+      ORDER BY seq ASC`,
       [proposalId, versionId],
     ),
     client.query<LedgerEntryRow>(
@@ -434,7 +445,7 @@ export async function readProposalLedger(
         "isSimulated", "createdAt"
       FROM "ledger_entry"
       WHERE "proposalId" = $1 AND "versionId" = $2
-      ORDER BY "createdAt" ASC, id ASC`,
+      ORDER BY seq ASC`,
       [proposalId, versionId],
     ),
   ]);

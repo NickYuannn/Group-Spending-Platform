@@ -229,6 +229,9 @@ export type DeriveFundingInput = {
 export function deriveFundingSummary(input: DeriveFundingInput): FundingSummary {
   const totalCents = centsSchema.parse(input.totalCents);
   const shareByUser = new Map(input.shares.map(share => [share.userId, centsSchema.parse(share.amountCents)]));
+  if (shareByUser.size !== input.shares.length) {
+    throw new Error('Allocation shares must not contain duplicate participants');
+  }
   const shareSum = input.shares.reduce((sum, share) => sum + share.amountCents, 0);
   if (shareSum !== totalCents) {
     throw new Error('Allocation shares must sum exactly to approved total');
@@ -312,10 +315,10 @@ export function deriveFundingSummary(input: DeriveFundingInput): FundingSummary 
       state = 'refund_pending';
     } else if (pendingContributionId) {
       state = 'pending';
-    } else if (hasRefunded && availableCents === 0) {
-      state = 'refunded';
     } else if (latestEvent?.eventType === 'failed') {
       state = 'failed';
+    } else if (hasRefunded && availableCents === 0) {
+      state = 'refunded';
     } else if (shareCents === 0) {
       state = 'succeeded';
     }
@@ -354,6 +357,8 @@ export function deriveFundingSummary(input: DeriveFundingInput): FundingSummary 
     checkoutBlockReason = 'Simulated contributions were refunded.';
   } else if (input.status !== 'READY_FOR_CHECKOUT') {
     checkoutBlockReason = `Proposal is not ready for sandbox checkout (${input.status}).`;
+  } else if (members.some(m => m.state === 'refund_pending')) {
+    checkoutBlockReason = 'Simulated refunds are still pending.';
   } else if (availableCents !== requiredCents) {
     checkoutBlockReason = 'Simulated available funds do not match the required amount.';
   }
