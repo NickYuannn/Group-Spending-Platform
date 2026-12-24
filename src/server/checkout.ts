@@ -17,6 +17,7 @@ import {
 import { idParamsSchema } from '../shared/contracts.js';
 import { deriveFundingSummary } from '../shared/sandbox.js';
 import { recordAnalyticsEvent } from './analytics.js';
+import { resolveAffiliateLink, type AffiliateProgramConfig } from '../shared/affiliate.js';
 import type { Auth } from './auth.js';
 import { hashIdempotencyPayload, readProposalLedger, recordAuditEvent } from './ledger.js';
 
@@ -93,7 +94,7 @@ function mapPurchaseRecord(row: PurchaseRecordDbRow): PurchaseRecordView {
   };
 }
 
-export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, baseURL: string) {
+export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, baseURL: string, programs: readonly AffiliateProgramConfig[] = []) {
   async function actor(request: FastifyRequest): Promise<string | null> {
     return (await auth.api.getSession({ headers: fromNodeHeaders(request.headers) }))?.user.id ?? null;
   }
@@ -213,14 +214,18 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
     client: PoolClient,
     proposal: ProposalRow,
     version: VersionRow,
+    userId: string,
   ): Promise<CheckoutSummary> {
     const record = await readPurchaseRecord(client, proposal.id, version.id);
     const mode = record?.mode ?? proposal.mode ?? null;
     const sandboxEligible = await isSandboxCheckoutEligible(client, proposal, version);
     const sandboxReady = proposal.status === 'READY_FOR_CHECKOUT' && sandboxEligible;
-    const hasMerchantUrl = isValidMerchantUrl(version.productUrl);
-    const canOpenPilot = proposal.status === 'APPROVED' && !!version.buyerId && version.totalCents !== null && hasMerchantUrl;
-    const canOpenSandbox = sandboxReady && !!version.buyerId && version.totalCents !== null && hasMerchantUrl;
+    const merchantUrl = isValidMerchantUrl(version.productUrl) ? version.productUrl : null;
+    const affiliate = merchantUrl && version.buyerId === userId && mode === 'pilot' && proposal.status === 'CHECKOUT_OPENED'
+      ? resolveAffiliateLink(merchantUrl, programs)
+      : null;
+    const canOpenPilot = proposal.status === 'APPROVED' && !!version.buyerId && version.totalCents !== null && merchantUrl !== null;
+    const canOpenSandbox = sandboxReady && !!version.buyerId && version.totalCents !== null && merchantUrl !== null;
     const isSimulated = mode === 'sandbox' || (mode === null && proposal.status === 'READY_FOR_CHECKOUT');
     // Pilot mode MUST NEVER claim verified funds.
     const verifiedFunds = mode === 'sandbox' ? sandboxEligible : false;
@@ -233,7 +238,10 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
       mode,
       buyerId: version.buyerId,
       approvedTotalCents: version.totalCents,
-      merchantUrl: hasMerchantUrl ? version.productUrl : null,
+      merchantUrl,
+      affiliateLink: affiliate?.isAffiliate && affiliate.disclosureText
+        ? { url: affiliate.url, disclosure: affiliate.disclosureText }
+        : null,
       isSimulated,
       verifiedFunds,
       checkoutOpenedAt: toIso(proposal.checkoutOpenedAt),
@@ -260,7 +268,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
       if (!proposal) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       const version = await loadCurrentVersion(client, proposal.id, proposal.currentVersion);
       if (!version) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
-      const summary = await buildCheckoutSummary(client, proposal, version);
+      const summary = await buildCheckoutSummary(client, proposal, version, userId);
       await client.query('COMMIT');
       return summary;
     } catch (error) {
@@ -324,7 +332,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         if (row?.details && row.actorId === userId && proposal.mode === input.data.mode) {
           const parsed = JSON.parse(row.details) as { idempotencyKey?: string; requestHash?: string };
           if (parsed.idempotencyKey === input.data.idempotencyKey && parsed.requestHash === openHash) {
-            const summary = await buildCheckoutSummary(client, proposal, version);
+            const summary = await buildCheckoutSummary(client, proposal, version, userId);
             await client.query('COMMIT');
             return summary;
           }
@@ -371,7 +379,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
           eventName: 'checkout_opened', mode: 'sandbox', groupId: proposal.groupId,
           proposalId: proposal.id, versionId: version.id,
         });
-        const summary = await buildCheckoutSummary(client, updated.rows[0], version);
+        const summary = await buildCheckoutSummary(client, updated.rows[0], version, userId);
         await client.query('COMMIT');
         return summary;
       }
@@ -409,7 +417,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         eventName: 'checkout_opened', mode: 'pilot', groupId: proposal.groupId,
         proposalId: proposal.id, versionId: version.id,
       });
-      const summary = await buildCheckoutSummary(client, updated.rows[0], version);
+      const summary = await buildCheckoutSummary(client, updated.rows[0], version, userId);
       await client.query('COMMIT');
       return summary;
     } catch (error) {
@@ -483,7 +491,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
           await client.query('ROLLBACK');
           return reply.code(409).send({ error: 'Idempotency key was already used with a different request payload' });
         }
-        const summary = await buildCheckoutSummary(client, proposal, version);
+        const summary = await buildCheckoutSummary(client, proposal, version, userId);
         await client.query('COMMIT');
         return reply.code(200).send(summary);
       }
@@ -597,7 +605,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
           proposalId: proposal.id, versionId: version.id,
         });
       }
-      const summary = await buildCheckoutSummary(client, updated.rows[0], version);
+      const summary = await buildCheckoutSummary(client, updated.rows[0], version, userId);
       await client.query('COMMIT');
       return reply.code(201).send(summary);
     } catch (error) {

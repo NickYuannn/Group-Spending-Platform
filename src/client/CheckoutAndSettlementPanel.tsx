@@ -175,6 +175,18 @@ export function CheckoutAndSettlementPanel({
     }
   }
 
+  function trackAffiliateClick() {
+    if (!checkout?.affiliateLink) return;
+    void fetch('/api/proposals/' + proposalId + '/affiliate/click', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ expectedVersion: proposalVersion, idempotencyKey: makeKey() }),
+      keepalive: true,
+    }).catch(() => {
+      // The link can still open if recording the click fails.
+    });
+  }
+
   async function confirmPurchase(event: FormEvent<HTMLFormElement>, mode: 'sandbox' | 'pilot') {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -277,12 +289,22 @@ export function CheckoutAndSettlementPanel({
             </dl>
 
             {isBuyer && checkout.mode === 'pilot' && checkout.status === 'CHECKOUT_OPENED' && checkout.merchantUrl && (
-              <p className="prompt-muted">
-                Merchant link:{' '}
-                <a className="offer-link underline" href={checkout.merchantUrl} target="_blank" rel="noreferrer">
+              <div className="prompt-muted">
+                {checkout.affiliateLink && (
+                  <p id={'affiliate-disclosure-' + proposalId}>{checkout.affiliateLink.disclosure}</p>
+                )}
+                <a
+                  className="offer-link underline"
+                  href={checkout.affiliateLink?.url ?? checkout.merchantUrl}
+                  target="_blank"
+                  rel={checkout.affiliateLink ? 'noreferrer sponsored' : 'noreferrer'}
+                  aria-describedby={checkout.affiliateLink ? 'affiliate-disclosure-' + proposalId : undefined}
+                  onClick={trackAffiliateClick}
+                  onAuxClick={event => { if (event.button === 1) trackAffiliateClick(); }}
+                >
                   Open merchant page manually
                 </a>
-              </p>
+              </div>
             )}
 
             {isBuyer && checkout.canOpenPilot && (

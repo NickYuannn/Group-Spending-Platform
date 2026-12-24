@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import pg from 'pg';
 import { authEnvSchema, serverEnvSchema } from '../shared/env.js';
+import { loadAffiliatePrograms } from './affiliate.js';
 import { buildApp } from './app.js';
 import { createAuth } from './auth.js';
 import { DiscoveryService, loadCatalog } from './discovery.js';
@@ -9,6 +10,7 @@ const authEnv = authEnvSchema.parse(process.env);
 const pool = new pg.Pool({ connectionString: authEnv.DATABASE_URL });
 const auth = createAuth(pool, { baseURL: authEnv.AUTH_BASE_URL, secret: authEnv.AUTH_SECRET });
 const discovery = new DiscoveryService(await loadCatalog(process.env.DISCOVERY_CATALOG_PATH));
-const app = buildApp(auth, authEnv.AUTH_BASE_URL, pool, discovery);
+const programs = await loadAffiliatePrograms(process.env.AFFILIATE_PROGRAMS_PATH);
+const app = buildApp(auth, authEnv.AUTH_BASE_URL, pool, discovery, undefined, { programs });
 app.addHook('onClose', async () => { await pool.end(); });
 try { await app.listen({ host: env.HOST, port: env.PORT }); } catch (error) { app.log.error(error); process.exitCode = 1; }
