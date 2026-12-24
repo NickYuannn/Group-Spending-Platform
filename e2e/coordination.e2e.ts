@@ -21,6 +21,8 @@ async function openPurchase(page: Page) {
 }
 
 test('four group members negotiate and approve the same version', async ({ browser }) => {
+  // Better Auth allows three sign-ups per IP per ten seconds; wait for prior specs sharing 127.0.0.1.
+  await new Promise(resolve => setTimeout(resolve, 11_000));
   const run = randomUUID();
   const people = [];
   for (const name of ['Alice', 'Bob', 'Carol']) people.push(await register(browser, name, run));
