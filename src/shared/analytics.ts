@@ -1,0 +1,277 @@
+import { z } from 'zod';
+
+/**
+ * Privacy-conscious pilot analytics contracts and pure funnel aggregation.
+ *
+ * Strictly excludes PII (email, name, IP, user agent, passwords), free-text
+ * notes/receipts, and financial credentials (card/bank data).
+ * Sandbox events are always tracked separately and never count as pilot purchases.
+ */
+
+export const analyticsEventNameSchema = z.enum([
+  'group_activated',
+  'proposal_created',
+  'proposal_approved',
+  'checkout_opened',
+  'purchase_reported',
+  'sandbox_settled',
+]);
+export type AnalyticsEventName = z.infer<typeof analyticsEventNameSchema>;
+
+export const analyticsModeSchema = z.enum(['none', 'sandbox', 'pilot']);
+export type AnalyticsMode = z.infer<typeof analyticsModeSchema>;
+
+const analyticsIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z0-9_-]+$/, 'Invalid analytics identifier');
+
+export const analyticsEventKeySchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(256)
+  .regex(/^[A-Za-z0-9:_-]+$/, 'Invalid analytics event key');
+
+function validateEventInvariants(
+  event: {
+    eventName: AnalyticsEventName;
+    mode: AnalyticsMode;
+    proposalId?: string | null;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (event.eventName === 'sandbox_settled' && event.mode !== 'sandbox') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['mode'],
+      message: 'sandbox_settled events must use sandbox mode',
+    });
+  }
+  if (event.eventName === 'purchase_reported' && event.mode !== 'pilot') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['mode'],
+      message: 'purchase_reported events must use pilot mode',
+    });
+  }
+  if (event.eventName === 'checkout_opened' && event.mode === 'none') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['mode'],
+      message: 'checkout_opened events must specify pilot or sandbox mode',
+    });
+  }
+  if (event.eventName !== 'group_activated' && !event.proposalId) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['proposalId'],
+      message: `${event.eventName} events require a proposalId`,
+    });
+  }
+}
+
+export const analyticsEventInputSchema = z
+  .object({
+    eventKey: analyticsEventKeySchema,
+    eventName: analyticsEventNameSchema,
+    mode: analyticsModeSchema,
+    groupId: analyticsIdSchema,
+    proposalId: analyticsIdSchema.nullable().optional(),
+    versionId: analyticsIdSchema.nullable().optional(),
+    occurredAt: z.iso.datetime().optional(),
+  })
+  .strict()
+  .superRefine(validateEventInvariants);
+
+export type AnalyticsEventInput = z.infer<typeof analyticsEventInputSchema>;
+
+export const analyticsEventRowSchema = z
+  .object({
+    id: analyticsIdSchema.optional(),
+    eventKey: analyticsEventKeySchema,
+    eventName: analyticsEventNameSchema,
+    mode: analyticsModeSchema,
+    groupId: analyticsIdSchema,
+    proposalId: analyticsIdSchema.nullable(),
+    versionId: analyticsIdSchema.nullable(),
+    occurredAt: z.iso.datetime(),
+  })
+  .strict();
+
+export type AnalyticsEventRow = z.infer<typeof analyticsEventRowSchema>;
+
+/** Deterministic deduplication key scoped to event name, mode, and entity ID. */
+export function makeAnalyticsEventKey(
+  eventName: AnalyticsEventName,
+  mode: AnalyticsMode,
+  entityId: string,
+): string {
+  const validEventName = analyticsEventNameSchema.parse(eventName);
+  const validMode = analyticsModeSchema.parse(mode);
+  const validEntityId = analyticsIdSchema.parse(entityId);
+  return `${validEventName}:${validMode}:${validEntityId}`;
+}
+
+export type FunnelRatio = {
+  numerator: number;
+  denominator: number;
+  rate: number | null;
+};
+
+function makeFunnelRatio(numerator: number, denominator: number): FunnelRatio {
+  if (denominator <= 0) {
+    return { numerator, denominator: 0, rate: null };
+  }
+  return {
+    numerator,
+    denominator,
+    rate: numerator / denominator,
+  };
+}
+
+export type PilotFunnel = {
+  totalUniqueEvents: number;
+  duplicateEventsIgnored: number;
+  /** Distinct groups that reached >= 2 members. */
+  groupsActivated: number;
+  /** Distinct activated groups that created at least one proposal. */
+  activatedGroupsWithProposal: number;
+  /** Distinct proposals created. */
+  proposalsCreated: number;
+  /** Distinct proposals that received unanimous approval. */
+  proposalsApproved: number;
+  /** Distinct proposals with a pilot-mode checkout_opened event. */
+  pilotCheckoutOpened: number;
+  /** Distinct proposals with a pilot-mode purchase_reported event. */
+  pilotPurchasesReported: number;
+  /** Distinct proposals with a sandbox-mode sandbox_settled event (never counted as pilot purchase). */
+  sandboxSettled: number;
+  cohort: {
+    startAt: string | null;
+    endAt: string | null;
+  };
+  metrics: {
+    /** Denominator: groupsActivated */
+    activatedGroupProposalRate: FunnelRatio;
+    /** Denominator: proposalsCreated */
+    proposalApprovalRate: FunnelRatio;
+    /** Denominator: proposalsApproved */
+    approvedToPilotCheckoutRate: FunnelRatio;
+    /** Denominator: proposalsApproved */
+    approvedToPilotPurchaseRate: FunnelRatio;
+  };
+};
+
+/**
+ * Computes PRD §8 pilot funnel metrics from raw analytics event rows.
+ *
+ * - Deduplicates strictly by `eventKey` so duplicate records never inflate counts or ratios.
+ * - Counts sandbox settlements separately from pilot purchases.
+ * - Returns `rate: null` whenever a denominator is 0 (never `NaN` or `Infinity`).
+ */
+export function computePilotFunnel(events: readonly AnalyticsEventRow[]): PilotFunnel {
+  const seenKeys = new Set<string>();
+  let duplicateEventsIgnored = 0;
+
+  const activatedGroupIds = new Set<string>();
+  const groupsWithProposalIds = new Set<string>();
+  const createdProposalIds = new Set<string>();
+  const approvedProposalIds = new Set<string>();
+  const pilotCheckoutProposalIds = new Set<string>();
+  const pilotPurchaseProposalIds = new Set<string>();
+  const sandboxSettledProposalIds = new Set<string>();
+
+  let minMs = Infinity;
+  let maxMs = -Infinity;
+  let startAt: string | null = null;
+  let endAt: string | null = null;
+
+  for (const event of events) {
+    if (seenKeys.has(event.eventKey)) {
+      duplicateEventsIgnored += 1;
+      continue;
+    }
+    seenKeys.add(event.eventKey);
+
+    const parsedMs = Date.parse(event.occurredAt);
+    if (Number.isFinite(parsedMs)) {
+      if (parsedMs < minMs) {
+        minMs = parsedMs;
+        startAt = event.occurredAt;
+      }
+      if (parsedMs > maxMs) {
+        maxMs = parsedMs;
+        endAt = event.occurredAt;
+      }
+    }
+
+    const proposalKey = event.proposalId ?? event.eventKey;
+
+    switch (event.eventName) {
+      case 'group_activated':
+        activatedGroupIds.add(event.groupId);
+        break;
+      case 'proposal_created':
+        groupsWithProposalIds.add(event.groupId);
+        createdProposalIds.add(proposalKey);
+        break;
+      case 'proposal_approved':
+        approvedProposalIds.add(proposalKey);
+        break;
+      case 'checkout_opened':
+        if (event.mode === 'pilot') {
+          pilotCheckoutProposalIds.add(proposalKey);
+        }
+        break;
+      case 'purchase_reported':
+        if (event.mode === 'pilot') {
+          pilotPurchaseProposalIds.add(proposalKey);
+        }
+        break;
+      case 'sandbox_settled':
+        if (event.mode === 'sandbox') {
+          sandboxSettledProposalIds.add(proposalKey);
+        }
+        break;
+    }
+  }
+
+  let activatedGroupsWithProposal = 0;
+  for (const groupId of activatedGroupIds) {
+    if (groupsWithProposalIds.has(groupId)) {
+      activatedGroupsWithProposal += 1;
+    }
+  }
+
+  const groupsActivated = activatedGroupIds.size;
+  const proposalsCreated = createdProposalIds.size;
+  const proposalsApproved = approvedProposalIds.size;
+  const pilotCheckoutOpened = pilotCheckoutProposalIds.size;
+  const pilotPurchasesReported = pilotPurchaseProposalIds.size;
+  const sandboxSettled = sandboxSettledProposalIds.size;
+
+  return {
+    totalUniqueEvents: seenKeys.size,
+    duplicateEventsIgnored,
+    groupsActivated,
+    activatedGroupsWithProposal,
+    proposalsCreated,
+    proposalsApproved,
+    pilotCheckoutOpened,
+    pilotPurchasesReported,
+    sandboxSettled,
+    cohort: {
+      startAt,
+      endAt,
+    },
+    metrics: {
+      activatedGroupProposalRate: makeFunnelRatio(activatedGroupsWithProposal, groupsActivated),
+      proposalApprovalRate: makeFunnelRatio(proposalsApproved, proposalsCreated),
+      approvedToPilotCheckoutRate: makeFunnelRatio(pilotCheckoutOpened, proposalsApproved),
+      approvedToPilotPurchaseRate: makeFunnelRatio(pilotPurchasesReported, proposalsApproved),
+    },
+  };
+}
