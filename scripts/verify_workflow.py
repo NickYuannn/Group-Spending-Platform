@@ -1,16 +1,34 @@
-"""Check workflow files and demonstrate regression and SHA-bound review loops."""
+"""Check workflow files and demonstrate regression, routing, and SHA-bound review loops."""
 from pathlib import Path
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+CORE_SKILLS = (
+    "development",
+    "independent-review",
+    "regression-testing",
+    "continuous-improvement",
+    "merge-reviewed",
+)
+DOMAIN_SKILLS = (
+    "database-migrations",
+    "auth-security",
+    "frontend-concurrency",
+    "financial-invariants",
+    "environment-troubleshooting",
+)
 
 
 def main():
-    for name in ("development", "independent-review", "regression-testing", "continuous-improvement", "merge-reviewed"):
+    for name in (*CORE_SKILLS, *DOMAIN_SKILLS):
         text = (ROOT / ".agents" / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
-        assert text.startswith("---\n") and f"name: {name}" in text and "description:" in text
-        assert "Trigger:" in text and "Inputs:" in text and "Exit:" in text and "Example:" in text
+        assert text.startswith("---\n") and f"name: {name}" in text and "description:" in text, name
+        assert "Trigger:" in text and "Inputs:" in text and "Exit:" in text and "Example:" in text, name
+
+    # Demonstrate regression testing fail-before / pass-after loop.
     broken = lambda total: [total // 2, total // 2]
     fixed = lambda total: [total // 2, total - total // 2]
+
     def regression(allocate):
         assert sum(allocate(5)) == 5, "allocation must preserve all cents"
 
@@ -23,11 +41,21 @@ def main():
         raise AssertionError("broken implementation unexpectedly passed")
     regression(fixed)
     print("After fix: the same regression passed.")
+
+    # Demonstrate SHA-bound review invalidation.
     approved_sha, candidate_sha = "candidate-a", "candidate-a"
     assert approved_sha == candidate_sha
     candidate_sha = "candidate-b"
     assert approved_sha != candidate_sha, "changed candidate requires review"
-    print("Workflow structure and regression/review demonstration passed.")
+
+    # Demonstrate deterministic risk routing fails safe on critical/unknown paths.
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import route_review
+    assert route_review.route_changes(["README.md"]).level == 1
+    assert route_review.route_changes(["src/client/PurchaseList.tsx"]).level == 2
+    assert route_review.route_changes(["src/server/auth.ts"]).level == 3
+    assert route_review.route_changes(["unknown/file.xyz"]).level == 3
+    print("Workflow structure, routing, and regression/review demonstration passed.")
 
 
 if __name__ == "__main__":

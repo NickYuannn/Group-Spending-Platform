@@ -1,6 +1,14 @@
 # Lessons
 
 Record only verified, reusable lessons. Do not include credentials or sensitive data.
+Load only rows matching your task tags from `scripts/route_review.py` (`environment`, `database`, `auth`, `frontend`, `workflow`, `review`, `financial`).
+
+## Tag index
+- `environment`: #21 (git ownership), #1 (proxy port), #29 (Windows `npm.cmd`, sandbox refresh)
+- `database`: #1 (Windows Drizzle fixture, temp path), #3 (lock-then-`clock_timestamp()`), #28 (`timestamptz`), #6 (lock-then-read)
+- `auth`: #2 (origin check), #28 (`timestamptz` expiry), #50 (`GET /api/friends` anti-enumeration)
+- `frontend`: #3 (stale async selection), #7 (`hashchange`), M3 (Playwright `--bypass-lock`, badge outside `<button>`), #50 (Docker Vite reload)
+- `workflow` / `review`: #21 (fail-before/pass-after), #29 (synchronous REST merge endpoint)
 
 | Issue | Failure | Root cause | Safeguard | Verification | Skill |
 |---|---|---|---|---|---|
