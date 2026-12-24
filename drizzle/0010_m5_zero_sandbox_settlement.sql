@@ -1,0 +1,2 @@
+ALTER TABLE "settlement" DROP CONSTRAINT "settlement_amount_chk";--> statement-breakpoint
+ALTER TABLE "settlement" ADD CONSTRAINT "settlement_amount_chk" CHECK ("settlement"."amountCents" > 0 OR ("settlement"."mode" = 'sandbox' AND "settlement"."amountCents" = 0));
