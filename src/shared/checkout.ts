@@ -89,6 +89,7 @@ export type CheckoutSummary = {
   buyerId: string | null;
   approvedTotalCents: number | null;
   merchantUrl: string | null;
+  affiliateLink?: { url: string; disclosure: string } | null;
   isSimulated: boolean;
   verifiedFunds: boolean;
   checkoutOpenedAt: string | null;

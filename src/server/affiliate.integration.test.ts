@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { readAffiliateSummary, recordConfirmedAffiliateCommission } from './affiliate.js';
 import { buildApp } from './app.js';
 import { createAuth } from './auth.js';
 
@@ -8,26 +9,17 @@ const databaseURL = process.env.DATABASE_URL;
 if (!databaseURL) throw new Error('DATABASE_URL is required for affiliate integration tests');
 const pool = new pg.Pool({ connectionString: databaseURL });
 const baseURL = 'http://localhost:5173';
-const app = buildApp(
-  createAuth(pool, { baseURL, secret: 'test-only-secret-123456789012345678901234567890' }),
-  baseURL,
-  pool,
-  undefined,
-  undefined,
-  {
-    programs: [
-      {
-        programId: 'prog-demo',
-        merchant: 'Example Store',
-        allowedHosts: ['example-store.test'],
-        eligible: true,
-        disclosureText: 'Commission disclosure: eligible referral link may earn a fee.',
-        queryParamName: 'ref',
-        queryParamValue: 'demo-mvp',
-      },
-    ],
-  },
-);
+const programs = [{
+  programId: 'prog-demo',
+  merchant: 'Example Store',
+  allowedHosts: ['example-store.test'],
+  eligible: true,
+  disclosureText: 'We may earn a commission from this referral.',
+  queryParamName: 'ref',
+  queryParamValue: 'demo-mvp',
+}];
+const auth = createAuth(pool, { baseURL, secret: 'test-only-secret-123456789012345678901234567890' });
+const app = buildApp(auth, baseURL, pool, undefined, undefined, { programs });
 
 async function signup(index: number) {
   const email = `affiliate-${randomUUID()}@example.test`;
@@ -43,59 +35,77 @@ async function signup(index: number) {
   const cookies = Array.isArray(values) ? values : [String(values ?? '')];
   const cookie = cookies.find(value => value.includes('session_token='))?.split(';')[0];
   if (!cookie) throw new Error('Missing session cookie');
-  return { cookie, headers: { cookie, origin: baseURL } };
+  return { id: response.json().user.id as string, headers: { cookie, origin: baseURL } };
 }
 
 describe('disclosed affiliate link API (#17)', () => {
   beforeAll(async () => { await app.ready(); });
   afterAll(async () => { await app.close(); await pool.end(); });
 
-  it('tracks clicks separately from confirmed commissions, discloses eligible links, and falls back to ordinary URLs', async () => {
-    const user = await signup(1);
-    expect((await app.inject({ method: 'POST', url: '/api/affiliate/click', payload: { merchant: 'Example Store', destinationUrl: 'https://example-store.test/p', idempotencyKey: `c-${randomUUID()}` } })).statusCode).toBe(401);
+  it('discloses eligible links in checkout and records commissions only through the operator', async () => {
+    const buyer = await signup(1);
+    const outsider = await signup(2);
+    async function post(url: string, status: number, payload: object) {
+      const response = await app.inject({ method: 'POST', url, headers: buyer.headers, payload });
+      expect(response.statusCode, url).toBe(status);
+      return response.json();
+    }
 
-    const eligibleClick = await app.inject({
-      method: 'POST',
-      url: '/api/affiliate/click',
-      headers: user.headers,
-      payload: { merchant: 'Example Store', destinationUrl: 'https://example-store.test/microwave', idempotencyKey: `c1-${randomUUID()}` },
+    const { id: group } = await post('/api/groups', 201, { name: 'Affiliate test group' });
+    async function open(productUrl: string) {
+      const draft = {
+        item: 'Microwave', budgetCents: 10000, requirements: '', productUrl,
+        totalCents: 10000, participantIds: [buyer.id],
+      };
+      const { id } = await post('/api/groups/' + group + '/proposals', 201, draft);
+      const base = '/api/proposals/' + id;
+      await post(base + '/submit', 200, { expectedVersion: 1 });
+      const revise = await app.inject({
+        method: 'PUT', url: base + '/revision', headers: buyer.headers,
+        payload: { ...draft, allocation: { mode: 'equal' }, expectedVersion: 2, buyerId: buyer.id },
+      });
+      expect(revise.statusCode).toBe(200);
+      await post(base + '/approve', 200, { expectedVersion: 3 });
+      const summary = await post(base + '/checkout/open', 200, {
+        mode: 'pilot', expectedVersion: 3, idempotencyKey: randomUUID(),
+      });
+      return { id, base, summary };
+    }
+
+    const eligible = await open('https://example-store.test/microwave?sku=1');
+    expect(eligible.summary.affiliateLink).toEqual({
+      url: 'https://example-store.test/microwave?sku=1&ref=demo-mvp',
+      disclosure: programs[0].disclosureText,
     });
-    expect(eligibleClick.statusCode).toBe(201);
-    expect(eligibleClick.json()).toMatchObject({ isAffiliate: true, programId: 'prog-demo' });
-    expect(eligibleClick.json().url).toContain('ref=demo-mvp');
+    const regular = await open('https://other.test/microwave');
+    expect(regular.summary).toMatchObject({ merchantUrl: 'https://other.test/microwave', affiliateLink: null });
 
-    const fallbackClick = await app.inject({
-      method: 'POST',
-      url: '/api/affiliate/click',
-      headers: user.headers,
-      payload: { merchant: 'Other Store', destinationUrl: 'https://other.test/item', idempotencyKey: `c2-${randomUUID()}` },
+    const payload = { expectedVersion: 3, idempotencyKey: randomUUID() };
+    const url = eligible.base + '/affiliate/click';
+    expect((await app.inject({ method: 'POST', url, payload })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url, payload, headers: outsider.headers })).statusCode).toBe(404);
+    await post(url, 201, payload);
+    await post(url, 200, payload);
+    const clicks = await pool.query(
+      'SELECT "destinationUrl", "commissionCents" FROM "affiliate_link_event" WHERE "proposalId" = $1',
+      [eligible.id],
+    );
+    expect(clicks.rows).toEqual([{ destinationUrl: 'https://example-store.test/microwave', commissionCents: null }]);
+
+    const entry = {
+      proposalId: eligible.id, merchant: programs[0].merchant, programId: programs[0].programId,
+      destinationUrl: eligible.summary.merchantUrl, commissionCents: 300, idempotencyKey: randomUUID(),
+    };
+    await post('/api/affiliate/commission', 404, entry);
+    await expect(recordConfirmedAffiliateCommission(pool, programs, { ...entry, programId: 'unknown' })).rejects.toThrow(/not eligible/);
+    const before = await readAffiliateSummary(pool);
+    expect(await recordConfirmedAffiliateCommission(pool, programs, entry)).toEqual({ recorded: true, deduplicated: false });
+    expect(await recordConfirmedAffiliateCommission(pool, programs, entry)).toEqual({ recorded: true, deduplicated: true });
+    const after = await readAffiliateSummary(pool);
+    expect(after).toMatchObject({
+      affiliateClicks: before.affiliateClicks,
+      confirmedCommissionCount: before.confirmedCommissionCount + 1,
+      confirmedCommissionCents: before.confirmedCommissionCents + 300,
     });
-    expect(fallbackClick.statusCode).toBe(201);
-    expect(fallbackClick.json()).toMatchObject({ isAffiliate: false, url: 'https://other.test/item', fallbackReason: 'no_program' });
-
-    expect((await app.inject({
-      method: 'POST',
-      url: '/api/affiliate/commission',
-      headers: user.headers,
-      payload: { merchant: 'Other Store', programId: 'unknown', destinationUrl: 'https://other.test/item', commissionCents: 200, idempotencyKey: `cmbad-${randomUUID()}` },
-    })).statusCode).toBe(409);
-
-    const comm = await app.inject({
-      method: 'POST',
-      url: '/api/affiliate/commission',
-      headers: user.headers,
-      payload: { merchant: 'Example Store', programId: 'prog-demo', destinationUrl: 'https://example-store.test/microwave', commissionCents: 300, idempotencyKey: `cm1-${randomUUID()}` },
-    });
-    expect(comm.statusCode).toBe(201);
-
-    const summary = await app.inject({ method: 'GET', url: '/api/affiliate/summary', headers: user.headers });
-    expect(summary.statusCode).toBe(200);
-    expect(summary.json()).toMatchObject({
-      totalClicks: 2,
-      affiliateClicks: 1,
-      ordinaryClicks: 1,
-      confirmedCommissionCount: 1,
-      confirmedCommissionCents: 300,
-    });
-  }, 15_000);
+  }, 25_000);
 });
