@@ -32,7 +32,7 @@ async function signup(index: number) {
   return { id, cookie, headers: { cookie, origin: baseURL } };
 }
 
-async function createApprovedProposal(seed: number) {
+async function createApprovedProposal(seed: number, memberShareCents = 7000) {
   const buyer = await signup(seed * 10 + 1);
   const member = await signup(seed * 10 + 2);
   const outsider = await signup(seed * 10 + 3);
@@ -46,7 +46,7 @@ async function createApprovedProposal(seed: number) {
     productUrl: 'https://merchant.example/m',
     totalCents: 10000,
     participantIds: [buyer.id, member.id],
-    allocation: { mode: 'custom', shares: [{ userId: buyer.id, amountCents: 3000 }, { userId: member.id, amountCents: 7000 }] },
+    allocation: { mode: 'custom', shares: [{ userId: buyer.id, amountCents: 10000 - memberShareCents }, { userId: member.id, amountCents: memberShareCents }] },
   };
   const created = await app.inject({ method: 'POST', url: `/api/groups/${groupId}/proposals`, headers: buyer.headers, payload: draft });
   const proposalId = created.json().id as string;
@@ -90,6 +90,25 @@ describe('sandbox settlement and external payment reporting (#14)', () => {
     const sid = summary.settlements[0].id as string;
     await expect(pool.query('UPDATE "settlement" SET "amountCents" = 1 WHERE id = $1', [sid])).rejects.toThrow(/append-only/i);
     await expect(pool.query('DELETE FROM "settlement" WHERE id = $1', [sid])).rejects.toThrow(/append-only/i);
+  }, 15_000);
+
+  it('completes a zero reimbursement once and replays the same settlement', async () => {
+    const f = await createApprovedProposal(3, 0);
+    const post = (path: string, payload: Record<string, unknown>) => app.inject({
+      method: 'POST', url: `${f.base}/${path}`, headers: f.buyer.headers,
+      payload: { expectedVersion: 3, idempotencyKey: randomUUID(), ...payload },
+    });
+    expect((await post('funding/start', {})).statusCode).toBe(201);
+    expect((await post('checkout/open', { mode: 'sandbox' })).statusCode).toBe(200);
+    expect((await post('checkout/confirm', { mode: 'sandbox', finalTotalCents: 10000, receiptReference: 'ZERO-SIM' })).statusCode).toBe(201);
+
+    const before = await app.inject({ url: `${f.base}/settlement`, headers: f.buyer.headers });
+    expect(before.json()).toMatchObject({ status: 'PURCHASE_RECORDED', verified: false, nonBuyerRequiredCents: 0 });
+    const payload = { idempotencyKey: randomUUID() };
+    const results = await Promise.all([post('settlement/sandbox', payload), post('settlement/sandbox', payload)]);
+    expect(results.map(result => result.statusCode).sort()).toEqual([200, 201]);
+    expect(results[0].json()).toMatchObject({ status: 'SETTLED', verified: true, sandboxSettledCents: 0, settlements: [] });
+    expect((await post('settlement/sandbox', { ...payload, reference: 'changed' })).statusCode).toBe(409);
   }, 15_000);
 
   it('records external pilot reimbursements strictly as self-reported and unverified', async () => {

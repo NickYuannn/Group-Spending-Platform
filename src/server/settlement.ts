@@ -164,7 +164,7 @@ export function registerSettlement(app: FastifyInstance, auth: Auth, pool: Pool,
       externalReportedCents,
       remainingExternalUnreportedCents: Math.max(0, nonBuyerRequiredCents - externalReportedCents),
       isSimulated: mode === 'sandbox',
-      verified: mode === 'sandbox' && sandboxSettledCents === nonBuyerRequiredCents && nonBuyerRequiredCents >= 0,
+      verified: mode === 'sandbox' && proposal.status === 'SETTLED' && sandboxSettledCents === nonBuyerRequiredCents,
       warning: settlementWarning(mode),
       settlements,
     };
@@ -247,14 +247,33 @@ export function registerSettlement(app: FastifyInstance, auth: Auth, pool: Pool,
         return reply.code(200).send(summary);
       }
 
-      // Already settled sandbox version -> reject duplicate different key with 409
       if (proposal.status === 'SETTLED') {
+        // Zero-reimbursement settlements have an audit event rather than a positive-amount row.
+        const replay = await client.query(
+          `SELECT 1 FROM "audit_event"
+           WHERE "proposalId" = $1 AND "versionId" = $2 AND "actorId" = $3
+             AND action = 'settlement.sandbox_settled'
+             AND details::jsonb @> jsonb_build_object(
+               'amountCents', 0, 'idempotencyKey', $4::text, 'requestHash', $5::text
+             )`,
+          [proposal.id, ctx.versionId, userId, input.data.idempotencyKey, requestHash],
+        );
+        if (replay.rowCount === 1) {
+          const summary = await buildSummary(client, proposal);
+          await client.query('COMMIT');
+          return reply.code(200).send(summary);
+        }
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Sandbox settlement has already been completed for this version' });
       }
       if (proposal.status !== 'PURCHASE_RECORDED' || proposal.mode !== 'sandbox' || !ctx.purchaseRecord || ctx.purchaseRecord.mode !== 'sandbox') {
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Sandbox settlement requires PURCHASE_RECORDED status in sandbox mode' });
+      }
+      if (proposal.fundingVersionId !== ctx.versionId || ctx.totalCents === null
+        || ctx.purchaseRecord.buyerId !== ctx.buyerId || ctx.purchaseRecord.finalTotalCents !== ctx.totalCents) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Simulated funding and purchase must match the approved version' });
       }
 
       const { events, ledgerEntries } = await readProposalLedger(client, proposal.id, ctx.versionId);
@@ -263,7 +282,7 @@ export function registerSettlement(app: FastifyInstance, auth: Auth, pool: Pool,
         versionId: ctx.versionId,
         version: ctx.version,
         status: 'READY_FOR_CHECKOUT',
-        totalCents: ctx.totalCents!,
+        totalCents: ctx.totalCents,
         buyerId: ctx.buyerId,
         shares: ctx.shares,
         fundingStartedAt: toIso(proposal.fundingStartedAt),
@@ -318,6 +337,7 @@ export function registerSettlement(app: FastifyInstance, auth: Auth, pool: Pool,
         isSimulated: true,
         details: JSON.stringify({
           idempotencyKey: input.data.idempotencyKey,
+          requestHash,
           amountCents: funding.requiredCents,
           isSimulated: true,
           verified: true,
