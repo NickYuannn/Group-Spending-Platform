@@ -1,0 +1,141 @@
+import { z } from 'zod';
+import { centsSchema } from './allocation.js';
+import {
+  FUNDING_LOCKED_STATUSES,
+  expectedVersionSchema,
+  idempotencyKeySchema,
+} from './sandbox.js';
+
+export const checkoutModeSchema = z.enum(['sandbox', 'pilot']);
+export type CheckoutMode = z.infer<typeof checkoutModeSchema>;
+
+export const CHECKOUT_STATUSES = [
+  'CHECKOUT_OPENED',
+  'PURCHASE_RECORDED',
+  'PURCHASE_REPORTED',
+  'SETTLED',
+  'EXTERNAL_SETTLEMENT_REPORTED',
+] as const;
+
+export const PROPOSAL_LOCKED_STATUSES = [
+  ...FUNDING_LOCKED_STATUSES,
+  ...CHECKOUT_STATUSES,
+] as const;
+
+export function isProposalLockedStatus(status: string): boolean {
+  return (PROPOSAL_LOCKED_STATUSES as readonly string[]).includes(status);
+}
+
+export const receiptReferenceSchema = z
+  .string()
+  .trim()
+  .min(1, 'Receipt or order reference is required')
+  .max(200);
+
+export const checkoutNoteSchema = z.string().trim().max(1000).optional();
+
+export const openCheckoutSchema = z
+  .object({
+    mode: checkoutModeSchema,
+    expectedVersion: expectedVersionSchema,
+    idempotencyKey: idempotencyKeySchema,
+  })
+  .strict();
+
+export const confirmPurchaseSchema = z
+  .object({
+    mode: checkoutModeSchema,
+    expectedVersion: expectedVersionSchema,
+    finalTotalCents: centsSchema,
+    receiptReference: receiptReferenceSchema,
+    note: checkoutNoteSchema,
+    idempotencyKey: idempotencyKeySchema,
+  })
+  .strict();
+
+export const reopenPriceChangeSchema = z
+  .object({
+    expectedVersion: expectedVersionSchema,
+    newTotalCents: centsSchema,
+    reason: z.string().trim().max(500).optional(),
+    idempotencyKey: idempotencyKeySchema,
+  })
+  .strict();
+
+export type PurchaseRecordView = {
+  id: string;
+  proposalId: string;
+  versionId: string;
+  mode: CheckoutMode;
+  buyerId: string;
+  approvedTotalCents: number;
+  finalTotalCents: number;
+  currency: 'USD';
+  merchantUrl: string;
+  receiptReference: string;
+  isSimulated: boolean;
+  verifiedFunds: boolean;
+  note: string | null;
+  recordedBy: string;
+  createdAt: string;
+};
+
+export type CheckoutSummary = {
+  proposalId: string;
+  versionId: string;
+  version: number;
+  status: string;
+  mode: CheckoutMode | null;
+  buyerId: string | null;
+  approvedTotalCents: number | null;
+  merchantUrl: string | null;
+  isSimulated: boolean;
+  verifiedFunds: boolean;
+  checkoutOpenedAt: string | null;
+  purchaseRecordedAt: string | null;
+  settledAt: string | null;
+  canOpenSandbox: boolean;
+  canOpenPilot: boolean;
+  warning: string;
+  purchaseRecord: PurchaseRecordView | null;
+};
+
+export type PriceChangeCheck =
+  | { changed: false; approvedTotalCents: number; finalTotalCents: number; deltaCents: 0 }
+  | { changed: true; approvedTotalCents: number; finalTotalCents: number; deltaCents: number; direction: 'higher' | 'lower' };
+
+export function evaluatePriceChange(approvedTotalCents: number, finalTotalCents: number): PriceChangeCheck {
+  const approved = centsSchema.parse(approvedTotalCents);
+  const finalAmount = centsSchema.parse(finalTotalCents);
+  const deltaCents = finalAmount - approved;
+  if (deltaCents === 0) {
+    return { changed: false, approvedTotalCents: approved, finalTotalCents: finalAmount, deltaCents: 0 };
+  }
+  return {
+    changed: true,
+    approvedTotalCents: approved,
+    finalTotalCents: finalAmount,
+    deltaCents,
+    direction: deltaCents > 0 ? 'higher' : 'lower',
+  };
+}
+
+export function isValidMerchantUrl(rawUrl: string | null | undefined): rawUrl is string {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function checkoutModeWarning(mode: CheckoutMode | null): string {
+  if (mode === 'sandbox') {
+    return 'Sandbox simulation — no real money, cards, or merchant purchases occur.';
+  }
+  if (mode === 'pilot') {
+    return 'Real shopping pilot — funds are NOT verified or guaranteed by the app. Open the merchant link manually and arrange payment outside the app.';
+  }
+  return 'Choose sandbox mode (simulated ledger) or real-shopping pilot mode (manual, unverified funds).';
+}

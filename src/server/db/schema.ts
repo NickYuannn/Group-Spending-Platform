@@ -59,8 +59,15 @@ export const proposal = pgTable('proposal', {
   fundingExpiresAt: timestamp('fundingExpiresAt', { withTimezone: true }),
   cancelledAt: timestamp('cancelledAt', { withTimezone: true }),
   expiredAt: timestamp('expiredAt', { withTimezone: true }),
+  mode: text('mode'),
+  checkoutOpenedAt: timestamp('checkoutOpenedAt', { withTimezone: true }),
+  purchaseRecordedAt: timestamp('purchaseRecordedAt', { withTimezone: true }),
+  settledAt: timestamp('settledAt', { withTimezone: true }),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
-}, table => [index('proposal_group_idx').on(table.groupId)]);
+}, table => [
+  index('proposal_group_idx').on(table.groupId),
+  check('proposal_mode_chk', sql`${table.mode} IS NULL OR ${table.mode} IN ('sandbox', 'pilot')`),
+]);
 
 export const productOffer = pgTable('product_offer', {
   id: text('id').primaryKey(),
@@ -233,4 +240,102 @@ export const auditEvent = pgTable('audit_event', {
   check('audit_event_environment_chk', sql`${table.environment} = 'sandbox'`),
   check('audit_event_simulated_chk', sql`${table.isSimulated} = true`),
   check('audit_event_action_chk', sql`char_length(btrim(${table.action})) > 0`),
+]);
+
+export const purchaseRecord = pgTable('purchase_record', {
+  id: text('id').primaryKey(),
+  seq: bigint('seq', { mode: 'number' }).generatedAlwaysAsIdentity().notNull().unique(),
+  proposalId: text('proposalId').notNull().references(() => proposal.id),
+  versionId: text('versionId').notNull().references(() => proposalVersion.id),
+  mode: text('mode').notNull(),
+  buyerId: text('buyerId').notNull().references(() => user.id),
+  idempotencyKey: text('idempotencyKey').notNull().unique(),
+  requestHash: text('requestHash').notNull(),
+  approvedTotalCents: integer('approvedTotalCents').notNull(),
+  finalTotalCents: integer('finalTotalCents').notNull(),
+  currency: text('currency').notNull().default('USD'),
+  merchantUrl: text('merchantUrl').notNull(),
+  receiptReference: text('receiptReference').notNull(),
+  isSimulated: boolean('isSimulated').notNull(),
+  verifiedFunds: boolean('verifiedFunds').notNull(),
+  note: text('note'),
+  recordedBy: text('recordedBy').notNull().references(() => user.id),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  uniqueIndex('purchase_record_proposal_version_idx').on(table.proposalId, table.versionId),
+  index('purchase_record_buyer_idx').on(table.buyerId),
+  check('purchase_record_mode_chk', sql`${table.mode} IN ('sandbox', 'pilot')`),
+  check('purchase_record_currency_chk', sql`${table.currency} = 'USD'`),
+  check('purchase_record_approved_chk', sql`${table.approvedTotalCents} >= 0`),
+  check('purchase_record_final_chk', sql`${table.finalTotalCents} >= 0`),
+  check('purchase_record_exact_price_chk', sql`${table.finalTotalCents} = ${table.approvedTotalCents}`),
+  check('purchase_record_mode_flags_chk', sql`(${table.mode} = 'sandbox' AND ${table.isSimulated} = true AND ${table.verifiedFunds} = true) OR (${table.mode} = 'pilot' AND ${table.isSimulated} = false AND ${table.verifiedFunds} = false)`),
+  check('purchase_record_receipt_chk', sql`char_length(btrim(${table.receiptReference})) > 0`),
+]);
+
+export const settlement = pgTable('settlement', {
+  id: text('id').primaryKey(),
+  seq: bigint('seq', { mode: 'number' }).generatedAlwaysAsIdentity().notNull().unique(),
+  proposalId: text('proposalId').notNull().references(() => proposal.id),
+  versionId: text('versionId').notNull().references(() => proposalVersion.id),
+  purchaseRecordId: text('purchaseRecordId').notNull().references(() => purchaseRecord.id),
+  mode: text('mode').notNull(),
+  recipientId: text('recipientId').notNull().references(() => user.id),
+  payerId: text('payerId').references(() => user.id),
+  idempotencyKey: text('idempotencyKey').notNull().unique(),
+  requestHash: text('requestHash').notNull(),
+  amountCents: integer('amountCents').notNull(),
+  currency: text('currency').notNull().default('USD'),
+  status: text('status').notNull(),
+  isSimulated: boolean('isSimulated').notNull(),
+  verified: boolean('verified').notNull(),
+  reference: text('reference'),
+  createdBy: text('createdBy').notNull().references(() => user.id),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  uniqueIndex('settlement_sandbox_once_idx').on(table.proposalId, table.versionId).where(sql`${table.mode} = 'sandbox'`),
+  index('settlement_proposal_version_idx').on(table.proposalId, table.versionId, table.seq),
+  check('settlement_mode_chk', sql`${table.mode} IN ('sandbox', 'pilot')`),
+  check('settlement_currency_chk', sql`${table.currency} = 'USD'`),
+  check('settlement_amount_chk', sql`${table.amountCents} > 0`),
+  check('settlement_mode_flags_chk', sql`(${table.mode} = 'sandbox' AND ${table.status} = 'settled' AND ${table.isSimulated} = true AND ${table.verified} = true) OR (${table.mode} = 'pilot' AND ${table.status} = 'self_reported_unverified' AND ${table.isSimulated} = false AND ${table.verified} = false)`),
+]);
+
+export const analyticsEvent = pgTable('analytics_event', {
+  id: text('id').primaryKey(),
+  seq: bigint('seq', { mode: 'number' }).generatedAlwaysAsIdentity().notNull().unique(),
+  eventKey: text('eventKey').notNull().unique(),
+  eventName: text('eventName').notNull(),
+  mode: text('mode').notNull().default('none'),
+  isSimulated: boolean('isSimulated').notNull().default(false),
+  groupId: text('groupId').references(() => group.id, { onDelete: 'set null' }),
+  proposalId: text('proposalId').references(() => proposal.id, { onDelete: 'set null' }),
+  versionId: text('versionId').references(() => proposalVersion.id, { onDelete: 'set null' }),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  index('analytics_event_name_mode_idx').on(table.eventName, table.mode, table.createdAt),
+  check('analytics_event_name_chk', sql`${table.eventName} IN ('group_activated', 'proposal_created', 'proposal_approved', 'checkout_opened', 'purchase_reported', 'sandbox_settled')`),
+  check('analytics_event_mode_chk', sql`${table.mode} IN ('none', 'sandbox', 'pilot')`),
+  check('analytics_event_sim_chk', sql`(${table.mode} = 'sandbox' AND ${table.isSimulated} = true) OR (${table.mode} <> 'sandbox' AND ${table.isSimulated} = false)`),
+]);
+
+export const affiliateLinkEvent = pgTable('affiliate_link_event', {
+  id: text('id').primaryKey(),
+  seq: bigint('seq', { mode: 'number' }).generatedAlwaysAsIdentity().notNull().unique(),
+  eventKind: text('eventKind').notNull(),
+  offerId: text('offerId').references(() => productOffer.id, { onDelete: 'set null' }),
+  proposalId: text('proposalId').references(() => proposal.id, { onDelete: 'set null' }),
+  merchant: text('merchant').notNull(),
+  programId: text('programId'),
+  isAffiliate: boolean('isAffiliate').notNull().default(false),
+  destinationUrl: text('destinationUrl').notNull(),
+  commissionCents: integer('commissionCents'),
+  currency: text('currency').notNull().default('USD'),
+  idempotencyKey: text('idempotencyKey').notNull().unique(),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  index('affiliate_link_event_kind_idx').on(table.eventKind, table.createdAt),
+  check('affiliate_event_kind_chk', sql`${table.eventKind} IN ('click', 'confirmed_commission')`),
+  check('affiliate_event_currency_chk', sql`${table.currency} = 'USD'`),
+  check('affiliate_event_commission_chk', sql`(${table.eventKind} = 'click' AND ${table.commissionCents} IS NULL) OR (${table.eventKind} = 'confirmed_commission' AND ${table.commissionCents} IS NOT NULL AND ${table.commissionCents} >= 0 AND ${table.isAffiliate} = true)`),
 ]);
