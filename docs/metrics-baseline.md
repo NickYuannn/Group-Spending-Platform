@@ -11,11 +11,12 @@ Exact runtime token counts are **not exposed** in this CLI environment, so `toke
 ### Individual document sizes
 - `AGENTS.md`: 2,541 → 2,528 bytes
 - `.agents/skills/development/SKILL.md`: 3,466 → 2,028 bytes (−41.5%)
-- `docs/workflow.md`: 8,413 → 6,922 bytes (−17.7%)
+- `docs/workflow.md`: 8,413 → 7,346 bytes (−12.7%)
 - `docs/PRD.md`: 11,896 bytes (unchanged; now indexed in `docs/workflow.md` for selective section reads)
 - `docs/lessons.md`: 7,978 → 8,719 bytes (all existing rows preserved; tag index added for selective reads)
 
 ### Measurement limits
+- Sizes reflect Windows CRLF working-tree bytes (`os.stat().st_size`); Linux LF sizes are slightly smaller with comparable ratios.
 - Does not measure actual model tokenizer counts, cached prefix hits, or tool-call round trips.
 - Task-specific targeted excerpts (e.g., reading `docs/PRD.md` §5 for a financial issue or matching `docs/lessons.md` rows) add bytes above the base skill load above.
 - Output suppression savings from `scripts/verify_checks.py` vary per run and are logged as `raw_output_bytes` when `--metrics-file` is passed.

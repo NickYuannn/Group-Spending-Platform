@@ -28,7 +28,7 @@ Skills are instructions, not executable enforcement. Human approval is required 
 ## Risk-aware review routing
 
 `python scripts/route_review.py --diff-range BASE..HEAD` (or `--paths ...`) deterministically classifies every change:
-- **Level 1 (`low`):** Docs/examples only (`README.md`, `docs/PRD.md`, `docs/lessons.md`, `docs/discovery.md`, `docs/examples/**`).
+- **Level 1 (`low`):** Docs/examples only (`README.md`, `docs/PRD.md`, `docs/lessons.md`, `docs/discovery.md`, `docs/metrics-baseline.md`, `docs/visual-direction.md`, `docs/examples/**`).
 - **Level 2 (`standard`):** App code, API, UI, and tests not matching Level 3.
 - **Level 3 (`critical`):** Auth/authorization/security, money/allocation/ledger/funding/sandbox/settlement/checkout/receipts, DB schema/migrations, dependencies/CI/env, workflow/policy/skills/scripts, and any **unknown or ambiguous** path.
 

@@ -270,7 +270,7 @@ def route_changes(
 
 def _git_diff_paths(diff_range: str) -> list[str]:
     completed = subprocess.run(
-        ["git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", diff_range],
+        ["git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", diff_range, "--"],
         capture_output=True,
         text=True,
         encoding="utf-8",
