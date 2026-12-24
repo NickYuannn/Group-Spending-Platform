@@ -1,9 +1,12 @@
-﻿import { useEffect, useState, type FormEvent } from 'react';
+﻿import { useEffect, useState, useRef, type FormEvent } from 'react';
 import { knownOfferSubtotalCents, type ManualOffer, type OfferSelection, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
+import { isProposalLockedStatus } from '../shared/checkout.js';
 import { isFundingLockedStatus } from '../shared/sandbox.js';
 import { DiscoveryPanel, OfferSummary, formatDollars, parseDollarCents, type SelectedOfferDraft } from './DiscoveryPanel.js';
 import { PurchaseList, proposalStatusTone } from './PurchaseList.js';
+import { createLatestOnly } from './latest.js';
 import { SandboxFunding } from './SandboxFunding.js';
+import { CheckoutAndSettlementPanel } from './CheckoutAndSettlementPanel.js';
 import { SplitChart, type SplitDatum } from './SplitChart.js';
 
 type Member = { id: string; name: string };
@@ -50,16 +53,28 @@ export function Purchases({
   const [stagedOffer, setStagedOffer] = useState<SelectedOfferDraft | null>(null);
   const [formKey, setFormKey] = useState('new');
   const [showHistory, setShowHistory] = useState(false);
+  const selection = useRef<string | null>(null);
+  const latestDetail = useRef(createLatestOnly());
+  const latestList = useRef(createLatestOnly());
+
+  function clearDetail() {
+    selection.current = null;
+    setDetail(null);
+  }
 
   useEffect(() => {
     let active = true;
-    request(`/api/groups/${groupId}/proposals`).then(data => { if (active) setList(data.proposals); }).catch(() => { if (active) setError('Could not load proposals.'); }).finally(() => { if (active) setLoading(false); });
+    const loadList = latestList.current;
+    loadList(() => request(`/api/groups/${groupId}/proposals`))
+      .then(data => { if (active && data) setList(data.proposals); })
+      .catch(() => { if (active) setError('Could not load proposals.'); })
+      .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [groupId]);
 
   useEffect(() => {
     if (!pendingOffer) return;
-    setDetail(null);
+    clearDetail();
     setEditing(false);
     setCreating(true);
     setStagedOffer({ selection: pendingOffer.selection, preview: pendingOffer.preview });
@@ -67,14 +82,23 @@ export function Purchases({
     onPendingOfferConsumed?.(pendingOffer.nonce);
   }, [pendingOffer, onPendingOfferConsumed]);
 
+  async function loadDetail(id: string) {
+    if (selection.current !== id) return;
+    const current = await latestDetail.current(() => request('/api/proposals/' + id));
+    if (current && selection.current === id) setDetail(current);
+  }
   async function refresh(id?: string) {
-    const data = await request(`/api/groups/${groupId}/proposals`); setList(data.proposals);
-    if (id) setDetail(await request(`/api/proposals/${id}`));
+    const loadList = async () => {
+      const data = await latestList.current(() => request('/api/groups/' + groupId + '/proposals'));
+      if (data) setList(data.proposals);
+    };
+    await Promise.all([loadList(), id ? loadDetail(id) : undefined]);
   }
   async function action(task: () => Promise<void>) {
     setBusy(true); setError('');
     try { await task(); } catch (e) { setError(e instanceof Error ? e.message : 'Request failed.'); } finally { setBusy(false); }
   }
+  const proposalLocked = detail ? isProposalLockedStatus(detail.proposal.status) : false;
   const version = detail?.versions.find(v => v.version === detail.proposal.currentVersion);
   async function save(event: FormEvent<HTMLFormElement>, offerSelection: OfferSelection | null | undefined) {
     event.preventDefault();
@@ -101,7 +125,7 @@ export function Purchases({
         const revision = detail.proposal.status !== 'DRAFT';
         await request(`/api/proposals/${id}/${revision ? 'revision' : 'draft'}`, json('PUT', { ...body, expectedVersion: version.version, ...(revision ? { buyerId: String(form.get('buyer') ?? '') } : {}) }));
       }
-      setCreating(false); setEditing(false); setStagedOffer(null); await refresh(id);
+      setCreating(false); setEditing(false); setStagedOffer(null); selection.current = id ?? null; await refresh(id);
     });
   }
   async function mutate(path: string, body: object) {
@@ -122,14 +146,18 @@ export function Purchases({
     <div className="prompt-card space-y-3">
       <div className="group-detail-header">
         <h4 id="purchases-heading" className="prompt-label">Purchases</h4>
-        <button className="ink-button-small" disabled={busy} onClick={() => { setDetail(null); setEditing(false); setStagedOffer(null); setFormKey(`new-${Date.now()}`); setCreating(true); }}>New proposal</button>
+        <button className="ink-button-small" disabled={busy} onClick={() => { clearDetail(); setEditing(false); setStagedOffer(null); setFormKey(`new-${Date.now()}`); setCreating(true); }}>New proposal</button>
       </div>
       {loading ? <p className="prompt-muted">Loading proposals…</p> : (
         <PurchaseList
           proposals={list}
           selectedId={detail?.proposal.id ?? null}
           busy={busy}
-          onOpen={id => action(async () => { setCreating(false); setEditing(false); setStagedOffer(null); setShowHistory(false); setDetail(await request(`/api/proposals/${id}`)); })}
+          onOpen={id => action(async () => {
+            setCreating(false); setEditing(false); setStagedOffer(null); setShowHistory(false);
+            selection.current = id;
+            await loadDetail(id);
+          })}
         />
       )}
     </div>
@@ -151,7 +179,7 @@ export function Purchases({
       <div className="split-view space-y-4">
         <div className="prompt-card space-y-3">
           <div className="split-view-topbar">
-            <button type="button" className="text-button" onClick={() => setDetail(null)}>Back to proposals</button>
+            <button type="button" className="text-button" onClick={clearDetail}>Back to proposals</button>
             <button type="button" className="ghost-button" disabled={busy} onClick={() => action(async () => { await refresh(detail.proposal.id); })}>Refresh</button>
           </div>
           <div className="split-title-row">
@@ -201,6 +229,17 @@ export function Purchases({
           </div>
         )}
 
+        <CheckoutAndSettlementPanel
+          key={`checkout-${detail.proposal.id}-${version.version}`}
+          proposalId={detail.proposal.id}
+          proposalStatus={detail.proposal.status}
+          proposalVersion={version.version}
+          members={members}
+          userId={userId}
+          isParticipant={version.participantIds.includes(userId)}
+          onStatusChange={() => refresh(detail.proposal.id)}
+        />
+
         <SandboxFunding
           key={`${detail.proposal.id}-${version.version}`}
           proposalId={detail.proposal.id}
@@ -213,12 +252,14 @@ export function Purchases({
         />
 
         <div className="prompt-card space-y-4">
-          <p className="prompt-label">Your decision</p>
-          {isFundingLockedStatus(detail.proposal.status) ? (
+          <p className="prompt-label">{proposalLocked ? 'Proposal history' : 'Your decision'}</p>
+          {proposalLocked ? (
             <p className="prompt-muted">
               {['CANCELLED', 'EXPIRED', 'REFUNDED'].includes(detail.proposal.status)
                 ? 'This proposal is closed after simulated funding.'
-                : 'Cancel or refund simulated funding before changing this proposal.'}
+                : isFundingLockedStatus(detail.proposal.status)
+                  ? 'Cancel or refund simulated funding before changing this proposal.'
+                  : 'Checkout and settlement use this approved version.'}
             </p>
           ) : (
             <>
@@ -250,6 +291,16 @@ export function Purchases({
                   {detail.versions.slice().reverse().map(entry => (
                     <li key={entry.version} className="version-history-item space-y-2">
                       <p className="font-medium">Version {entry.version} · {entry.item} · Total: {entry.totalCents === null ? 'Unknown' : `$${dollars(entry.totalCents)}`}</p>
+                      {entry.buyerId && <p>Buyer: {members.find(member => member.id === entry.buyerId)?.name ?? entry.buyerId}</p>}
+                      {entry.allocation && (
+                        <ul aria-label={'Shares for version ' + entry.version}>
+                          {entry.allocation.shares.map(share => (
+                            <li key={share.userId}>
+                              {members.find(member => member.id === share.userId)?.name ?? share.userId}: ${dollars(share.amountCents)}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                       {entry.offer && <OfferSummary offer={entry.offer} compact />}
                     </li>
                   ))}

@@ -127,7 +127,8 @@ export function SandboxFunding({
   isParticipant: boolean;
   onStatusChange?: () => Promise<void> | void;
 }) {
-  const shouldLoad = proposalStatus === 'APPROVED' || isFundingLockedStatus(proposalStatus);
+  const purchaseRecorded = proposalStatus === 'PURCHASE_RECORDED' || proposalStatus === 'SETTLED';
+  const shouldLoad = purchaseRecorded || proposalStatus === 'APPROVED' || isFundingLockedStatus(proposalStatus);
   const [summary, setSummary] = useState<FundingSummary | null>(null);
   const [loading, setLoading] = useState(shouldLoad);
   const [busy, setBusy] = useState(false);
@@ -223,7 +224,7 @@ export function SandboxFunding({
 
       <div className="sf-card">
         <div className="sf-header">
-          <h6 id={`sf-heading-${proposalId}`} className="sf-heading">Sandbox funding</h6>
+          <h6 id={`sf-heading-${proposalId}`} className="sf-heading">{purchaseRecorded ? 'Sandbox funding history' : 'Sandbox funding'}</h6>
           <button
             type="button"
             className="sf-btn-secondary"
@@ -238,69 +239,73 @@ export function SandboxFunding({
 
         {summary && (
           <>
-            <div className="sf-metrics">
-              <div className="sf-metric">
-                <p className="sf-metric-label">Required (simulated)</p>
-                <p className="sf-metric-value">${formatDollars(summary.requiredCents)}</p>
-                <p className="sf-metric-sub">Total minus buyer&apos;s share</p>
-              </div>
-              <div className="sf-metric">
-                <p className="sf-metric-label">Available (simulated)</p>
-                <p className="sf-metric-value">${formatDollars(summary.availableCents)}</p>
-                <p className="sf-metric-sub">
-                  {summary.pendingCents > 0
-                    ? `$${formatDollars(summary.pendingCents)} pending (not counted)`
-                    : `$${formatDollars(summary.remainingCents)} remaining`}
+            {!purchaseRecorded && (
+              <>
+                <div className="sf-metrics">
+                  <div className="sf-metric">
+                    <p className="sf-metric-label">Required (simulated)</p>
+                    <p className="sf-metric-value">${formatDollars(summary.requiredCents)}</p>
+                    <p className="sf-metric-sub">Total minus buyer&apos;s share</p>
+                  </div>
+                  <div className="sf-metric">
+                    <p className="sf-metric-label">Available (simulated)</p>
+                    <p className="sf-metric-value">${formatDollars(summary.availableCents)}</p>
+                    <p className="sf-metric-sub">
+                      {summary.pendingCents > 0
+                        ? `$${formatDollars(summary.pendingCents)} pending (not counted)`
+                        : `$${formatDollars(summary.remainingCents)} remaining`}
+                    </p>
+                  </div>
+                  <div className="sf-metric">
+                    <p className="sf-metric-label">Buyer share</p>
+                    <p className="sf-metric-value">${formatDollars(summary.buyerShareCents)}</p>
+                    <p className="sf-metric-sub">No duplicate deposit</p>
+                  </div>
+                </div>
+
+                <div className="sf-progress-wrap">
+                  <div className="sf-progress-caption">
+                    <span>Simulated funding progress</span>
+                    <span>{progress}%</span>
+                  </div>
+                  <div
+                    className="sf-progress-track"
+                    role="progressbar"
+                    aria-label="Simulated funding progress"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={progress}
+                  >
+                    <div
+                      className={progress >= 100 ? 'sf-progress-fill sf-progress-fill-complete' : 'sf-progress-fill'}
+                      style={{ width: `${progress}%` }}
+                    />
+                  </div>
+                </div>
+
+                <p className="sf-buyer-note">
+                  Buyer <strong>{memberName(summary.buyerId)}</strong> covers their own ${formatDollars(summary.buyerShareCents)} share at checkout — no deposit required.
                 </p>
-              </div>
-              <div className="sf-metric">
-                <p className="sf-metric-label">Buyer share</p>
-                <p className="sf-metric-value">${formatDollars(summary.buyerShareCents)}</p>
-                <p className="sf-metric-sub">No duplicate deposit</p>
-              </div>
-            </div>
 
-            <div className="sf-progress-wrap">
-              <div className="sf-progress-caption">
-                <span>Simulated funding progress</span>
-                <span>{progress}%</span>
-              </div>
-              <div
-                className="sf-progress-track"
-                role="progressbar"
-                aria-label="Simulated funding progress"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={progress}
-              >
-                <div
-                  className={progress >= 100 ? 'sf-progress-fill sf-progress-fill-complete' : 'sf-progress-fill'}
-                  style={{ width: `${progress}%` }}
-                />
-              </div>
-            </div>
+                <div className={summary.checkoutEligible ? 'sf-gate sf-gate-eligible' : 'sf-gate sf-gate-locked'}>
+                  <p className="sf-gate-title">
+                    {summary.checkoutEligible
+                      ? 'Sandbox checkout eligible (simulated — no real funds secured)'
+                      : 'Checkout locked'}
+                  </p>
+                  <p className="sf-gate-detail">
+                    {summary.checkoutEligible
+                      ? 'All required simulated contributions have succeeded on the server.'
+                      : summary.checkoutBlockReason ?? 'Server funding gate is locked.'}
+                  </p>
+                </div>
 
-            <p className="sf-buyer-note">
-              Buyer <strong>{memberName(summary.buyerId)}</strong> covers their own ${formatDollars(summary.buyerShareCents)} share at checkout — no deposit required.
-            </p>
-
-            <div className={summary.checkoutEligible ? 'sf-gate sf-gate-eligible' : 'sf-gate sf-gate-locked'}>
-              <p className="sf-gate-title">
-                {summary.checkoutEligible
-                  ? 'Sandbox checkout eligible (simulated — no real funds secured)'
-                  : 'Checkout locked'}
-              </p>
-              <p className="sf-gate-detail">
-                {summary.checkoutEligible
-                  ? 'All required simulated contributions have succeeded on the server.'
-                  : summary.checkoutBlockReason ?? 'Server funding gate is locked.'}
-              </p>
-            </div>
-
-            {summary.fundingExpiresAt && (
-              <p className="sf-expiry">
-                Funding window expires: {new Date(summary.fundingExpiresAt).toLocaleString()}
-              </p>
+                {summary.fundingExpiresAt && (
+                  <p className="sf-expiry">
+                    Funding window expires: {new Date(summary.fundingExpiresAt).toLocaleString()}
+                  </p>
+                )}
+              </>
             )}
 
             <div className="space-y-2">
@@ -344,7 +349,7 @@ export function SandboxFunding({
             </div>
 
             <div className="sf-controls">
-              {canStartFunding(summary.status, isParticipant) && (
+              {!purchaseRecorded && canStartFunding(summary.status, isParticipant) && (
                 <div className="sf-action-row">
                   <button
                     type="button"
@@ -364,7 +369,7 @@ export function SandboxFunding({
                 </div>
               )}
 
-              {canSimulateDeposit(summary, userId) && (
+              {!purchaseRecorded && canSimulateDeposit(summary, userId) && (
                 <div className="sf-action-row">
                   <label className="sf-select-label">
                     Simulated outcome
@@ -396,7 +401,7 @@ export function SandboxFunding({
                 </div>
               )}
 
-              {canSettlePending(summary, userId) && ownStatus?.activeContributionId && (
+              {!purchaseRecorded && canSettlePending(summary, userId) && ownStatus?.activeContributionId && (
                 <div className="sf-action-row">
                   <button
                     type="button"
@@ -451,7 +456,7 @@ export function SandboxFunding({
                 </div>
               )}
 
-              {canCancelFunding(summary, userId) && !confirmCancelOpen && (
+              {!purchaseRecorded && canCancelFunding(summary, userId) && !confirmCancelOpen && (
                 <div className="sf-action-row">
                   <button
                     type="button"
@@ -464,7 +469,7 @@ export function SandboxFunding({
                 </div>
               )}
 
-              {canCancelFunding(summary, userId) && confirmCancelOpen && (
+              {!purchaseRecorded && canCancelFunding(summary, userId) && confirmCancelOpen && (
                 <div className="sf-confirm-box" role="region" aria-label="Confirm simulated funding cancellation">
                   <p className="sf-confirm-text">
                     This cancels simulated funding for version {summary.version} and appends offsetting refund entries so simulated available balance returns to $0.00.
