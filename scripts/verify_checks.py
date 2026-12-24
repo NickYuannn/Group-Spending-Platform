@@ -66,6 +66,8 @@ def run_steps(
             cwd=cwd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         duration = round(time.monotonic() - step_start, 2)
         combined = (completed.stdout or "") + (completed.stderr or "")

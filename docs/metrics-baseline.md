@@ -13,7 +13,7 @@ Exact runtime token counts are **not exposed** in this CLI environment, so `toke
 - `.agents/skills/development/SKILL.md`: 3,466 → 2,028 bytes (−41.5%)
 - `docs/workflow.md`: 8,413 → 6,922 bytes (−17.7%)
 - `docs/PRD.md`: 11,896 bytes (unchanged; now indexed in `docs/workflow.md` for selective section reads)
-- `docs/lessons.md`: 7,978 bytes (all existing rows preserved; tag index added for selective reads)
+- `docs/lessons.md`: 7,978 → 8,719 bytes (all existing rows preserved; tag index added for selective reads)
 
 ### Measurement limits
 - Does not measure actual model tokenizer counts, cached prefix hits, or tool-call round trips.

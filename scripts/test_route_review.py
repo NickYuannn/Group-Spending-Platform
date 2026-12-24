@@ -49,7 +49,7 @@ class RouteReviewTests(unittest.TestCase):
         self.assertIn("independent-review", result.skills)
 
     def test_policy_edit_flags_previously_approved_policy_review(self) -> None:
-        for path in ("AGENTS.md", ".agents/skills/independent-review/SKILL.md", "docs/workflow.md", "scripts/route_review.py"):
+        for path in ("AGENTS.md", ".agents/skills/independent-review/SKILL.md", "docs/workflow.md", "scripts/route_review.py", "scripts/verify_checks.py", ".github/workflows/ci.yml"):
             result = route_review.route_changes([path])
             self.assertEqual(result.level, 3, path)
             self.assertTrue(result.policy_change, path)
@@ -72,6 +72,44 @@ class RouteReviewTests(unittest.TestCase):
 
         unknown_semantic = route_review.route_changes(["README.md"], semantic_risks=["unlisted-risk"])
         self.assertEqual(unknown_semantic.level, 3)
+
+    def test_case_insensitive_critical_matching_cross_platform(self) -> None:
+        result = route_review.route_changes(["src/server/Auth.ts", "src/server/LEDGER.ts"])
+        self.assertEqual(result.level, 3)
+        self.assertIn("auth-security", result.skills)
+        self.assertIn("financial-invariants", result.skills)
+
+    def test_git_diff_disables_rename_detection(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            def git(*args: str) -> str:
+                return subprocess.run(
+                    ["git", *args], cwd=repo, capture_output=True, text=True, check=True
+                ).stdout.strip()
+            git("init")
+            git("config", "user.email", "test@example.test")
+            git("config", "user.name", "Test")
+            (repo / "src" / "server").mkdir(parents=True)
+            (repo / "src" / "server" / "auth.ts").write_text("export const x = 1;\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "initial")
+            base = git("rev-parse", "HEAD")
+            git("mv", "src/server/auth.ts", "src/server/helper.ts")
+            git("commit", "-m", "rename")
+            head = git("rev-parse", "HEAD")
+            import os
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(repo)
+                paths = route_review._git_diff_paths(f"{base}..{head}")
+            finally:
+                os.chdir(old_cwd)
+            result = route_review.route_changes(paths)
+            self.assertIn("src/server/auth.ts", paths)
+            self.assertIn("src/server/helper.ts", paths)
+            self.assertEqual(result.level, 3)
+            self.assertIn("auth-security", result.skills)
 
     def test_downgrade_flag_is_rejected(self) -> None:
         script = Path(__file__).resolve().parent / "route_review.py"

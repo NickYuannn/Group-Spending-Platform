@@ -6,7 +6,7 @@ import json
 import subprocess
 import sys
 from dataclasses import asdict, dataclass
-from fnmatch import fnmatch
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Iterable, Sequence
 
@@ -17,6 +17,8 @@ POLICY_FILES = (
     "scripts/merge_reviewed.py",
     "scripts/route_review.py",
     "scripts/verify_workflow.py",
+    "scripts/verify_checks.py",
+    ".github/workflows/ci.yml",
 )
 
 LEVEL_1_PATTERNS = (
@@ -24,6 +26,8 @@ LEVEL_1_PATTERNS = (
     "docs/PRD.md",
     "docs/lessons.md",
     "docs/discovery.md",
+    "docs/metrics-baseline.md",
+    "docs/visual-direction.md",
     "docs/examples/**",
 )
 
@@ -139,12 +143,14 @@ def _normalize(path: str) -> str:
 
 
 def _matches(path: str, pattern: str) -> bool:
-    if pattern.endswith("/**"):
-        prefix = pattern[:-3]
-        return path == prefix or path.startswith(prefix + "/")
-    if "/" not in pattern:
-        return fnmatch(path, pattern) or fnmatch(Path(path).name, pattern)
-    return fnmatch(path, pattern)
+    norm_path = path.lower()
+    norm_pattern = pattern.lower()
+    if norm_pattern.endswith("/**"):
+        prefix = norm_pattern[:-3]
+        return norm_path == prefix or norm_path.startswith(prefix + "/")
+    if "/" not in norm_pattern:
+        return fnmatchcase(norm_path, norm_pattern) or fnmatchcase(Path(norm_path).name, norm_pattern)
+    return fnmatchcase(norm_path, norm_pattern)
 
 
 def _any_match(path: str, patterns: Sequence[str]) -> bool:
@@ -264,9 +270,11 @@ def route_changes(
 
 def _git_diff_paths(diff_range: str) -> list[str]:
     completed = subprocess.run(
-        ["git", "diff", "--name-only", diff_range],
+        ["git", "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", diff_range],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=True,
     )
     return [line.strip() for line in completed.stdout.splitlines() if line.strip()]
