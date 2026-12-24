@@ -107,9 +107,21 @@ describe('sandbox settlement and external payment reporting (#14)', () => {
     const payload = { idempotencyKey: randomUUID() };
     const results = await Promise.all([post('settlement/sandbox', payload), post('settlement/sandbox', payload)]);
     expect(results.map(result => result.statusCode).sort()).toEqual([200, 201]);
-    expect(results[0].json()).toMatchObject({ status: 'SETTLED', verified: true, sandboxSettledCents: 0, settlements: [] });
+    expect(results[0].json()).toMatchObject({
+      status: 'SETTLED', verified: true, sandboxSettledCents: 0,
+      settlements: [{ amountCents: 0, reference: 'No simulated reimbursement due' }],
+    });
     expect((await post('settlement/sandbox', { ...payload, reference: 'changed' })).statusCode).toBe(409);
-  }, 15_000);
+
+    const pilot = await createApprovedProposal(4);
+    expect((await app.inject({ method: 'POST', url: `${pilot.base}/checkout/open`, headers: pilot.buyer.headers, payload: { mode: 'pilot', expectedVersion: 3, idempotencyKey: randomUUID() } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: `${pilot.base}/checkout/confirm`, headers: pilot.buyer.headers, payload: { mode: 'pilot', expectedVersion: 3, finalTotalCents: 10000, receiptReference: 'PILOT-SAMPLE', idempotencyKey: randomUUID() } })).statusCode).toBe(201);
+    expect((await app.inject({
+      method: 'POST', url: `${pilot.base}/settlement/external`, headers: pilot.member.headers,
+      payload: { ...payload, expectedVersion: 3, amountCents: 7000, reference: 'Sample payment' },
+    })).statusCode).toBe(409);
+    expect((await post('settlement/sandbox', payload)).statusCode).toBe(200);
+  }, 25_000);
 
   it('records external pilot reimbursements strictly as self-reported and unverified', async () => {
     const f = await createApprovedProposal(2);

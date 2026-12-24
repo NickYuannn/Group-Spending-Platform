@@ -248,21 +248,6 @@ export function registerSettlement(app: FastifyInstance, auth: Auth, pool: Pool,
       }
 
       if (proposal.status === 'SETTLED') {
-        // Zero-reimbursement settlements have an audit event rather than a positive-amount row.
-        const replay = await client.query(
-          `SELECT 1 FROM "audit_event"
-           WHERE "proposalId" = $1 AND "versionId" = $2 AND "actorId" = $3
-             AND action = 'settlement.sandbox_settled'
-             AND details::jsonb @> jsonb_build_object(
-               'amountCents', 0, 'idempotencyKey', $4::text, 'requestHash', $5::text
-             )`,
-          [proposal.id, ctx.versionId, userId, input.data.idempotencyKey, requestHash],
-        );
-        if (replay.rowCount === 1) {
-          const summary = await buildSummary(client, proposal);
-          await client.query('COMMIT');
-          return reply.code(200).send(summary);
-        }
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Sandbox settlement has already been completed for this version' });
       }
@@ -297,9 +282,8 @@ export function registerSettlement(app: FastifyInstance, auth: Auth, pool: Pool,
         return reply.code(409).send({ error: 'Simulated funding is no longer available for settlement' });
       }
 
-      // If non-buyer required reimbursement > 0, record the single sandbox settlement row
-      if (funding.requiredCents > 0) {
-        await client.query(
+      // Preserve a receipt and the idempotency key even when nothing is due.
+      await client.query(
           `INSERT INTO "settlement" (
             id, "proposalId", "versionId", "purchaseRecordId", mode, "recipientId", "payerId",
             "idempotencyKey", "requestHash", "amountCents", currency, status, "isSimulated", verified, reference, "createdBy"
@@ -314,11 +298,10 @@ export function registerSettlement(app: FastifyInstance, auth: Auth, pool: Pool,
             input.data.idempotencyKey,
             requestHash,
             funding.requiredCents,
-            input.data.reference ?? 'Simulated buyer reimbursement',
+            input.data.reference ?? (funding.requiredCents === 0 ? 'No simulated reimbursement due' : 'Simulated buyer reimbursement'),
             userId,
           ],
-        );
-      }
+      );
 
       const updated = await client.query<ProposalRow>(
         `UPDATE "proposal"

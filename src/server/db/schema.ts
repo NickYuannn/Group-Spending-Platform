@@ -297,7 +297,7 @@ export const settlement = pgTable('settlement', {
   index('settlement_proposal_version_idx').on(table.proposalId, table.versionId, table.seq),
   check('settlement_mode_chk', sql`${table.mode} IN ('sandbox', 'pilot')`),
   check('settlement_currency_chk', sql`${table.currency} = 'USD'`),
-  check('settlement_amount_chk', sql`${table.amountCents} > 0`),
+  check('settlement_amount_chk', sql`${table.amountCents} > 0 OR (${table.mode} = 'sandbox' AND ${table.amountCents} = 0)`),
   check('settlement_mode_flags_chk', sql`(${table.mode} = 'sandbox' AND ${table.status} = 'settled' AND ${table.isSimulated} = true AND ${table.verified} = true) OR (${table.mode} = 'pilot' AND ${table.status} = 'self_reported_unverified' AND ${table.isSimulated} = false AND ${table.verified} = false)`),
 ]);
 
