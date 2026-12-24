@@ -131,23 +131,26 @@ describe('analytics schemas and privacy invariants', () => {
 
 describe('computePilotFunnel', () => {
   it('returns zero counts and null rates (never NaN or Infinity) for empty events', () => {
-    const funnel = computePilotFunnel([]);
+    const funnel = computePilotFunnel([], new Set());
     expect(funnel).toEqual({
       totalUniqueEvents: 0,
       duplicateEventsIgnored: 0,
       groupsActivated: 0,
       activatedGroupsWithProposal: 0,
       proposalsCreated: 0,
+      proposalsSubmitted: 0,
       proposalsApproved: 0,
       pilotCheckoutOpened: 0,
       pilotPurchasesReported: 0,
       sandboxSettled: 0,
+      sandboxCheckoutOpened: 0,
       cohort: { startAt: null, endAt: null },
       metrics: {
         activatedGroupProposalRate: { numerator: 0, denominator: 0, rate: null },
         proposalApprovalRate: { numerator: 0, denominator: 0, rate: null },
         approvedToPilotCheckoutRate: { numerator: 0, denominator: 0, rate: null },
         approvedToPilotPurchaseRate: { numerator: 0, denominator: 0, rate: null },
+        repeatWithin30DaysRate: { numerator: 0, denominator: 0, rate: null },
       },
     });
   });
@@ -167,7 +170,7 @@ describe('computePilotFunnel', () => {
       dupCheckout, dupCheckout,
       dupPurchase, dupPurchase,
       dupSandbox, dupSandbox,
-    ]);
+    ], new Set(['p1']));
 
     expect(funnel.totalUniqueEvents).toBe(6);
     expect(funnel.duplicateEventsIgnored).toBe(6);
@@ -197,7 +200,7 @@ describe('computePilotFunnel', () => {
       makeRow({ eventName: 'sandbox_settled', mode: 'pilot', groupId: 'g1', proposalId: 'p1', eventKey: 'sandbox_settled:pilot:p1' }),
     ];
 
-    const funnel = computePilotFunnel(events);
+    const funnel = computePilotFunnel(events, new Set(['p1']));
     expect(funnel.sandboxSettled).toBe(1);
     expect(funnel.pilotCheckoutOpened).toBe(0);
     expect(funnel.pilotPurchasesReported).toBe(0);
@@ -226,7 +229,7 @@ describe('computePilotFunnel', () => {
       makeRow({ eventName: 'sandbox_settled', mode: 'sandbox', groupId: 'g1', proposalId: 'p2', occurredAt: '2026-12-09T10:00:00.000Z' }),
     ];
 
-    const funnel = computePilotFunnel(events);
+    const funnel = computePilotFunnel(events, new Set(['p1', 'p2', 'p3']));
     expect(funnel.groupsActivated).toBe(3);
     expect(funnel.activatedGroupsWithProposal).toBe(2);
     expect(funnel.proposalsCreated).toBe(4);
@@ -245,8 +248,8 @@ describe('computePilotFunnel', () => {
     });
     expect(funnel.metrics.proposalApprovalRate).toEqual({
       numerator: 2,
-      denominator: 4,
-      rate: 0.5,
+      denominator: 3,
+      rate: 2 / 3,
     });
     expect(funnel.metrics.approvedToPilotCheckoutRate).toEqual({
       numerator: 1,
@@ -263,7 +266,7 @@ describe('computePilotFunnel', () => {
   it('returns null rate when proposalsCreated is 0 or proposalsApproved is 0 even if other events exist', () => {
     const funnel = computePilotFunnel([
       makeRow({ eventName: 'group_activated', mode: 'none', groupId: 'g1' }),
-    ]);
+    ], new Set());
     expect(funnel.metrics.activatedGroupProposalRate).toEqual({ numerator: 0, denominator: 1, rate: 0 });
     expect(funnel.metrics.proposalApprovalRate).toEqual({ numerator: 0, denominator: 0, rate: null });
     expect(funnel.metrics.approvedToPilotCheckoutRate).toEqual({ numerator: 0, denominator: 0, rate: null });

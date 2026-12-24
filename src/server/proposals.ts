@@ -4,6 +4,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { decisionSchema, editProposalSchema, idParamsSchema, proposalDraftSchema, reviseProposalSchema, submitProposalSchema } from '../shared/contracts.js';
 import type { z } from 'zod';
+import { recordAnalyticsEvent } from './analytics.js';
 import type { Auth } from './auth.js';
 import { allocate } from '../shared/allocation.js';
 import { isFundingLockedStatus } from '../shared/sandbox.js';
@@ -138,7 +139,8 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       await client.query('INSERT INTO "proposal" (id, "groupId", "createdBy", "currentVersion") VALUES ($1,$2,$3,1)', [id, params.data.id, userId]);
       const persisted = await persistOffer(client, id, userId, resolvedOffer.value);
       const draft: Draft = persisted.productUrl ? { ...input.data, productUrl: persisted.productUrl } : input.data;
-      await saveVersion(client, id, 1, userId, draft, persisted.offerId);
+      const versionId = await saveVersion(client, id, 1, userId, draft, persisted.offerId);
+      await recordAnalyticsEvent(client, { eventName: 'proposal_created', mode: 'none', groupId: params.data.id, proposalId: id, versionId });
       await client.query('COMMIT');
       return reply.code(201).send({ id, version: 1, status: 'DRAFT' });
     } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
@@ -274,6 +276,12 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       const pending = await client.query('SELECT 1 FROM "proposal_participant" pp LEFT JOIN "proposal_decision" d ON d."versionId" = pp."versionId" AND d."userId" = pp."userId" AND d.type = \'approve\' WHERE pp."versionId" = $1 AND d."userId" IS NULL LIMIT 1', [proposal.versionId]);
       const status = pending.rowCount ? 'NEGOTIATING' : 'APPROVED';
       await client.query('UPDATE "proposal" SET status = $2 WHERE id = $1', [proposal.id, status]);
+      if (status === 'APPROVED') {
+        await recordAnalyticsEvent(client, {
+          eventName: 'proposal_approved', mode: 'none', groupId: proposal.groupId,
+          proposalId: proposal.id, versionId: proposal.versionId,
+        });
+      }
       await client.query('COMMIT');
       return { id: proposal.id, version: proposal.currentVersion, status };
     } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }

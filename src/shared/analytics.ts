@@ -135,12 +135,13 @@ function makeFunnelRatio(numerator: number, denominator: number): FunnelRatio {
 export type PilotFunnel = {
   totalUniqueEvents: number;
   duplicateEventsIgnored: number;
-  /** Distinct groups that reached >= 2 members. */
+  /** Distinct groups that onboarded at least two members in addition to their owner. */
   groupsActivated: number;
   /** Distinct activated groups that created at least one proposal. */
   activatedGroupsWithProposal: number;
   /** Distinct proposals created. */
   proposalsCreated: number;
+  proposalsSubmitted: number;
   /** Distinct proposals that received unanimous approval. */
   proposalsApproved: number;
   /** Distinct proposals with a pilot-mode checkout_opened event. */
@@ -149,6 +150,7 @@ export type PilotFunnel = {
   pilotPurchasesReported: number;
   /** Distinct proposals with a sandbox-mode sandbox_settled event (never counted as pilot purchase). */
   sandboxSettled: number;
+  sandboxCheckoutOpened: number;
   cohort: {
     startAt: string | null;
     endAt: string | null;
@@ -156,12 +158,14 @@ export type PilotFunnel = {
   metrics: {
     /** Denominator: groupsActivated */
     activatedGroupProposalRate: FunnelRatio;
-    /** Denominator: proposalsCreated */
+    /** Denominator: observed proposals submitted for approval. */
     proposalApprovalRate: FunnelRatio;
     /** Denominator: proposalsApproved */
     approvedToPilotCheckoutRate: FunnelRatio;
     /** Denominator: proposalsApproved */
     approvedToPilotPurchaseRate: FunnelRatio;
+    /** Denominator: groups with a reported pilot purchase. */
+    repeatWithin30DaysRate: FunnelRatio;
   };
 };
 
@@ -172,17 +176,23 @@ export type PilotFunnel = {
  * - Counts sandbox settlements separately from pilot purchases.
  * - Returns `rate: null` whenever a denominator is 0 (never `NaN` or `Infinity`).
  */
-export function computePilotFunnel(events: readonly AnalyticsEventRow[]): PilotFunnel {
+export function computePilotFunnel(
+  events: readonly AnalyticsEventRow[],
+  submittedProposalIds: ReadonlySet<string>,
+  activationTimes: ReadonlyMap<string, string> = new Map(),
+): PilotFunnel {
   const seenKeys = new Set<string>();
   let duplicateEventsIgnored = 0;
 
-  const activatedGroupIds = new Set<string>();
-  const groupsWithProposalIds = new Set<string>();
+  const activatedAt = new Map([...activationTimes].map(([id, date]) => [id, Date.parse(date)]));
   const createdProposalIds = new Set<string>();
   const approvedProposalIds = new Set<string>();
   const pilotCheckoutProposalIds = new Set<string>();
   const pilotPurchaseProposalIds = new Set<string>();
   const sandboxSettledProposalIds = new Set<string>();
+  const sandboxCheckoutProposalIds = new Set<string>();
+  const proposalDatesByGroup = new Map<string, number[]>();
+  const firstPurchaseByGroup = new Map<string, number>();
 
   let minMs = Infinity;
   let maxMs = -Infinity;
@@ -212,11 +222,17 @@ export function computePilotFunnel(events: readonly AnalyticsEventRow[]): PilotF
 
     switch (event.eventName) {
       case 'group_activated':
-        activatedGroupIds.add(event.groupId);
+        if (Number.isFinite(parsedMs) && parsedMs < (activatedAt.get(event.groupId) ?? Infinity)) {
+          activatedAt.set(event.groupId, parsedMs);
+        }
         break;
       case 'proposal_created':
-        groupsWithProposalIds.add(event.groupId);
         createdProposalIds.add(proposalKey);
+        if (Number.isFinite(parsedMs)) {
+          const dates = proposalDatesByGroup.get(event.groupId) ?? [];
+          dates.push(parsedMs);
+          proposalDatesByGroup.set(event.groupId, dates);
+        }
         break;
       case 'proposal_approved':
         approvedProposalIds.add(proposalKey);
@@ -224,11 +240,16 @@ export function computePilotFunnel(events: readonly AnalyticsEventRow[]): PilotF
       case 'checkout_opened':
         if (event.mode === 'pilot') {
           pilotCheckoutProposalIds.add(proposalKey);
+        } else if (event.mode === 'sandbox') {
+          sandboxCheckoutProposalIds.add(proposalKey);
         }
         break;
       case 'purchase_reported':
         if (event.mode === 'pilot') {
           pilotPurchaseProposalIds.add(proposalKey);
+          if (Number.isFinite(parsedMs) && parsedMs < (firstPurchaseByGroup.get(event.groupId) ?? Infinity)) {
+            firstPurchaseByGroup.set(event.groupId, parsedMs);
+          }
         }
         break;
       case 'sandbox_settled':
@@ -240,18 +261,29 @@ export function computePilotFunnel(events: readonly AnalyticsEventRow[]): PilotF
   }
 
   let activatedGroupsWithProposal = 0;
-  for (const groupId of activatedGroupIds) {
-    if (groupsWithProposalIds.has(groupId)) {
+  for (const [groupId, activation] of activatedAt) {
+    if (proposalDatesByGroup.get(groupId)?.some(date => date >= activation)) {
       activatedGroupsWithProposal += 1;
     }
   }
 
-  const groupsActivated = activatedGroupIds.size;
+  const groupsActivated = activatedAt.size;
   const proposalsCreated = createdProposalIds.size;
+  const submitted = new Set([...createdProposalIds].filter(id => submittedProposalIds.has(id)));
   const proposalsApproved = approvedProposalIds.size;
   const pilotCheckoutOpened = pilotCheckoutProposalIds.size;
   const pilotPurchasesReported = pilotPurchaseProposalIds.size;
   const sandboxSettled = sandboxSettledProposalIds.size;
+  const repeatWindow = 30 * 24 * 60 * 60 * 1000;
+  let groupsWithRepeat = 0;
+  for (const [groupId, firstPurchase] of firstPurchaseByGroup) {
+    if (proposalDatesByGroup.get(groupId)?.some(date => date > firstPurchase && date <= firstPurchase + repeatWindow)) {
+      groupsWithRepeat += 1;
+    }
+  }
+
+  const countMatching = (events: Set<string>, denominator: Set<string>) =>
+    [...events].filter(id => denominator.has(id)).length;
 
   return {
     totalUniqueEvents: seenKeys.size,
@@ -259,19 +291,22 @@ export function computePilotFunnel(events: readonly AnalyticsEventRow[]): PilotF
     groupsActivated,
     activatedGroupsWithProposal,
     proposalsCreated,
+    proposalsSubmitted: submitted.size,
     proposalsApproved,
     pilotCheckoutOpened,
     pilotPurchasesReported,
     sandboxSettled,
+    sandboxCheckoutOpened: sandboxCheckoutProposalIds.size,
     cohort: {
       startAt,
       endAt,
     },
     metrics: {
       activatedGroupProposalRate: makeFunnelRatio(activatedGroupsWithProposal, groupsActivated),
-      proposalApprovalRate: makeFunnelRatio(proposalsApproved, proposalsCreated),
-      approvedToPilotCheckoutRate: makeFunnelRatio(pilotCheckoutOpened, proposalsApproved),
-      approvedToPilotPurchaseRate: makeFunnelRatio(pilotPurchasesReported, proposalsApproved),
+      proposalApprovalRate: makeFunnelRatio(countMatching(approvedProposalIds, submitted), submitted.size),
+      approvedToPilotCheckoutRate: makeFunnelRatio(countMatching(pilotCheckoutProposalIds, approvedProposalIds), proposalsApproved),
+      approvedToPilotPurchaseRate: makeFunnelRatio(countMatching(pilotPurchaseProposalIds, approvedProposalIds), proposalsApproved),
+      repeatWithin30DaysRate: makeFunnelRatio(groupsWithRepeat, firstPurchaseByGroup.size),
     },
   };
 }

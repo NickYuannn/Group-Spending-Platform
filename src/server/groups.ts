@@ -3,6 +3,7 @@ import { fromNodeHeaders } from 'better-auth/node';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { acceptInviteSchema, createGroupSchema, idParamsSchema, inviteParamsSchema } from '../shared/contracts.js';
+import { recordGroupActivation } from './analytics.js';
 import type { Auth } from './auth.js';
 
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
@@ -120,9 +121,10 @@ export function registerGroups(app: FastifyInstance, auth: Auth, pool: Pool, bas
       const invitation = await client.query('UPDATE "invitation" SET "acceptedAt" = clock_timestamp(), "acceptedBy" = $1 WHERE id = $2 AND "acceptedAt" IS NULL AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp() RETURNING "groupId"', [userId, locked.rows[0].id]);
       if (!invitation.rowCount) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Invitation unavailable' }); }
       const groupId = invitation.rows[0].groupId as string;
+      const groupRow = await client.query<{ name: string }>('SELECT name FROM "group" WHERE id = $1 FOR NO KEY UPDATE', [groupId]);
       const joined = await client.query('INSERT INTO "membership" ("groupId", "userId") VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING "groupId"', [groupId, userId]);
       if (!joined.rowCount) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'You are already a member of this group', code: 'already_member' }); }
-      const groupRow = await client.query('SELECT name FROM "group" WHERE id = $1', [groupId]);
+      await recordGroupActivation(client, groupId);
       await client.query('COMMIT');
       return { groupId, groupName: groupRow.rows[0].name as string };
     } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }

@@ -12,6 +12,7 @@ import {
   type SettlementRecordView,
   type SettlementSummary,
 } from '../shared/settlement.js';
+import { recordAnalyticsEvent } from './analytics.js';
 import type { Auth } from './auth.js';
 import { hashIdempotencyPayload, readProposalLedger, recordAuditEvent } from './ledger.js';
 
@@ -325,6 +326,10 @@ export function registerSettlement(app: FastifyInstance, auth: Auth, pool: Pool,
           isSimulated: true,
           verified: true,
         }),
+      });
+      await recordAnalyticsEvent(client, {
+        eventName: 'sandbox_settled', mode: 'sandbox', groupId: proposal.groupId,
+        proposalId: proposal.id, versionId: ctx.versionId,
       });
       const summary = await buildSummary(client, updated.rows[0]);
       await client.query('COMMIT');

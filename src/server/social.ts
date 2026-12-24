@@ -3,6 +3,7 @@ import { fromNodeHeaders } from 'better-auth/node';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { canonicalPair, directInviteSchema, friendRequestSchema, idParamsSchema, inviteParamsSchema, respondInviteSchema } from '../shared/contracts.js';
+import { recordGroupActivation } from './analytics.js';
 import type { Auth } from './auth.js';
 
 const NEUTRAL_REQUEST_MESSAGE = 'If an account matches that email, a friend request has been sent.';
@@ -241,7 +242,9 @@ export function registerSocial(app: FastifyInstance, auth: Auth, pool: Pool, bas
       }
       const groupId = updated.rows[0].groupId as string;
       if (input.data.action === 'accept') {
+        await client.query('SELECT 1 FROM "group" WHERE id = $1 FOR NO KEY UPDATE', [groupId]);
         await client.query('INSERT INTO "membership" ("groupId", "userId") VALUES ($1, $2) ON CONFLICT DO NOTHING', [groupId, userId]);
+        await recordGroupActivation(client, groupId);
       }
       const groupRow = await client.query('SELECT name FROM "group" WHERE id = $1', [groupId]);
       await client.query('COMMIT');
