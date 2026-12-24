@@ -1,7 +1,9 @@
 ﻿import { useEffect, useState, type FormEvent } from 'react';
 import { knownOfferSubtotalCents, type ManualOffer, type OfferSelection, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
+import { isFundingLockedStatus } from '../shared/sandbox.js';
 import { DiscoveryPanel, OfferSummary, formatDollars, parseDollarCents, type SelectedOfferDraft } from './DiscoveryPanel.js';
 import { PurchaseList, proposalStatusTone } from './PurchaseList.js';
+import { SandboxFunding } from './SandboxFunding.js';
 import { SplitChart, type SplitDatum } from './SplitChart.js';
 
 type Member = { id: string; name: string };
@@ -199,22 +201,43 @@ export function Purchases({
           </div>
         )}
 
+        <SandboxFunding
+          key={`${detail.proposal.id}-${version.version}`}
+          proposalId={detail.proposal.id}
+          proposalStatus={detail.proposal.status}
+          proposalVersion={version.version}
+          members={members}
+          userId={userId}
+          isParticipant={version.participantIds.includes(userId)}
+          onStatusChange={() => refresh(detail.proposal.id)}
+        />
+
         <div className="prompt-card space-y-4">
           <p className="prompt-label">Your decision</p>
-          <div className="row-actions">
-            <button className="ghost-button" disabled={busy} onClick={() => setEditing(true)}>{detail.proposal.status === 'DRAFT' ? 'Edit draft' : 'Revise proposal'}</button>
-            {detail.proposal.status === 'DRAFT' && <button className="ink-button-small" disabled={busy} onClick={() => mutate('submit', {})}>Submit</button>}
-            {detail.proposal.status !== 'DRAFT' && version.participantIds.includes(userId) && <>
-              <button className="ink-button-small" disabled={busy || !version.buyerId} onClick={() => mutate('approve', {})}>Approve this version and buyer</button>
-              <button className="ghost-button" disabled={busy} onClick={() => mutate('respond', { type: 'decline' })}>Decline</button>
-            </>}
-          </div>
+          {isFundingLockedStatus(detail.proposal.status) ? (
+            <p className="prompt-muted">
+              {['CANCELLED', 'EXPIRED', 'REFUNDED'].includes(detail.proposal.status)
+                ? 'This proposal is closed after simulated funding.'
+                : 'Cancel or refund simulated funding before changing this proposal.'}
+            </p>
+          ) : (
+            <>
+              <div className="row-actions">
+                <button className="ghost-button" disabled={busy} onClick={() => setEditing(true)}>{detail.proposal.status === 'DRAFT' ? 'Edit draft' : 'Revise proposal'}</button>
+                {detail.proposal.status === 'DRAFT' && <button className="ink-button-small" disabled={busy} onClick={() => mutate('submit', {})}>Submit</button>}
+                {detail.proposal.status !== 'DRAFT' && version.participantIds.includes(userId) && <>
+                  <button className="ink-button-small" disabled={busy || !version.buyerId} onClick={() => mutate('approve', {})}>Approve this version and buyer</button>
+                  <button className="ghost-button" disabled={busy} onClick={() => mutate('respond', { type: 'decline' })}>Decline</button>
+                </>}
+              </div>
 
-          {detail.proposal.status !== 'DRAFT' && version.participantIds.includes(userId) && (
-            <form onSubmit={event => { event.preventDefault(); const form = new FormData(event.currentTarget); try { void mutate('respond', { type: 'counteroffer', amountCents: cents(form.get('counter')) }); } catch (e) { setError(e instanceof Error ? e.message : 'Invalid amount.'); } }} className="inline-form">
-              <label className="counter-label">Counteroffer ($)<input name="counter" inputMode="decimal" required placeholder="15.00" /></label>
-              <button className="ink-button-small" disabled={busy}>Offer my share</button>
-            </form>
+              {detail.proposal.status !== 'DRAFT' && version.participantIds.includes(userId) && (
+                <form onSubmit={event => { event.preventDefault(); const form = new FormData(event.currentTarget); try { void mutate('respond', { type: 'counteroffer', amountCents: cents(form.get('counter')) }); } catch (e) { setError(e instanceof Error ? e.message : 'Invalid amount.'); } }} className="inline-form">
+                  <label className="counter-label">Counteroffer ($)<input name="counter" inputMode="decimal" required placeholder="15.00" /></label>
+                  <button className="ink-button-small" disabled={busy}>Offer my share</button>
+                </form>
+              )}
+            </>
           )}
 
           {detail.versions.length > 1 && (

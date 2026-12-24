@@ -66,6 +66,8 @@ test('four accounts complete sandbox funding with failure/retry, pending settlem
       if (page !== alice) await openMicrowave(page);
       await page.getByRole('button', { name: 'Approve this version and buyer' }).click();
     }
+    await expect(dana.getByText('Status: APPROVED')).toBeVisible();
+    await alice.getByRole('button', { name: 'Refresh', exact: true }).click();
     await expect(alice.getByText('Status: APPROVED')).toBeVisible();
     await expect(alice.getByText(/no real money is collected, held, or guaranteed/i)).toBeVisible();
 
@@ -87,7 +89,7 @@ test('four accounts complete sandbox funding with failure/retry, pending settlem
     await carol.getByRole('button', { name: 'Refresh', exact: true }).click();
     await carol.getByLabel('Simulated outcome').selectOption('pending');
     await carol.getByRole('button', { name: 'Simulate deposit' }).click();
-    await expect(carol.getByText('Pending (not counted)')).toBeVisible();
+    await expect(carol.getByText('Pending (not counted)', { exact: true })).toBeVisible();
     await expect(carol.getByText('$30.00 pending (not counted)')).toBeVisible();
     await carol.getByRole('button', { name: 'Confirm simulated deposit' }).click();
     await expect(carol.getByText('Simulated deposit succeeded')).toBeVisible();
