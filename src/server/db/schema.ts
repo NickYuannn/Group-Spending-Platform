@@ -1,4 +1,4 @@
-import { boolean, check, index, integer, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
+import { type AnyPgColumn, boolean, check, index, integer, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
 export const user = pgTable('user', {
@@ -54,6 +54,11 @@ export const proposal = pgTable('proposal', {
   createdBy: text('createdBy').notNull().references(() => user.id),
   status: text('status').notNull().default('DRAFT'),
   currentVersion: integer('currentVersion').notNull(),
+  fundingVersionId: text('fundingVersionId').references((): AnyPgColumn => proposalVersion.id),
+  fundingStartedAt: timestamp('fundingStartedAt', { withTimezone: true }),
+  fundingExpiresAt: timestamp('fundingExpiresAt', { withTimezone: true }),
+  cancelledAt: timestamp('cancelledAt', { withTimezone: true }),
+  expiredAt: timestamp('expiredAt', { withTimezone: true }),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [index('proposal_group_idx').on(table.groupId)]);
 
@@ -150,4 +155,80 @@ export const directGroupInvite = pgTable('direct_group_invite', {
   index('direct_group_invite_invitee_idx').on(table.inviteeId),
   check('direct_group_invite_distinct_users_chk', sql`${table.inviterId} <> ${table.inviteeId}`),
   check('direct_group_invite_status_chk', sql`${table.status} IN ('PENDING', 'ACCEPTED', 'DECLINED', 'CANCELLED')`),
+]);
+
+export const fundingEvent = pgTable('funding_event', {
+  id: text('id').primaryKey(),
+  proposalId: text('proposalId').notNull().references(() => proposal.id),
+  versionId: text('versionId').notNull().references(() => proposalVersion.id),
+  contributionId: text('contributionId').notNull(),
+  userId: text('userId').notNull().references(() => user.id),
+  idempotencyKey: text('idempotencyKey').notNull().unique(),
+  requestHash: text('requestHash').notNull(),
+  providerRef: text('providerRef').notNull(),
+  eventType: text('eventType').notNull(),
+  amountCents: integer('amountCents').notNull(),
+  currency: text('currency').notNull().default('USD'),
+  environment: text('environment').notNull().default('sandbox'),
+  isSimulated: boolean('isSimulated').notNull().default(true),
+  reason: text('reason'),
+  createdBy: text('createdBy').notNull().references(() => user.id),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  index('funding_event_proposal_version_idx').on(table.proposalId, table.versionId, table.createdAt, table.id),
+  index('funding_event_contribution_idx').on(table.contributionId),
+  index('funding_event_user_idx').on(table.userId),
+  check('funding_event_currency_chk', sql`${table.currency} = 'USD'`),
+  check('funding_event_amount_chk', sql`${table.amountCents} > 0`),
+  check('funding_event_environment_chk', sql`${table.environment} = 'sandbox'`),
+  check('funding_event_simulated_chk', sql`${table.isSimulated} = true`),
+  check('funding_event_type_chk', sql`${table.eventType} IN ('pending', 'succeeded', 'failed', 'refund_pending', 'refunded')`),
+]);
+
+export const ledgerEntry = pgTable('ledger_entry', {
+  id: text('id').primaryKey(),
+  proposalId: text('proposalId').notNull().references(() => proposal.id),
+  versionId: text('versionId').notNull().references(() => proposalVersion.id),
+  contributionId: text('contributionId').notNull(),
+  eventId: text('eventId').notNull().unique().references(() => fundingEvent.id),
+  userId: text('userId').notNull().references(() => user.id),
+  entryKind: text('entryKind').notNull(),
+  direction: text('direction').notNull(),
+  amountCents: integer('amountCents').notNull(),
+  currency: text('currency').notNull().default('USD'),
+  environment: text('environment').notNull().default('sandbox'),
+  isSimulated: boolean('isSimulated').notNull().default(true),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  index('ledger_entry_proposal_version_idx').on(table.proposalId, table.versionId, table.createdAt, table.id),
+  index('ledger_entry_contribution_idx').on(table.contributionId),
+  index('ledger_entry_user_idx').on(table.userId),
+  check('ledger_entry_currency_chk', sql`${table.currency} = 'USD'`),
+  check('ledger_entry_amount_chk', sql`${table.amountCents} > 0`),
+  check('ledger_entry_environment_chk', sql`${table.environment} = 'sandbox'`),
+  check('ledger_entry_simulated_chk', sql`${table.isSimulated} = true`),
+  check('ledger_entry_kind_chk', sql`${table.entryKind} IN ('deposit_pending', 'deposit_succeeded', 'deposit_failed', 'refund_pending', 'refund_succeeded')`),
+  check('ledger_entry_direction_chk', sql`${table.direction} IN ('credit', 'debit', 'memo')`),
+  check(
+    'ledger_entry_kind_direction_chk',
+    sql`(${table.entryKind} = 'deposit_pending' AND ${table.direction} = 'memo') OR (${table.entryKind} = 'deposit_succeeded' AND ${table.direction} = 'credit') OR (${table.entryKind} = 'deposit_failed' AND ${table.direction} = 'memo') OR (${table.entryKind} = 'refund_pending' AND ${table.direction} = 'memo') OR (${table.entryKind} = 'refund_succeeded' AND ${table.direction} = 'debit')`,
+  ),
+]);
+
+export const auditEvent = pgTable('audit_event', {
+  id: text('id').primaryKey(),
+  proposalId: text('proposalId').notNull().references(() => proposal.id),
+  versionId: text('versionId').references(() => proposalVersion.id),
+  actorId: text('actorId').notNull().references(() => user.id),
+  action: text('action').notNull(),
+  environment: text('environment').notNull().default('sandbox'),
+  isSimulated: boolean('isSimulated').notNull().default(true),
+  details: text('details'),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  index('audit_event_proposal_idx').on(table.proposalId, table.createdAt, table.id),
+  index('audit_event_actor_idx').on(table.actorId),
+  check('audit_event_environment_chk', sql`${table.environment} = 'sandbox'`),
+  check('audit_event_simulated_chk', sql`${table.isSimulated} = true`),
+  check('audit_event_action_chk', sql`char_length(btrim(${table.action})) > 0`),
 ]);
