@@ -1,0 +1,206 @@
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildApp } from './app.js';
+import { createAuth } from './auth.js';
+
+const databaseURL = process.env.DATABASE_URL;
+if (!databaseURL) throw new Error('DATABASE_URL is required for funding integration tests');
+const pool = new pg.Pool({ connectionString: databaseURL });
+const baseURL = 'http://localhost:5173';
+const app = buildApp(
+  createAuth(pool, { baseURL, secret: 'test-only-secret-123456789012345678901234567890' }),
+  baseURL,
+  pool,
+);
+
+async function signup(index: number) {
+  const email = `funding-${randomUUID()}@example.test`;
+  const response = await app.inject({
+    method: 'POST',
+    url: '/api/auth/sign-up/email',
+    remoteAddress: `198.51.100.${(index % 200) + 1}`,
+    headers: { origin: baseURL },
+    payload: { email, name: `Funder ${index}`, password: 'correct-horse-battery-staple' },
+  });
+  expect(response.statusCode).toBe(200);
+  const id = response.json().user.id as string;
+  const values = response.headers['set-cookie'];
+  const cookies = Array.isArray(values) ? values : [String(values ?? '')];
+  const cookie = cookies.find(value => value.includes('session_token='))?.split(';')[0];
+  if (!cookie) throw new Error('Missing session cookie');
+  return { id, cookie, headers: { cookie, origin: baseURL } };
+}
+
+async function createApprovedProposal(
+  seed: number,
+  shares: number[],
+  buyerIndex = 0,
+  includeExtraNonParticipant = false,
+) {
+  const count = shares.length + (includeExtraNonParticipant ? 1 : 0);
+  const users = [];
+  for (let i = 0; i < count; i++) users.push(await signup(seed * 10 + i));
+  const outsider = await signup(seed * 10 + 9);
+  const groupRes = await app.inject({ method: 'POST', url: '/api/groups', headers: users[0].headers, payload: { name: 'Funding Group' } });
+  expect(groupRes.statusCode).toBe(201);
+  const groupId = groupRes.json().id as string;
+  for (const user of users.slice(1)) {
+    await pool.query('INSERT INTO "membership" ("groupId", "userId") VALUES ($1, $2)', [groupId, user.id]);
+  }
+  const participants = users.slice(0, shares.length);
+  const totalCents = shares.reduce((sum, s) => sum + s, 0);
+  const draft = {
+    item: 'Microwave',
+    budgetCents: totalCents + 2000,
+    requirements: '',
+    productUrl: 'https://merchant.example/microwave',
+    totalCents,
+    participantIds: participants.map(u => u.id),
+    allocation: {
+      mode: 'custom',
+      shares: participants.map((u, i) => ({ userId: u.id, amountCents: shares[i] })),
+    },
+  };
+  const created = await app.inject({ method: 'POST', url: `/api/groups/${groupId}/proposals`, headers: participants[0].headers, payload: draft });
+  expect(created.statusCode).toBe(201);
+  const proposalId = created.json().id as string;
+  const base = `/api/proposals/${proposalId}`;
+  expect((await app.inject({ method: 'POST', url: `${base}/submit`, headers: participants[0].headers, payload: { expectedVersion: 1 } })).statusCode).toBe(200);
+  expect((await app.inject({ method: 'PUT', url: `${base}/revision`, headers: participants[0].headers, payload: { ...draft, expectedVersion: 2, buyerId: participants[buyerIndex].id } })).statusCode).toBe(200);
+  for (const p of participants) {
+    const res = await app.inject({ method: 'POST', url: `${base}/approve`, headers: p.headers, payload: { expectedVersion: 3 } });
+    expect(res.statusCode).toBe(200);
+  }
+  return { proposalId, base, participants, buyer: participants[buyerIndex], nonParticipant: includeExtraNonParticipant ? users[shares.length] : null, outsider, draft };
+}
+
+describe('funding eligibility, cancellation and expiry', () => {
+  beforeAll(async () => { await app.ready(); });
+  afterAll(async () => { await app.close(); await pool.end(); });
+
+  it('enforces canonical 4-member prefunding, pending/failed exclusion, retries, revision lock, and server-side checkout gating', async () => {
+    const { base, participants, buyer, nonParticipant, outsider, draft } = await createApprovedProposal(1, [3000, 1500, 3000, 2500], 0, true);
+    const [, bob, carol, dana] = participants;
+
+    // Access controls & invalid payloads
+    expect((await app.inject({ method: 'GET', url: `${base}/funding` })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: `${base}/funding`, headers: outsider.headers })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: `${base}/funding/start`, headers: nonParticipant!.headers, payload: { expectedVersion: 3, idempotencyKey: `start-np-${randomUUID()}` } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: `${base}/funding/start`, headers: { cookie: buyer.cookie, origin: 'https://evil.invalid' }, payload: { expectedVersion: 3, idempotencyKey: `start-or-${randomUUID()}` } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: `${base}/funding/start`, headers: buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `start-sp-${randomUUID()}`, isSimulated: false } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: `${base}/funding/start`, headers: buyer.headers, payload: { expectedVersion: 2, idempotencyKey: `start-st-${randomUUID()}` } })).statusCode).toBe(409);
+
+    const startKey = `start-${randomUUID()}`;
+    const started = await app.inject({ method: 'POST', url: `${base}/funding/start`, headers: buyer.headers, payload: { expectedVersion: 3, idempotencyKey: startKey } });
+    expect(started.statusCode).toBe(201);
+    expect(started.json()).toMatchObject({ status: 'AWAITING_FUNDING', requiredCents: 7000, availableCents: 0, buyerShareCents: 3000, checkoutEligible: false, isSimulated: true, environment: 'sandbox' });
+
+    // Idempotent replay of start
+    expect((await app.inject({ method: 'POST', url: `${base}/funding/start`, headers: buyer.headers, payload: { expectedVersion: 3, idempotencyKey: startKey } })).statusCode).toBe(200);
+
+    // Revision & decline locked once funding starts
+    const rev = await app.inject({ method: 'PUT', url: `${base}/revision`, headers: buyer.headers, payload: { ...draft, expectedVersion: 3, buyerId: buyer.id } });
+    expect(rev.statusCode).toBe(409);
+    expect(rev.json().error).toMatch(/Cancel or refund simulated funding/i);
+    expect((await app.inject({ method: 'POST', url: `${base}/respond`, headers: bob.headers, payload: { expectedVersion: 3, type: 'decline' } })).statusCode).toBe(409);
+
+    // Buyer cannot deposit
+    expect((await app.inject({ method: 'POST', url: `${base}/funding/contributions`, headers: buyer.headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: `buy-${randomUUID()}` } })).statusCode).toBe(403);
+
+    // Bob fails -> available remains 0, eligible remains false
+    const failRes = await app.inject({ method: 'POST', url: `${base}/funding/contributions`, headers: bob.headers, payload: { expectedVersion: 3, outcome: 'failed', idempotencyKey: `bob-f-${randomUUID()}` } });
+    expect(failRes.statusCode).toBe(201);
+    expect(failRes.json()).toMatchObject({ availableCents: 0, checkoutEligible: false, status: 'AWAITING_FUNDING' });
+
+    // Carol pending -> excluded from available
+    const pendRes = await app.inject({ method: 'POST', url: `${base}/funding/contributions`, headers: carol.headers, payload: { expectedVersion: 3, outcome: 'pending', idempotencyKey: `carol-p-${randomUUID()}` } });
+    expect(pendRes.statusCode).toBe(201);
+    expect(pendRes.json()).toMatchObject({ availableCents: 0, pendingCents: 3000, checkoutEligible: false });
+    const carolCid = pendRes.json().members.find((m: { userId: string }) => m.userId === carol.id).activeContributionId as string;
+
+    // Another member cannot settle Carol's pending contribution
+    expect((await app.inject({ method: 'POST', url: `${base}/funding/contributions/${carolCid}/settle-pending`, headers: bob.headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: `bad-st-${randomUUID()}` } })).statusCode).toBe(403);
+
+    // Carol settles pending -> $30 available
+    const settled = await app.inject({ method: 'POST', url: `${base}/funding/contributions/${carolCid}/settle-pending`, headers: carol.headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: `carol-s-${randomUUID()}` } });
+    expect(settled.statusCode).toBe(200);
+    expect(settled.json()).toMatchObject({ availableCents: 3000, pendingCents: 0, checkoutEligible: false });
+
+    // Bob retries concurrently with same idempotency key -> only ONE deposit
+    const bobKey = `bob-ok-${randomUUID()}`;
+    const race = await Promise.all([1, 2, 3].map(() => app.inject({ method: 'POST', url: `${base}/funding/contributions`, headers: bob.headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: bobKey } })));
+    expect(race.map(r => r.statusCode).sort()).toEqual([200, 200, 201]);
+    expect((await app.inject({ method: 'POST', url: `${base}/funding/contributions`, headers: bob.headers, payload: { expectedVersion: 3, outcome: 'failed', idempotencyKey: bobKey } })).statusCode).toBe(409);
+
+    const gateBefore = await app.inject({ method: 'GET', url: `${base}/checkout-eligibility`, headers: buyer.headers });
+    expect(gateBefore.json()).toMatchObject({ eligible: false, availableCents: 4500, requiredCents: 7000 });
+
+    // Dana funds $25 -> $70 -> READY_FOR_CHECKOUT
+    const danaRes = await app.inject({ method: 'POST', url: `${base}/funding/contributions`, headers: dana.headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: `dana-ok-${randomUUID()}` } });
+    expect(danaRes.statusCode).toBe(201);
+    expect(danaRes.json()).toMatchObject({ status: 'READY_FOR_CHECKOUT', availableCents: 7000, requiredCents: 7000, checkoutEligible: true });
+
+    const gateAfter = await app.inject({ method: 'GET', url: `${base}/checkout-eligibility`, headers: buyer.headers });
+    expect(gateAfter.json()).toMatchObject({ eligible: true, availableCents: 7000, requiredCents: 7000 });
+  });
+
+  it('immediately marks READY_FOR_CHECKOUT when required prefunding is $0', async () => {
+    const { base, buyer } = await createApprovedProposal(2, [5000, 0], 0);
+    const started = await app.inject({ method: 'POST', url: `${base}/funding/start`, headers: buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `zero-${randomUUID()}` } });
+    expect(started.statusCode).toBe(201);
+    expect(started.json()).toMatchObject({ status: 'READY_FOR_CHECKOUT', requiredCents: 0, availableCents: 0, checkoutEligible: true });
+  });
+
+  it('serializes deposit and cancel races and supports delayed refunds (REFUND_PENDING -> REFUNDED)', async () => {
+    const { base, participants, buyer } = await createApprovedProposal(3, [4000, 6000], 0);
+    const member = participants[1];
+    expect((await app.inject({ method: 'POST', url: `${base}/funding/start`, headers: buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `st3-${randomUUID()}` } })).statusCode).toBe(201);
+
+    await Promise.all([
+      app.inject({ method: 'POST', url: `${base}/funding/contributions`, headers: member.headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: `dep3-${randomUUID()}` } }),
+      app.inject({ method: 'POST', url: `${base}/funding/cancel`, headers: buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `cnl3-${randomUUID()}` } }),
+    ]);
+
+    const afterRace = await app.inject({ method: 'GET', url: `${base}/funding`, headers: buyer.headers });
+    expect(['CANCELLED', 'REFUNDED']).toContain(afterRace.json().status);
+    expect(afterRace.json().availableCents).toBe(0);
+    expect(afterRace.json().checkoutEligible).toBe(false);
+
+    // Delayed refund lifecycle on a second proposal
+    const f2 = await createApprovedProposal(4, [2000, 8000], 0);
+    expect((await app.inject({ method: 'POST', url: `${f2.base}/funding/start`, headers: f2.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `st4-${randomUUID()}` } })).statusCode).toBe(201);
+    expect((await app.inject({ method: 'POST', url: `${f2.base}/funding/contributions`, headers: f2.participants[1].headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: `dep4-${randomUUID()}` } })).statusCode).toBe(201);
+    const cnlDelayed = await app.inject({ method: 'POST', url: `${f2.base}/funding/cancel`, headers: f2.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `cnl4-${randomUUID()}`, simulateDelayedRefund: true } });
+    expect(cnlDelayed.statusCode).toBe(200);
+    expect(cnlDelayed.json()).toMatchObject({ status: 'REFUND_PENDING', checkoutEligible: false });
+
+    const done = await app.inject({ method: 'POST', url: `${f2.base}/funding/refunds/complete`, headers: f2.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `rf4-${randomUUID()}` } });
+    expect(done.statusCode).toBe(200);
+    expect(done.json()).toMatchObject({ status: 'REFUNDED', availableCents: 0, refundedCents: 8000, checkoutEligible: false });
+  });
+
+  it('expires funding windows against clock_timestamp() after lock waits and refunds deposits', async () => {
+    const { proposalId, base, participants, buyer } = await createApprovedProposal(5, [2500, 7500], 0);
+    expect((await app.inject({ method: 'POST', url: `${base}/funding/start`, headers: buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `st5-${randomUUID()}` } })).statusCode).toBe(201);
+    expect((await app.inject({ method: 'POST', url: `${base}/funding/contributions`, headers: participants[1].headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: `dep5-${randomUUID()}` } })).statusCode).toBe(201);
+
+    await pool.query('UPDATE "proposal" SET "fundingExpiresAt" = clock_timestamp() + INTERVAL \'400 milliseconds\' WHERE id = $1', [proposalId]);
+    const locker = await pool.connect();
+    try {
+      await locker.query('BEGIN');
+      await locker.query('SELECT id FROM "proposal" WHERE id = $1 FOR UPDATE', [proposalId]);
+      const pendingRead = app.inject({ method: 'GET', url: `${base}/checkout-eligibility`, headers: buyer.headers });
+      await new Promise(resolve => setTimeout(resolve, 650));
+      await locker.query('COMMIT');
+      const gate = await pendingRead;
+      expect(gate.statusCode).toBe(200);
+      expect(gate.json()).toMatchObject({ eligible: false, availableCents: 0 });
+    } finally {
+      locker.release();
+    }
+
+    const summary = await app.inject({ method: 'GET', url: `${base}/funding`, headers: buyer.headers });
+    expect(summary.json()).toMatchObject({ status: 'EXPIRED', availableCents: 0, refundedCents: 7500, checkoutEligible: false });
+  });
+});
