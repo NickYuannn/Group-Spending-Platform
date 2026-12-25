@@ -587,9 +587,21 @@ describe('scoped guest participant identity and sessions', () => {
     expect(pvRaw).not.toContain(groupId);
     // Preview token MUST NOT redeem a guest slot.
     expect((await app.inject({ method: 'POST', url: '/api/guest/redeem', headers: { origin: baseURL }, payload: { token: pvToken } })).statusCode).toBe(409);
-    // Revoke preview link.
-    expect((await app.inject({ method: 'DELETE', url: `/api/proposals/${proposalId}/preview-link`, headers: { cookie: owner.cookie, origin: baseURL } })).statusCode).toBe(204);
+    // Invalid preview token state.
+    expect((await app.inject({ method: 'POST', url: '/api/guest/preview', headers: { origin: baseURL }, payload: { token: generateGuestToken() } })).json().state).toBe('invalid');
+    // Rotating preview link invalidates previous token.
+    const pvRes2 = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/preview-link`, headers: { cookie: owner.cookie, origin: baseURL }, payload: {} });
+    expect(pvRes2.statusCode).toBe(201);
+    const pvToken2 = new URLSearchParams(new URL(pvRes2.json().link).hash.slice(1)).get('preview')!;
     expect((await app.inject({ method: 'POST', url: '/api/guest/preview', headers: { origin: baseURL }, payload: { token: pvToken } })).json().state).toBe('revoked');
+    // Expired preview token state.
+    await pool.query('UPDATE "transaction_preview_link" SET "createdAt" = clock_timestamp() - INTERVAL \'2 hours\', "expiresAt" = clock_timestamp() - INTERVAL \'1 second\' WHERE id = $1', [pvRes2.json().id]);
+    expect((await app.inject({ method: 'POST', url: '/api/guest/preview', headers: { origin: baseURL }, payload: { token: pvToken2 } })).json().state).toBe('expired');
+    // Revoke a fresh preview link.
+    const pvRes3 = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/preview-link`, headers: { cookie: owner.cookie, origin: baseURL }, payload: {} });
+    const pvToken3 = new URLSearchParams(new URL(pvRes3.json().link).hash.slice(1)).get('preview')!;
+    expect((await app.inject({ method: 'DELETE', url: `/api/proposals/${proposalId}/preview-link`, headers: { cookie: owner.cookie, origin: baseURL } })).statusCode).toBe(204);
+    expect((await app.inject({ method: 'POST', url: '/api/guest/preview', headers: { origin: baseURL }, payload: { token: pvToken3 } })).json().state).toBe('revoked');
 
     // Closed/settled proposal status guard blocks new guest slot creation.
     await pool.query('UPDATE "proposal" SET status = \'SETTLED\' WHERE id = $1', [proposalId]);

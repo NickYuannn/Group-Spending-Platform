@@ -78,14 +78,21 @@ function App() {
     </header>;
   }
 
+  function dismissGuestMode() {
+    if (window.location.hash) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+    setGuestMode(null);
+  }
+
   if (guestMode && !loading) {
     return <div className="app-shell">
-      {renderHeader(undefined, false, event => { event.preventDefault(); setGuestMode(null); })}
+      {renderHeader(undefined, false, event => { event.preventDefault(); dismissGuestMode(); })}
       <GuestInvitePage
         mode={guestMode}
         hasSignedInUser={user !== null}
-        onDone={() => setGuestMode(null)}
-        onBackToAccount={user ? () => setGuestMode(null) : undefined}
+        onDone={dismissGuestMode}
+        onBackToAccount={user ? dismissGuestMode : undefined}
       />
       <footer className="site-footer">A little easier, together.</footer>
       {error && <p className="app-error" role="alert">{error}</p>}

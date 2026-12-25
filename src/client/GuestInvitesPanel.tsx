@@ -32,7 +32,7 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
   const [data, setData] = useState<GuestsResponse | null>(null);
   const [guestName, setGuestName] = useState('');
   const [generated, setGenerated] = useState<GeneratedLink | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const latest = useRef(createLatestOnly());
@@ -58,17 +58,17 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
 
   useEffect(() => {
     setGenerated(null);
-    setCopied(false);
+    setCopied('idle');
     void load();
   }, [load]);
 
   async function copyUrl(url: string) {
-    setCopied(false);
+    setCopied('idle');
     try {
       await navigator.clipboard.writeText(url);
-      setCopied(true);
+      setCopied('copied');
     } catch {
-      setCopied(false);
+      setCopied('failed');
     }
   }
 
@@ -78,7 +78,7 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
     if (!trimmed) return;
     setBusy(true);
     setError('');
-    setCopied(false);
+    setCopied('idle');
     try {
       const res = await fetch(`/api/proposals/${proposalId}/guests`, {
         method: 'POST',
@@ -120,7 +120,7 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
   async function issueRecovery(participantId: string, displayName: string) {
     setBusy(true);
     setError('');
-    setCopied(false);
+    setCopied('idle');
     try {
       const res = await fetch(`/api/proposals/${proposalId}/guests/${participantId}/invitations`, {
         method: 'POST',
@@ -161,7 +161,7 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
   async function createPreviewLink() {
     setBusy(true);
     setError('');
-    setCopied(false);
+    setCopied('idle');
     try {
       const res = await fetch(`/api/proposals/${proposalId}/preview-link`, {
         method: 'POST',
@@ -240,9 +240,10 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
               onFocus={e => e.currentTarget.select()}
             />
             <button type="button" className="ghost-button" onClick={() => void copyUrl(generated.url)}>
-              {copied ? 'Copied' : 'Copy link'}
+              {copied === 'copied' ? 'Copied' : 'Copy link'}
             </button>
           </div>
+          {copied === 'failed' && <p className="prompt-muted" role="status">Could not copy automatically — select the link above and copy manually.</p>}
         </div>
       )}
 
@@ -286,14 +287,16 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
                       Revoke session
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className="text-button"
-                    disabled={busy}
-                    onClick={() => void issueRecovery(g.participantId, g.displayName)}
-                  >
-                    Recovery link
-                  </button>
+                  {data?.canInvite && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={busy}
+                      onClick={() => void issueRecovery(g.participantId, g.displayName)}
+                    >
+                      Recovery link
+                    </button>
+                  )}
                 </div>
               </li>
             );

@@ -254,7 +254,7 @@ export function GuestInvitePage({
           <p className="card-description">
             Signed in as <strong>{transaction.yourParticipant.displayName}</strong> (no account required · version {transaction.currentVersion}).
           </p>
-          {conflictBanner && (
+          {hasSignedInUser && conflictBanner && (
             <p className="guest-notice" role="status">
               You are also signed in to an account in this browser. This view uses a separate guest session scoped only to this purchase and does not link or merge with your account.
             </p>
@@ -375,7 +375,7 @@ export function GuestInvitePage({
           <form className="guest-invite-form" onSubmit={redeem}>
             <h1 id="guest-invite-heading">{inviteState.item}</h1>
             <p className="card-description">{inviteState.scopeNotice}</p>
-            {inviteState.conflictWithSignedInUser && (
+            {hasSignedInUser && inviteState.conflictWithSignedInUser && (
               <p className="guest-notice" role="status">
                 You are signed in to an account in this browser. Continuing creates a separate guest session scoped only to this purchase and will not merge with your account.
               </p>
