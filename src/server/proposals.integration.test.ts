@@ -30,6 +30,7 @@ describe('purchase proposals', () => {
   afterAll(async () => {
     if (users.length) {
       await pool.query('DELETE FROM "proposal" WHERE "createdBy" = ANY($1::text[])', [users]);
+      await pool.query('DELETE FROM "transaction_participant" WHERE "userId" = ANY($1::text[]) OR "createdBy" = ANY($1::text[])', [users]);
       await pool.query('DELETE FROM "group" WHERE "ownerId" = ANY($1::text[])', [users]);
       await pool.query('DELETE FROM "user" WHERE id = ANY($1::text[])', [users]);
     }

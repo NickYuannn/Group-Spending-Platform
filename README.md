@@ -134,3 +134,16 @@ Ordinary merchant links work without configuration. To verify tagging locally, p
 An affiliate link click records a referral event. To record a confirmed commission from a matched statement, a trusted operator with explicit database access can run `npx tsx src/server/affiliateOperator.ts record entry.json`. The entry includes `merchant`, `programId`, `destinationUrl`, integer `commissionCents`, an `idempotencyKey` from the confirmation, and optional `proposalId` and `offerId`. Run `npx tsx src/server/affiliateOperator.ts summary` to read aggregate clicks and confirmed commissions separately. Keep configuration and statement files outside version control.
 
 Verify with a disposable database. Open a proposal for the fake eligible merchant and confirm that checkout shows both the disclosure and the tagged URL. Open a different merchant and confirm it uses the original link. Record a mock statement entry twice and check that the summary counts one commission and keeps referral clicks separate.
+
+## Scoped guest participant identity (M7, #90)
+
+Migration `0011_guest_participant_identity.sql` introduces a transaction-scoped `transaction_participant` identity table supporting registered users and guests across `subjectType IN ('proposal', 'receipt')`, plus token-hashed `guest_invitation` and `guest_session` tables. Existing registered proposal participants and decisions are backfilled automatically with stable IDs and unchanged exact-cent amounts and approvals.
+
+Guest sessions use a separate `HttpOnly`, `SameSite=Lax`, `Path=/api/guest` cookie (`Secure` on HTTPS), origin/CSRF checks on all non-`GET`/`HEAD` requests, `Cache-Control: no-store`, and `Referrer-Policy: no-referrer`. Guests never receive fake `user` accounts or group memberships, and guest cookies cannot access registered routes (`/api/me`, `/api/groups`, `/api/proposals`). See [docs/guest-identity.md](docs/guest-identity.md) for the full lifecycle, recovery, conflict, and receipt-integration contract.
+
+Available routes (planned-purchase scope until receipt issues `#32–#36` land):
+- `POST /api/proposals/:id/guests` (group owner or proposal creator creates a guest slot and initial invite link)
+- `POST /api/proposals/:id/guests/:participantId/invitations` (organizer issues a recovery link, immediately revoking prior unredeemed invites and active sessions)
+- `DELETE /api/proposals/:id/guests/:participantId/invitations/:inviteId` (organizer revokes an unredeemed invite)
+- `DELETE /api/proposals/:id/guests/:participantId/sessions` (organizer revokes active guest sessions)
+- `POST /api/guest/redeem`, `GET /api/guest/session`, `POST /api/guest/logout`, `GET /api/guest/transaction`, `GET /api/guest/transactions/:subjectType/:id`

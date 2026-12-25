@@ -40,9 +40,17 @@ async function seedProposalFixture() {
        ($2, $3, 2, 'Microwave', 12000, '', 'https://merchant.example/m', 10000, 'custom', $4, $4)`,
     [v1Id, v2Id, proposalId, buyerId],
   );
+  const buyerParticipantId = randomUUID();
+  const memberParticipantId = randomUUID();
   await pool.query(
-    'INSERT INTO "proposal_participant" ("versionId", "userId", "amountCents") VALUES ($1, $3, 3000), ($1, $4, 7000), ($2, $3, 3000), ($2, $4, 7000)',
-    [v1Id, v2Id, buyerId, memberId],
+    `INSERT INTO "transaction_participant" (id, "subjectType", "subjectId", kind, "userId", "displayName", status, "createdBy")
+     VALUES ($1, 'proposal', $3, 'registered', $4, 'Buyer', 'active', $4),
+            ($2, 'proposal', $3, 'registered', $5, 'Member', 'active', $4)`,
+    [buyerParticipantId, memberParticipantId, proposalId, buyerId, memberId],
+  );
+  await pool.query(
+    'INSERT INTO "proposal_participant" ("versionId", "participantId", "userId", "amountCents") VALUES ($1, $5, $3, 3000), ($1, $6, $4, 7000), ($2, $5, $3, 3000), ($2, $6, $4, 7000)',
+    [v1Id, v2Id, buyerId, memberId, buyerParticipantId, memberParticipantId],
   );
   return { buyerId, memberId, groupId, proposalId, v1Id, v2Id };
 }

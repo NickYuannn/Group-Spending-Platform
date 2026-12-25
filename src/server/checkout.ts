@@ -20,6 +20,7 @@ import { deriveFundingSummary } from '../shared/sandbox.js';
 import { recordAnalyticsEvent } from './analytics.js';
 import { resolveAffiliateLink, type AffiliateProgramConfig } from '../shared/affiliate.js';
 import type { Auth } from './auth.js';
+import { ensureRegisteredParticipants } from './guests.js';
 import { hashIdempotencyPayload, readProposalLedger, recordAuditEvent } from './ledger.js';
 
 type ProposalRow = {
@@ -736,10 +737,11 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
           userId,
         ],
       );
+      const participantMap = await ensureRegisteredParticipants(client, 'proposal', proposal.id, nextShares.map(s => s.userId), userId);
       await client.query(
-        `INSERT INTO "proposal_participant" ("versionId", "userId", "amountCents")
-         SELECT $1, s.uid, s.amount FROM unnest($2::text[], $3::integer[]) AS s(uid, amount)`,
-        [nextVersionId, nextShares.map(s => s.userId), nextShares.map(s => s.amountCents)],
+        `INSERT INTO "proposal_participant" ("versionId", "participantId", "userId", "amountCents")
+         SELECT $1, s.pid, s.uid, s.amount FROM unnest($2::text[], $3::text[], $4::integer[]) AS s(pid, uid, amount)`,
+        [nextVersionId, nextShares.map(s => participantMap.get(s.userId)!), nextShares.map(s => s.userId), nextShares.map(s => s.amountCents)],
       );
       await client.query(
         `UPDATE "proposal"
