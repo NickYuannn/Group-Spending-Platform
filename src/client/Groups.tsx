@@ -5,6 +5,7 @@ import { createLatestOnly } from './latest.js';
 import { useRevalidate } from './revalidate.js';
 import { Purchases, type PendingOffer } from './Purchases.js';
 import { SocialPanel, type FriendEntry } from './SocialPanel.js';
+import { restartToastTimer } from './toast.js';
 
 type Group = { id: string; name: string; ownerId: string };
 type Member = { id: string; name: string };
@@ -14,7 +15,8 @@ type InvitePreview = { state: 'loading' } | { state: 'valid'; groupName: string;
 type Tab = 'groups' | 'discover' | 'people' | 'account';
 
 const pages = { discover: '/', groups: '/groups', people: '/people', account: '/account' } as const;
-const pageNames = { discover: 'Discover', groups: 'Groups', people: 'People', account: 'Account' } as const;
+const pageNames = { discover: 'Discover', groups: 'Groups', people: 'People' } as const;
+const navigationPages = ['discover', 'groups', 'people'] as const;
 
 function currentPage(): Tab {
   if (new URLSearchParams(window.location.hash.slice(1)).has('invite')) return 'groups';
@@ -71,6 +73,8 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
     new URLSearchParams(window.location.hash.slice(1)).get('invite') ? { state: 'loading' } : null
   ));
   const [notice, setNotice] = useState('');
+  const [toast, setToast] = useState('');
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
   const [createError, setCreateError] = useState('');
@@ -80,6 +84,18 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   const latestGroups = useRef(createLatestOnly());
   const latestPreview = useRef(createLatestOnly());
   const selectedId = useRef<string | null>(null);
+
+  useEffect(() => () => {
+    if (toastTimer.current !== null) clearTimeout(toastTimer.current);
+  }, []);
+
+  function showToast(message: string) {
+    setToast(message);
+    toastTimer.current = restartToastTimer(toastTimer.current, () => {
+      setToast('');
+      toastTimer.current = null;
+    });
+  }
 
   const listGroups = useCallback(async (): Promise<Group[]> => {
     let responseGroups: Group[] = [];
@@ -347,7 +363,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
       return;
     }
     setPendingOffer({ ...staged, groupId: target.id });
-    setNotice(`Sent "${chosen.preview.title}" to ${target.name}. Review and save the proposal below.`);
+    showToast(`Sent "${chosen.preview.title}" to ${target.name}. Review and save the proposal below.`);
     navigate('groups');
     if (selected?.id !== target.id || members.length === 0) void select(target, false);
   }
@@ -422,7 +438,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   );
 
   const navigation = <nav className="workspace-nav" aria-label="Workspace navigation">
-    {(Object.keys(pages) as Tab[]).map(page => <a key={page} href={pages[page]}
+    {navigationPages.map(page => <a key={page} href={pages[page]}
       aria-current={tab === page ? 'page' : undefined} onClick={event => follow(event, page)}>
       {pageNames[page]}
       {page === 'people' && peopleBadge > 0 && <span className="workspace-nav-dot" aria-hidden="true" />}
@@ -431,6 +447,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
 
   return <>
     {renderHeader(navigation, demoCatalog, event => follow(event, 'discover'), event => follow(event, 'account'))}
+    {toast && <div className="toast-message" role="status" aria-live="polite">{toast}</div>}
     <main ref={activeMain} tabIndex={-1} className={tab === 'account' ? 'workspace workspace-layout workspace-account' : 'workspace workspace-layout'}>
       <div className="workspace-rail" hidden={tab === 'account'}>
         {groupRail}

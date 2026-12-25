@@ -107,6 +107,7 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
       await expect(alice.getByText('Under budget by $5.00')).toBeVisible();
       await expect(alice.getByText('Over budget by at least $4.00 (plus unknown fees)')).toBeVisible();
       await alice.getByRole('button', { name: 'Send to Kitchen67' }).first().click();
+      await expect(alice.locator('.toast-message')).toBeVisible();
       await expect(alice.getByLabel('Estimated total ($)')).toHaveValue('100.00');
     } else {
       await alice.getByRole('button', { name: 'Add manually' }).click();
@@ -117,6 +118,7 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
       await alice.getByRole('combobox', { name: /^Shipping/ }).selectOption('known');
       await alice.getByLabel('Shipping ($)').fill('5.00');
       await alice.getByRole('button', { name: 'Send to Kitchen67' }).click();
+      await expect(alice.locator('.toast-message')).toBeVisible();
       await expect(alice.getByText(/Tax: Unknown/)).toBeVisible();
       await alice.getByLabel(/^Budget(?: limit)? \(\$\)$/).fill('120.00');
       await alice.getByLabel('Estimated total ($)').fill('100.00');
@@ -125,6 +127,7 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
     await alice.getByRole('button', { name: 'Save', exact: true }).click();
     await alice.getByRole('button', { name: 'Submit', exact: true }).click();
     await expect(alice.locator('.proposal-overview [data-proposal-status]').filter({ hasText: /^Negotiating$/ })).toBeVisible();
+    await expect(alice.locator('.toast-message')).toBeHidden({ timeout: 6_000 });
 
     // Verify persistence across reload and no horizontal overflow at mobile viewport
     await alice.reload();

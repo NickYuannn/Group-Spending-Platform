@@ -26,8 +26,9 @@ test('personal account page shows the signed-in user, navigates, isolates users,
   const alice = aliceReg.page;
   const bob = bobReg.page;
   try {
-    // Alice opens her account from the header's Account entry and sees her own identity.
-    await alice.getByRole('link', { name: 'Account', exact: true }).click();
+    // Alice opens her account by clicking her name in the header.
+    await alice.getByRole('link', { name: 'Alice', exact: true }).click();
+    await expect(alice.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Account', exact: true })).toHaveCount(0);
     const aliceHeading = alice.getByRole('heading', { name: 'Alice', exact: true });
     await expect(aliceHeading).toBeVisible();
     await expect(alice.getByText(aliceReg.email, { exact: true })).toBeVisible();
@@ -51,7 +52,7 @@ test('personal account page shows the signed-in user, navigates, isolates users,
 
     // Desktop viewport: the account page keeps an accessible heading and sign-out.
     await alice.setViewportSize({ width: 1280, height: 800 });
-    await alice.getByRole('link', { name: 'Account', exact: true }).click();
+    await alice.getByRole('link', { name: 'Alice', exact: true }).click();
     await expect(aliceHeading).toBeVisible();
     const accountRegion = alice.getByRole('region', { name: 'Account' });
     await expect(accountRegion.getByRole('button', { name: 'Sign out' })).toBeVisible();
@@ -66,7 +67,7 @@ test('personal account page shows the signed-in user, navigates, isolates users,
     expect(centred, 'account column should be centred on desktop').toBe(true);
 
     // Bob only ever sees his own identity on his account page, never Alice's.
-    await bob.getByRole('link', { name: 'Account', exact: true }).click();
+    await bob.getByRole('link', { name: 'Bob', exact: true }).click();
     await expect(bob.getByRole('heading', { name: 'Bob', exact: true })).toBeVisible();
     await expect(bob.getByText(bobReg.email, { exact: true })).toBeVisible();
     await expect(bob.getByText('Alice', { exact: true })).toHaveCount(0);
@@ -79,7 +80,7 @@ test('personal account page shows the signed-in user, navigates, isolates users,
     await alice.goto('/account');
     await expect(alice.getByRole('heading', { name: 'Make room for shared plans.' })).toBeVisible();
     await expect(alice.getByRole('heading', { name: 'Alice', exact: true })).toHaveCount(0);
-    await expect(alice.getByRole('link', { name: 'Account', exact: true })).toHaveCount(0);
+    await expect(alice.getByRole('navigation', { name: 'Workspace navigation' })).toHaveCount(0);
   } finally {
     await Promise.all([aliceReg.context.close(), bobReg.context.close()]);
   }
