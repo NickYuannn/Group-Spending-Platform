@@ -1,0 +1,813 @@
+import { randomUUID } from 'node:crypto';
+import { fromNodeHeaders } from 'better-auth/node';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { Pool, PoolClient } from 'pg';
+import { z } from 'zod';
+import { allocate, allocatePartial, centsSchema, unallocatedCents } from '../shared/allocation.js';
+import { isProposalLockedStatus } from '../shared/checkout.js';
+import { isProposalOpenForGuestInvites, guestParticipantParamsSchema } from '../shared/guest.js';
+import { isFundingLockedStatus } from '../shared/sandbox.js';
+import { externalSettlementSchema, nonBuyerReimbursementCents, settlementWarning } from '../shared/settlement.js';
+import { recordAnalyticsEvent } from './analytics.js';
+import type { Auth } from './auth.js';
+import { getAuthenticatedGuest, type GuestSessionContext } from './guests.js';
+import { hashIdempotencyPayload, recordAuditEvent } from './ledger.js';
+
+const versionBodySchema = z.object({
+  expectedVersion: z.number().int().min(1).max(2147483646),
+}).strict();
+
+const guestRespondSchema = z.discriminatedUnion('type', [
+  z.object({
+    expectedVersion: z.number().int().min(1).max(2147483646),
+    type: z.literal('counteroffer'),
+    amountCents: centsSchema,
+  }).strict(),
+  z.object({
+    expectedVersion: z.number().int().min(1).max(2147483646),
+    type: z.literal('decline'),
+  }).strict(),
+]);
+
+const guestClaimSchema = z.object({
+  expectedVersion: z.number().int().min(1).max(2147483646),
+  amountCents: centsSchema.min(1).optional(),
+}).strict();
+
+const assignGuestSchema = z.object({
+  expectedVersion: z.number().int().min(1).max(2147483646),
+  amountCents: centsSchema.optional(),
+}).strict();
+
+function toIso(value: Date | string | null): string | null {
+  if (value === null) return null;
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Pool, baseURL: string) {
+  async function actor(request: FastifyRequest): Promise<string | null> {
+    return (await auth.api.getSession({ headers: fromNodeHeaders(request.headers) }))?.user.id ?? null;
+  }
+
+  function invalidOrigin(request: FastifyRequest): boolean {
+    return !['GET', 'HEAD'].includes(request.method)
+      && !!request.headers.origin
+      && request.headers.origin !== new URL(baseURL).origin;
+  }
+
+  app.addHook('onRequest', async (request, reply) => {
+    if (
+      request.url.startsWith('/api/guest/proposal')
+      || request.url.startsWith('/api/guest/approve')
+      || request.url.startsWith('/api/guest/respond')
+      || request.url.startsWith('/api/guest/claim')
+      || request.url.startsWith('/api/guest/settlement')
+      || /^\/api\/proposals\/[^/]+\/guests\/[^/]+\/assign(\/|$|\?)/.test(request.url)
+    ) {
+      reply.header('cache-control', 'no-store');
+      reply.header('referrer-policy', 'no-referrer');
+      if (invalidOrigin(request)) {
+        return reply.code(403).send({ error: 'Forbidden origin' });
+      }
+    }
+  });
+
+  async function requireProposalGuest(request: FastifyRequest): Promise<GuestSessionContext | null> {
+    const guest = await getAuthenticatedGuest(pool, request, { touch: true });
+    if (!guest || guest.subjectType !== 'proposal') return null;
+    return guest;
+  }
+
+  async function loadGuestProposalView(client: PoolClient, guest: GuestSessionContext) {
+    const propRes = await client.query<{
+      id: string;
+      status: string;
+      mode: 'sandbox' | 'pilot' | null;
+      currentVersion: number;
+      versionId: string;
+      item: string;
+      requirements: string;
+      productUrl: string | null;
+      totalCents: number | null;
+      currency: string;
+      buyerId: string | null;
+    }>(
+      `SELECT p.id, p.status, p.mode, p."currentVersion",
+              v.id AS "versionId", v.item, v.requirements, v."productUrl", v."totalCents", v.currency, v."buyerId"
+       FROM "proposal" p
+       JOIN "proposal_version" v ON v."proposalId" = p.id AND v.version = p."currentVersion"
+       WHERE p.id = $1`,
+      [guest.subjectId],
+    );
+    if (propRes.rowCount !== 1) return null;
+    const p = propRes.rows[0];
+
+    const partsRes = await client.query<{
+      participantId: string;
+      displayName: string;
+      kind: string;
+      userId: string | null;
+      amountCents: number | null;
+    }>(
+      `SELECT tp.id AS "participantId", tp."displayName", tp.kind, tp."userId", pp."amountCents"
+       FROM "proposal_participant" pp
+       JOIN "transaction_participant" tp ON tp.id = pp."participantId"
+       WHERE pp."versionId" = $1
+       ORDER BY tp.id COLLATE "C"`,
+      [p.versionId],
+    );
+
+    const ownPart = partsRes.rows.find(r => r.participantId === guest.participantId) ?? null;
+    const totalCents = p.totalCents === null ? null : Number(p.totalCents);
+    const allocatedShares = partsRes.rows.map(r => ({ userId: r.participantId, amountCents: Number(r.amountCents ?? 0) }));
+    const remainingUnallocatedCents = totalCents === null ? null : unallocatedCents(totalCents, allocatedShares);
+
+    const decRes = await client.query<{
+      participantId: string;
+      type: string;
+      amountCents: number | null;
+      createdAt: Date | string;
+    }>(
+      `SELECT "participantId", type, "amountCents", "createdAt"
+       FROM "proposal_decision"
+       WHERE "versionId" = $1`,
+      [p.versionId],
+    );
+    const ownDec = decRes.rows.find(d => d.participantId === guest.participantId) ?? null;
+    const approvedIds = new Set(decRes.rows.filter(d => d.type === 'approve').map(d => d.participantId));
+    const approvedCount = partsRes.rows.filter(r => approvedIds.has(r.participantId)).length;
+
+    const buyerRow = p.buyerId ? partsRes.rows.find(r => r.userId === p.buyerId) ?? null : null;
+    const buyerShare = buyerRow ? Number(buyerRow.amountCents ?? 0) : 0;
+    const nonBuyerRequiredCents = totalCents !== null && p.buyerId ? nonBuyerReimbursementCents(totalCents, buyerShare) : 0;
+
+    // Guest sees ONLY their own external payment reports (never other participants' payment references!).
+    const ownSettlementsRes = await client.query<{
+      id: string;
+      amountCents: number;
+      status: string;
+      isSimulated: boolean;
+      verified: boolean;
+      reference: string | null;
+      createdAt: Date | string;
+    }>(
+      `SELECT id, "amountCents", status, "isSimulated", verified, reference, "createdAt"
+       FROM "settlement"
+       WHERE "proposalId" = $1 AND "versionId" = $2 AND mode = 'pilot' AND "payerParticipantId" = $3
+       ORDER BY seq ASC`,
+      [p.id, p.versionId, guest.participantId],
+    );
+
+    const ownReportedCents = ownSettlementsRes.rows.reduce((sum, r) => sum + Number(r.amountCents), 0);
+    const ownShareCents = ownPart?.amountCents === null || ownPart?.amountCents === undefined ? null : Number(ownPart.amountCents);
+    const canReportExternal =
+      ownPart !== null
+      && p.mode === 'pilot'
+      && ['PURCHASE_REPORTED', 'EXTERNAL_SETTLEMENT_REPORTED'].includes(p.status)
+      && p.buyerId !== null;
+    const canDecide =
+      ownPart !== null
+      && ['NEGOTIATING', 'APPROVED'].includes(p.status)
+      && !isProposalLockedStatus(p.status);
+
+    return {
+      subjectType: 'proposal' as const,
+      subjectId: p.id,
+      status: p.status,
+      mode: p.mode,
+      currentVersion: p.currentVersion,
+      item: p.item,
+      requirements: p.requirements,
+      productUrl: p.productUrl,
+      totalCents,
+      currency: p.currency,
+      hasBuyer: p.buyerId !== null,
+      unallocatedCents: remainingUnallocatedCents,
+      approvedCount,
+      participantCount: partsRes.rows.length,
+      yourParticipant: {
+        participantId: guest.participantId,
+        displayName: guest.displayName,
+        includedInCurrentVersion: ownPart !== null,
+        amountCents: ownShareCents,
+        decision: ownDec
+          ? {
+              type: ownDec.type,
+              amountCents: ownDec.amountCents,
+              createdAt: toIso(ownDec.createdAt),
+            }
+          : null,
+      },
+      participants: partsRes.rows.map(r => ({
+        participantId: r.participantId,
+        displayName: r.displayName,
+        kind: r.kind,
+        approved: approvedIds.has(r.participantId),
+      })),
+      permissions: {
+        canApprove: canDecide && p.buyerId !== null && (remainingUnallocatedCents ?? 0) === 0,
+        canRespond: canDecide,
+        canClaimRemaining: canDecide && totalCents !== null && (remainingUnallocatedCents ?? 0) > 0,
+        canReportExternal,
+      },
+      settlement: {
+        mode: p.mode,
+        statusLabel: p.mode === 'sandbox'
+          ? 'Simulated sandbox (no real funds)'
+          : 'Self-reported (unverified — not bank-verified)',
+        warning: settlementWarning(p.mode),
+        nonBuyerRequiredCents,
+        yourReportedCents: ownReportedCents,
+        yourRemainingCents: ownShareCents === null ? 0 : Math.max(0, ownShareCents - ownReportedCents),
+        yourReports: ownSettlementsRes.rows.map(r => ({
+          id: r.id,
+          amountCents: Number(r.amountCents),
+          status: r.status,
+          isSimulated: r.isSimulated,
+          verified: r.verified,
+          reference: r.reference,
+          createdAt: toIso(r.createdAt),
+        })),
+      },
+    };
+  }
+
+  // Organizer includes an existing guest slot into the current proposal version,
+  // creating a new immutable version with exact integer-cent shares (invalidating prior approvals).
+  app.post('/api/proposals/:id/guests/:participantId/assign', async (request, reply) => {
+    const userId = await actor(request);
+    if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
+    const params = guestParticipantParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: 'Not found' });
+    const input = assignGuestSchema.safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: 'Invalid guest assignment request' });
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const propRes = await client.query<{
+        id: string;
+        groupId: string;
+        groupOwnerId: string;
+        createdBy: string;
+        status: string;
+        currentVersion: number;
+      }>(
+        `SELECT p.id, p."groupId", g."ownerId" AS "groupOwnerId", p."createdBy", p.status, p."currentVersion"
+         FROM "proposal" p
+         JOIN "group" g ON g.id = p."groupId"
+         WHERE p.id = $1
+         FOR UPDATE OF p`,
+        [params.data.id],
+      );
+      if (propRes.rowCount !== 1) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      const prop = propRes.rows[0];
+      const member = await client.query(
+        'SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2 FOR SHARE',
+        [prop.groupId, userId],
+      );
+      if (member.rowCount !== 1) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      if (prop.groupOwnerId !== userId && prop.createdBy !== userId) {
+        await client.query('ROLLBACK');
+        return reply.code(403).send({ error: 'Only the proposal organizer can assign guest participants' });
+      }
+      if (isProposalLockedStatus(prop.status) || !isProposalOpenForGuestInvites(prop.status)) {
+        const msg = isFundingLockedStatus(prop.status)
+          ? 'Cancel or refund simulated funding before changing participants.'
+          : 'Proposal cannot be modified in its current status.';
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: msg });
+      }
+      if (prop.currentVersion !== input.data.expectedVersion) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Proposal version changed' });
+      }
+
+      const tpRes = await client.query<{ id: string; kind: string; status: string; displayName: string }>(
+        `SELECT id, kind, status, "displayName"
+         FROM "transaction_participant"
+         WHERE id = $1 AND "subjectType" = 'proposal' AND "subjectId" = $2
+         FOR UPDATE`,
+        [params.data.participantId, prop.id],
+      );
+      if (tpRes.rowCount !== 1 || tpRes.rows[0].kind !== 'guest') {
+        await client.query('ROLLBACK');
+        return reply.code(404).send({ error: 'Not found' });
+      }
+      if (!['invited', 'active'].includes(tpRes.rows[0].status)) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Guest participant is not active or invited' });
+      }
+
+      const curVerRes = await client.query<{
+        id: string;
+        item: string;
+        budgetCents: number;
+        requirements: string;
+        productUrl: string | null;
+        totalCents: number | null;
+        buyerId: string | null;
+        offerId: string | null;
+      }>(
+        `SELECT id, item, "budgetCents", requirements, "productUrl", "totalCents", "buyerId", "offerId"
+         FROM "proposal_version"
+         WHERE "proposalId" = $1 AND version = $2`,
+        [prop.id, prop.currentVersion],
+      );
+      const curVer = curVerRes.rows[0];
+      const existingParts = await client.query<{
+        participantId: string;
+        userId: string | null;
+        amountCents: number | null;
+      }>(
+        'SELECT "participantId", "userId", "amountCents" FROM "proposal_participant" WHERE "versionId" = $1 ORDER BY "participantId" COLLATE "C"',
+        [curVer.id],
+      );
+
+      if (existingParts.rows.some(r => r.participantId === params.data.participantId)) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Guest is already included in the current version' });
+      }
+
+      const allParticipantIds = [...existingParts.rows.map(r => r.participantId), params.data.participantId];
+      const userIdByPid = new Map<string, string | null>(existingParts.rows.map(r => [r.participantId, r.userId]));
+      userIdByPid.set(params.data.participantId, null);
+
+      const totalCents = curVer.totalCents === null ? null : Number(curVer.totalCents);
+      let allocationMode: 'equal' | 'custom' | null = null;
+      let nextShares: { participantId: string; amountCents: number | null }[] = allParticipantIds.map(pid => ({ participantId: pid, amountCents: null }));
+
+      if (totalCents !== null) {
+        if (input.data.amountCents !== undefined) {
+          if (input.data.amountCents > totalCents) {
+            await client.query('ROLLBACK');
+            return reply.code(409).send({ error: 'Guest share cannot exceed total cents' });
+          }
+          const remaining = totalCents - input.data.amountCents;
+          const existingIds = existingParts.rows.map(r => r.participantId);
+          const others = allocate(remaining, existingIds, { mode: 'equal' });
+          const computed = allocate(totalCents, allParticipantIds, {
+            mode: 'custom',
+            shares: [
+              ...others.map(s => ({ userId: s.userId, amountCents: s.amountCents })),
+              { userId: params.data.participantId, amountCents: input.data.amountCents },
+            ],
+          });
+          allocationMode = 'custom';
+          nextShares = computed.map(s => ({ participantId: s.userId, amountCents: s.amountCents }));
+        } else {
+          const computed = allocate(totalCents, allParticipantIds, { mode: 'equal' });
+          allocationMode = 'equal';
+          nextShares = computed.map(s => ({ participantId: s.userId, amountCents: s.amountCents }));
+        }
+      }
+
+      const nextVersion = prop.currentVersion + 1;
+      const nextVersionId = randomUUID();
+      await client.query(
+        `INSERT INTO "proposal_version" (id, "proposalId", version, item, "budgetCents", requirements, "productUrl", "totalCents", "allocationMode", "buyerId", "offerId", "createdBy")
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        [nextVersionId, prop.id, nextVersion, curVer.item, curVer.budgetCents, curVer.requirements, curVer.productUrl, totalCents, allocationMode, curVer.buyerId, curVer.offerId, userId],
+      );
+      await client.query(
+        `INSERT INTO "proposal_participant" ("versionId", "participantId", "userId", "amountCents")
+         SELECT $1, s.pid, s.uid, s.amount
+         FROM unnest($2::text[], $3::text[], $4::integer[]) AS s(pid, uid, amount)`,
+        [
+          nextVersionId,
+          nextShares.map(s => s.participantId),
+          nextShares.map(s => userIdByPid.get(s.participantId) ?? null),
+          nextShares.map(s => s.amountCents),
+        ],
+      );
+      const nextStatus = prop.status === 'DRAFT' ? 'DRAFT' : 'NEGOTIATING';
+      await client.query(
+        'UPDATE "proposal" SET "currentVersion" = $2, status = $3 WHERE id = $1',
+        [prop.id, nextVersion, nextStatus],
+      );
+      await recordAuditEvent(client, {
+        proposalId: prop.id,
+        versionId: nextVersionId,
+        actorId: userId,
+        action: 'guest.assigned_to_proposal',
+        environment: 'pilot',
+        isSimulated: false,
+        details: JSON.stringify({ participantId: params.data.participantId, allocationMode, version: nextVersion }),
+      });
+      await client.query('COMMIT');
+      return reply.code(200).send({
+        id: prop.id,
+        version: nextVersion,
+        status: nextStatus,
+        participantId: params.data.participantId,
+      });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
+  // Scoped guest proposal details (including own share, decision, approvals count, and own external reports).
+  app.get('/api/guest/proposal', async (request, reply) => {
+    const guest = await requireProposalGuest(request);
+    if (!guest) return reply.code(401).send({ error: 'Guest session required' });
+    const client = await pool.connect();
+    try {
+      const view = await loadGuestProposalView(client, guest);
+      if (!view) return reply.code(404).send({ error: 'Not found' });
+      return view;
+    } finally {
+      client.release();
+    }
+  });
+
+  // Guest approves or responds (counteroffer/decline) to the exact current version.
+  for (const action of ['approve', 'respond'] as const) {
+    app.post(`/api/guest/${action}`, async (request, reply) => {
+      const guest = await requireProposalGuest(request);
+      if (!guest) return reply.code(401).send({ error: 'Guest session required' });
+      const input = action === 'approve'
+        ? versionBodySchema.safeParse(request.body)
+        : guestRespondSchema.safeParse(request.body);
+      if (!input.success) return reply.code(400).send({ error: 'Invalid decision' });
+
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const propRes = await client.query<{ id: string; groupId: string; status: string; currentVersion: number }>(
+          'SELECT id, "groupId", status, "currentVersion" FROM "proposal" WHERE id = $1 FOR UPDATE',
+          [guest.subjectId],
+        );
+        if (propRes.rowCount !== 1) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+        const prop = propRes.rows[0];
+
+        // Re-validate active guest participant and session inside the locked transaction.
+        const tpRes = await client.query<{ status: string }>(
+          'SELECT status FROM "transaction_participant" WHERE id = $1 AND kind = \'guest\' FOR UPDATE',
+          [guest.participantId],
+        );
+        const sessRes = await client.query(
+          'SELECT id FROM "guest_session" WHERE id = $1 AND "participantId" = $2 AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp()',
+          [guest.sessionId, guest.participantId],
+        );
+        if (tpRes.rowCount !== 1 || !['invited', 'active'].includes(tpRes.rows[0].status) || sessRes.rowCount !== 1) {
+          await client.query('ROLLBACK');
+          return reply.code(401).send({ error: 'Guest session required' });
+        }
+
+        const curVerRes = await client.query<{ id: string; buyerId: string | null; totalCents: number | null }>(
+          'SELECT id, "buyerId", "totalCents" FROM "proposal_version" WHERE "proposalId" = $1 AND version = $2',
+          [prop.id, prop.currentVersion],
+        );
+        const curVer = curVerRes.rows[0];
+        const partsRes = await client.query<{ participantId: string; amountCents: number | null }>(
+          'SELECT "participantId", "amountCents" FROM "proposal_participant" WHERE "versionId" = $1 ORDER BY "participantId" COLLATE "C"',
+          [curVer.id],
+        );
+        if (!partsRes.rows.some(r => r.participantId === guest.participantId)) {
+          await client.query('ROLLBACK');
+          return reply.code(403).send({ error: 'Participant required' });
+        }
+        if (isProposalLockedStatus(prop.status)) {
+          const msg = isFundingLockedStatus(prop.status)
+            ? 'Cancel or refund simulated funding before changing this proposal.'
+            : 'Reopen or finish checkout before changing this proposal.';
+          await client.query('ROLLBACK');
+          return reply.code(409).send({ error: msg });
+        }
+        if (!['NEGOTIATING', 'APPROVED'].includes(prop.status) || prop.currentVersion !== input.data.expectedVersion) {
+          await client.query('ROLLBACK');
+          return reply.code(409).send({ error: 'Proposal changed or cannot be decided' });
+        }
+        const totalCents = curVer.totalCents === null ? null : Number(curVer.totalCents);
+        const shares = partsRes.rows.map(r => ({ userId: r.participantId, amountCents: Number(r.amountCents ?? 0) }));
+        const remaining = totalCents === null ? 0 : unallocatedCents(totalCents, shares);
+
+        if (action === 'approve' && !curVer.buyerId) {
+          await client.query('ROLLBACK');
+          return reply.code(409).send({ error: 'Buyer required' });
+        }
+        if (action === 'approve' && remaining > 0) {
+          await client.query('ROLLBACK');
+          return reply.code(409).send({ error: 'Assign the remaining unallocated balance before approving' });
+        }
+
+        const decision = 'type' in input.data ? input.data.type : 'approve';
+        const amount = 'amountCents' in input.data ? input.data.amountCents : null;
+        await client.query(
+          `INSERT INTO "proposal_decision" ("versionId", "participantId", "userId", type, "amountCents")
+           VALUES ($1, $2, NULL, $3, $4)
+           ON CONFLICT ("versionId", "participantId")
+           DO UPDATE SET type = EXCLUDED.type, "amountCents" = EXCLUDED."amountCents", "createdAt" = clock_timestamp()`,
+          [curVer.id, guest.participantId, decision, amount],
+        );
+
+        const pending = await client.query(
+          `SELECT 1 FROM "proposal_participant" pp
+           LEFT JOIN "proposal_decision" d ON d."versionId" = pp."versionId" AND d."participantId" = pp."participantId" AND d.type = 'approve'
+           WHERE pp."versionId" = $1 AND d."participantId" IS NULL LIMIT 1`,
+          [curVer.id],
+        );
+        const status = (pending.rowCount || remaining > 0) ? 'NEGOTIATING' : 'APPROVED';
+        await client.query('UPDATE "proposal" SET status = $2 WHERE id = $1', [prop.id, status]);
+
+        await recordAuditEvent(client, {
+          proposalId: prop.id,
+          versionId: curVer.id,
+          actorId: null,
+          actorParticipantId: guest.participantId,
+          action: `guest.decision_${decision}`,
+          environment: 'pilot',
+          isSimulated: false,
+          details: JSON.stringify({ version: prop.currentVersion, decision, amountCents: amount }),
+        });
+        if (status === 'APPROVED') {
+          await recordAnalyticsEvent(client, {
+            eventName: 'proposal_approved', mode: 'none', groupId: prop.groupId,
+            proposalId: prop.id, versionId: curVer.id,
+          });
+        }
+        await client.query('COMMIT');
+        return { id: prop.id, version: prop.currentVersion, status };
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
+    });
+  }
+
+  // Guest claims part or all of the remaining unallocated balance using shared deterministic cent arithmetic.
+  app.post('/api/guest/claim', async (request, reply) => {
+    const guest = await requireProposalGuest(request);
+    if (!guest) return reply.code(401).send({ error: 'Guest session required' });
+    const input = guestClaimSchema.safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: 'Invalid claim amount' });
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const propRes = await client.query<{ id: string; status: string; currentVersion: number }>(
+        'SELECT id, status, "currentVersion" FROM "proposal" WHERE id = $1 FOR UPDATE',
+        [guest.subjectId],
+      );
+      if (propRes.rowCount !== 1) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      const prop = propRes.rows[0];
+
+      const tpRes = await client.query<{ status: string }>(
+        'SELECT status FROM "transaction_participant" WHERE id = $1 AND kind = \'guest\' FOR UPDATE',
+        [guest.participantId],
+      );
+      const sessRes = await client.query(
+        'SELECT id FROM "guest_session" WHERE id = $1 AND "participantId" = $2 AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp()',
+        [guest.sessionId, guest.participantId],
+      );
+      if (tpRes.rowCount !== 1 || !['invited', 'active'].includes(tpRes.rows[0].status) || sessRes.rowCount !== 1) {
+        await client.query('ROLLBACK');
+        return reply.code(401).send({ error: 'Guest session required' });
+      }
+      if (isProposalLockedStatus(prop.status)) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Proposal is locked and cannot be changed' });
+      }
+      if (!['NEGOTIATING', 'APPROVED'].includes(prop.status) || prop.currentVersion !== input.data.expectedVersion) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Proposal changed or cannot be updated' });
+      }
+      const curVerRes = await client.query<{
+        id: string;
+        item: string;
+        budgetCents: number;
+        requirements: string;
+        productUrl: string | null;
+        totalCents: number | null;
+        buyerId: string | null;
+        offerId: string | null;
+      }>(
+        `SELECT id, item, "budgetCents", requirements, "productUrl", "totalCents", "buyerId", "offerId"
+         FROM "proposal_version" WHERE "proposalId" = $1 AND version = $2`,
+        [prop.id, prop.currentVersion],
+      );
+      const curVer = curVerRes.rows[0];
+      const partsRes = await client.query<{ participantId: string; userId: string | null; amountCents: number | null }>(
+        'SELECT "participantId", "userId", "amountCents" FROM "proposal_participant" WHERE "versionId" = $1 ORDER BY "participantId" COLLATE "C"',
+        [curVer.id],
+      );
+      if (!partsRes.rows.some(r => r.participantId === guest.participantId)) {
+        await client.query('ROLLBACK');
+        return reply.code(403).send({ error: 'Participant required' });
+      }
+      if (curVer.totalCents === null) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Total required before claiming remaining balance' });
+      }
+      const totalCents = Number(curVer.totalCents);
+      const currentShares = partsRes.rows.map(r => ({ userId: r.participantId, amountCents: Number(r.amountCents ?? 0) }));
+      const remaining = unallocatedCents(totalCents, currentShares);
+      if (remaining <= 0) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'No unallocated balance remaining' });
+      }
+      const claimCents = input.data.amountCents ?? remaining;
+      if (claimCents > remaining) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Claim exceeds the remaining unallocated balance' });
+      }
+      const nextShares = currentShares.map(s => s.userId === guest.participantId ? { ...s, amountCents: s.amountCents + claimCents } : s);
+      const validated = allocatePartial(totalCents, partsRes.rows.map(r => r.participantId), { mode: 'custom', shares: nextShares });
+      const userIdByPid = new Map(partsRes.rows.map(r => [r.participantId, r.userId]));
+
+      const nextVersion = prop.currentVersion + 1;
+      const nextVersionId = randomUUID();
+      await client.query(
+        `INSERT INTO "proposal_version" (id, "proposalId", version, item, "budgetCents", requirements, "productUrl", "totalCents", "allocationMode", "buyerId", "offerId", "createdBy")
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'custom', $9, $10, (SELECT "createdBy" FROM "proposal" WHERE id = $2))`,
+        [nextVersionId, prop.id, nextVersion, curVer.item, curVer.budgetCents, curVer.requirements, curVer.productUrl, totalCents, curVer.buyerId, curVer.offerId],
+      );
+      await client.query(
+        `INSERT INTO "proposal_participant" ("versionId", "participantId", "userId", "amountCents")
+         SELECT $1, s.pid, s.uid, s.amount
+         FROM unnest($2::text[], $3::text[], $4::integer[]) AS s(pid, uid, amount)`,
+        [
+          nextVersionId,
+          validated.shares.map(s => s.userId),
+          validated.shares.map(s => userIdByPid.get(s.userId) ?? null),
+          validated.shares.map(s => s.amountCents),
+        ],
+      );
+      await client.query('UPDATE "proposal" SET "currentVersion" = $2, status = \'NEGOTIATING\' WHERE id = $1', [prop.id, nextVersion]);
+      await recordAuditEvent(client, {
+        proposalId: prop.id,
+        versionId: nextVersionId,
+        actorId: null,
+        actorParticipantId: guest.participantId,
+        action: 'guest.claimed_remaining',
+        environment: 'pilot',
+        isSimulated: false,
+        details: JSON.stringify({ claimCents, version: nextVersion }),
+      });
+      await client.query('COMMIT');
+      return { id: prop.id, version: nextVersion, status: 'NEGOTIATING', unallocatedCents: validated.unallocatedCents };
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
+  // Guest reports their OWN external reimbursement into the shared #14 `settlement` table.
+  // Self-reported and unverified — never implies bank verification or moves money.
+  app.post('/api/guest/settlement/external', async (request, reply) => {
+    const guest = await requireProposalGuest(request);
+    if (!guest) return reply.code(401).send({ error: 'Guest session required' });
+    const input = externalSettlementSchema.safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: 'Invalid external payment report' });
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const propRes = await client.query<{ id: string; status: string; mode: string | null; currentVersion: number }>(
+        'SELECT id, status, mode, "currentVersion" FROM "proposal" WHERE id = $1 FOR UPDATE',
+        [guest.subjectId],
+      );
+      if (propRes.rowCount !== 1) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      const prop = propRes.rows[0];
+
+      const tpRes = await client.query<{ status: string }>(
+        'SELECT status FROM "transaction_participant" WHERE id = $1 AND kind = \'guest\' FOR UPDATE',
+        [guest.participantId],
+      );
+      const sessRes = await client.query(
+        'SELECT id FROM "guest_session" WHERE id = $1 AND "participantId" = $2 AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp()',
+        [guest.sessionId, guest.participantId],
+      );
+      if (tpRes.rowCount !== 1 || !['invited', 'active'].includes(tpRes.rows[0].status) || sessRes.rowCount !== 1) {
+        await client.query('ROLLBACK');
+        return reply.code(401).send({ error: 'Guest session required' });
+      }
+
+      const curVerRes = await client.query<{ id: string; buyerId: string | null }>(
+        'SELECT id, "buyerId" FROM "proposal_version" WHERE "proposalId" = $1 AND version = $2',
+        [prop.id, prop.currentVersion],
+      );
+      const curVer = curVerRes.rows[0];
+      const partCheck = await client.query(
+        'SELECT 1 FROM "proposal_participant" WHERE "versionId" = $1 AND "participantId" = $2',
+        [curVer.id, guest.participantId],
+      );
+      if (partCheck.rowCount !== 1) {
+        await client.query('ROLLBACK');
+        return reply.code(403).send({ error: 'Participant required' });
+      }
+      if (prop.currentVersion !== input.data.expectedVersion) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Proposal version changed' });
+      }
+      const purchaseRes = await client.query<{ id: string; mode: string }>(
+        'SELECT id, mode FROM "purchase_record" WHERE "proposalId" = $1 AND "versionId" = $2',
+        [prop.id, curVer.id],
+      );
+      if (!curVer.buyerId || purchaseRes.rowCount !== 1 || purchaseRes.rows[0].mode !== 'pilot') {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'External reimbursement reports require a pilot purchased proposal' });
+      }
+      if (!['PURCHASE_REPORTED', 'EXTERNAL_SETTLEMENT_REPORTED'].includes(prop.status)) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'External reimbursement cannot be reported in current status' });
+      }
+
+      const requestHash = hashIdempotencyPayload({
+        action: 'guest_external_settlement',
+        proposalId: prop.id,
+        versionId: curVer.id,
+        participantId: guest.participantId,
+        amountCents: input.data.amountCents,
+        reference: input.data.reference,
+      });
+
+      const existingKey = await client.query<{
+        proposalId: string;
+        versionId: string;
+        createdByParticipantId: string | null;
+        requestHash: string;
+      }>(
+        'SELECT "proposalId", "versionId", "createdByParticipantId", "requestHash" FROM "settlement" WHERE "idempotencyKey" = $1',
+        [input.data.idempotencyKey],
+      );
+      if (existingKey.rowCount === 1) {
+        const rec = existingKey.rows[0];
+        if (
+          rec.proposalId !== prop.id
+          || rec.versionId !== curVer.id
+          || rec.createdByParticipantId !== guest.participantId
+          || rec.requestHash !== requestHash
+        ) {
+          await client.query('ROLLBACK');
+          return reply.code(409).send({ error: 'Idempotency key was already used with a different request payload' });
+        }
+        const view = await loadGuestProposalView(client, guest);
+        await client.query('COMMIT');
+        return reply.code(200).send(view);
+      }
+
+      await client.query(
+        `INSERT INTO "settlement" (
+          id, "proposalId", "versionId", "purchaseRecordId", mode, "recipientId",
+          "payerId", "payerParticipantId", "idempotencyKey", "requestHash",
+          "amountCents", currency, status, "isSimulated", verified, reference,
+          "createdBy", "createdByParticipantId"
+        )
+        VALUES ($1, $2, $3, $4, 'pilot', $5, NULL, $6, $7, $8, $9, 'USD', 'self_reported_unverified', false, false, $10, NULL, $11)`,
+        [
+          randomUUID(),
+          prop.id,
+          curVer.id,
+          purchaseRes.rows[0].id,
+          curVer.buyerId,
+          guest.participantId,
+          input.data.idempotencyKey,
+          requestHash,
+          input.data.amountCents,
+          input.data.reference,
+          guest.participantId,
+        ],
+      );
+      await client.query(
+        `UPDATE "proposal"
+         SET status = 'EXTERNAL_SETTLEMENT_REPORTED', "settledAt" = COALESCE("settledAt", clock_timestamp())
+         WHERE id = $1`,
+        [prop.id],
+      );
+      await recordAuditEvent(client, {
+        proposalId: prop.id,
+        versionId: curVer.id,
+        actorId: null,
+        actorParticipantId: guest.participantId,
+        action: 'guest.settlement_external_reported',
+        environment: 'pilot',
+        isSimulated: false,
+        details: JSON.stringify({
+          idempotencyKey: input.data.idempotencyKey,
+          amountCents: input.data.amountCents,
+          verified: false,
+          isSimulated: false,
+        }),
+      });
+      const view = await loadGuestProposalView(client, guest);
+      await client.query('COMMIT');
+      return reply.code(201).send(view);
+    } catch (error) {
+      await client.query('ROLLBACK');
+      if (typeof error === 'object' && error !== null && 'code' in error && (error as { code?: string }).code === '23505') {
+        return reply.code(409).send({ error: 'Settlement conflict or duplicate idempotency key' });
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+}

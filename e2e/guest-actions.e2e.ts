@@ -1,0 +1,109 @@
+import { expect, test } from '@playwright/test';
+
+const randomEmail = () => `guest-act-e2e-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.test`;
+
+test('signed-out guest approves a mixed proposal on mobile and reports an external reimbursement', async ({ browser, baseURL }) => {
+  // Better Auth limits sign-ups per IP per 10 seconds across serialized E2E specs (lesson #79).
+  await new Promise(resolve => setTimeout(resolve, 11_000));
+
+  const organizerContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const guestContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const organizer = await organizerContext.newPage();
+  const guest = await guestContext.newPage();
+
+  try {
+    await organizer.goto(baseURL!);
+    await organizer.getByRole('button', { name: 'Create an account' }).click();
+    await organizer.getByLabel('Name').fill('Organizer One');
+    await organizer.getByLabel('Email').fill(randomEmail());
+    await organizer.getByLabel('Password').fill('correct-horse-battery-staple');
+    await organizer.getByRole('button', { name: 'Create account' }).click();
+    await expect(organizer.getByRole('button', { name: 'Sign out' })).toBeVisible();
+
+    await organizer.getByRole('button', { name: 'New group', exact: true }).click();
+    await organizer.getByLabel('Group name').fill('Dinner Crew');
+    await organizer.getByRole('button', { name: 'Create group' }).click();
+    await organizer.getByRole('button', { name: 'Dinner Crew', exact: true }).click();
+
+    await organizer.getByRole('button', { name: 'New proposal' }).click();
+    await organizer.getByLabel('Item', { exact: true }).fill('Portable Grill');
+    await organizer.getByLabel('Budget ($)').fill('120.00');
+    await organizer.getByLabel('Product link').fill('https://merchant.example/grill');
+    await organizer.getByLabel('Estimated total ($)').fill('100.00');
+    await organizer.getByRole('button', { name: 'Save', exact: true }).click();
+    await organizer.getByRole('button', { name: 'Submit', exact: true }).click();
+    await expect(organizer.locator('.proposal-overview [data-proposal-status]').filter({ hasText: /^Negotiating$/ })).toBeVisible();
+
+    // Designate buyer via API using organizer's cookie so we can focus E2E on guest flow cleanly.
+    const propsRes = await organizer.request.get(`${baseURL}/api/groups`);
+    const groupId = (await propsRes.json()).groups[0].id as string;
+    const meRes = await organizer.request.get(`${baseURL}/api/me`);
+    const ownerId = (await meRes.json()).id as string;
+    const listRes = await organizer.request.get(`${baseURL}/api/groups/${groupId}/proposals`);
+    const proposalId = (await listRes.json()).proposals[0].id as string;
+
+    const revRes = await organizer.request.put(`${baseURL}/api/proposals/${proposalId}/revision`, {
+      headers: { origin: baseURL! },
+      data: {
+        expectedVersion: 2,
+        item: 'Portable Grill',
+        budgetCents: 12000,
+        requirements: 'Shared grill',
+        productUrl: 'https://merchant.example/grill',
+        totalCents: 10000,
+        participantIds: [ownerId],
+        buyerId: ownerId,
+        allocation: { mode: 'equal' },
+      },
+    });
+    expect(revRes.status()).toBe(200);
+
+    // Organizer creates guest link and assigns guest into v4 ($50 / $50).
+    await organizer.reload();
+    await organizer.getByRole('button', { name: 'Dinner Crew', exact: true }).click();
+    await organizer.getByRole('button', { name: 'Portable Grill', exact: true }).click();
+    await organizer.getByLabel('Guest name').fill('Taylor');
+    await organizer.getByRole('button', { name: 'Create guest link' }).click();
+    const guestLink = await organizer.getByLabel('Guest link for Taylor').inputValue();
+
+    const gListRes = await organizer.request.get(`${baseURL}/api/proposals/${proposalId}/guests`);
+    const guestParticipantId = (await gListRes.json()).guests[0].participantId as string;
+    const assignRes = await organizer.request.post(`${baseURL}/api/proposals/${proposalId}/guests/${guestParticipantId}/assign`, {
+      headers: { origin: baseURL! },
+      data: { expectedVersion: 3 },
+    });
+    expect(assignRes.status()).toBe(200);
+
+    // Signed-out guest joins, submits counteroffer, then approves exact version 4.
+    await guest.goto(guestLink);
+    await guest.getByRole('button', { name: 'Join as guest' }).click();
+    await expect(guest.getByRole('heading', { name: 'Portable Grill' })).toBeVisible();
+    await expect(guest.getByRole('button', { name: 'Approve version 4' })).toBeVisible();
+
+    const overflow = await guest.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+
+    await guest.getByLabel('Counteroffer ($)').fill('40.00');
+    await guest.getByRole('button', { name: 'Offer my share' }).click();
+    await expect(guest.getByText(/Counteroffer of \$40\.00 submitted\./)).toBeVisible();
+
+    await guest.getByRole('button', { name: 'Approve version 4' }).click();
+    await expect(guest.getByText(/Approved version 4\./)).toBeVisible();
+
+    // Buyer also approves -> unanimously APPROVED -> opens pilot checkout & confirms purchase.
+    expect((await organizer.request.post(`${baseURL}/api/proposals/${proposalId}/approve`, { headers: { origin: baseURL! }, data: { expectedVersion: 4 } })).status()).toBe(200);
+    expect((await organizer.request.post(`${baseURL}/api/proposals/${proposalId}/checkout/open`, { headers: { origin: baseURL! }, data: { expectedVersion: 4, mode: 'pilot', idempotencyKey: `open-${Date.now()}` } })).status()).toBe(200);
+    expect((await organizer.request.post(`${baseURL}/api/proposals/${proposalId}/checkout/confirm`, { headers: { origin: baseURL! }, data: { expectedVersion: 4, mode: 'pilot', finalTotalCents: 10000, receiptReference: 'E2E-GRILL', idempotencyKey: `conf-${Date.now()}` } })).status()).toBe(201);
+
+    // Guest reloads (reopening after external payment) and reports $50.00 as self-reported (unverified).
+    await guest.reload();
+    await expect(guest.getByRole('heading', { name: 'Report external payment' })).toBeVisible();
+    await guest.getByLabel('Payment reference').fill('Venmo memo #93');
+    await guest.getByRole('button', { name: 'Report payment sent' }).click();
+    await expect(guest.getByText(/Venmo memo #93/)).toBeVisible();
+    await expect(guest.getByText(/Self-reported \(unverified\)/).first()).toBeVisible();
+  } finally {
+    await organizerContext.close();
+    await guestContext.close();
+  }
+});

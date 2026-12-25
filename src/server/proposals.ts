@@ -152,22 +152,20 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
         'retrievedAt', po."retrievedAt",
         'provenance', json_build_object('kind', po."provenanceKind", 'sourceName', po."sourceName", 'sourceUrl', po."sourceUrl", 'verified', po.verified)
       ) END AS offer,
-      COALESCE((SELECT json_agg(json_build_object('userId', d."userId")) FROM "proposal_decision" d WHERE d."versionId" = v.id AND d.type = 'approve'), '[]'::json) AS approvals,
-      COALESCE((SELECT json_agg(json_build_object('userId', d."userId", 'type', d.type, 'amountCents', d."amountCents")) FROM "proposal_decision" d WHERE d."versionId" = v.id AND d.type <> 'approve'), '[]'::json) AS responses,
-      ARRAY(SELECT pp."userId" FROM "proposal_participant" pp WHERE pp."versionId" = v.id ORDER BY pp."userId" COLLATE "C") AS "participantIds",
+      COALESCE((SELECT json_agg(json_build_object('userId', d."userId")) FROM "proposal_decision" d WHERE d."versionId" = v.id AND d.type = 'approve' AND d."userId" IS NOT NULL), '[]'::json) AS approvals,
+      COALESCE((SELECT json_agg(json_build_object('userId', d."userId", 'type', d.type, 'amountCents', d."amountCents")) FROM "proposal_decision" d WHERE d."versionId" = v.id AND d.type <> 'approve' AND d."userId" IS NOT NULL), '[]'::json) AS responses,
+      ARRAY(SELECT pp."userId" FROM "proposal_participant" pp WHERE pp."versionId" = v.id AND pp."userId" IS NOT NULL ORDER BY pp."userId" COLLATE "C") AS "participantIds",
+      COALESCE((SELECT sum(pp."amountCents")::int FROM "proposal_participant" pp WHERE pp."versionId" = v.id), 0) AS "totalAllocatedCents",
       CASE WHEN v."allocationMode" IS NULL THEN NULL ELSE json_build_object('mode', v."allocationMode", 'shares',
         (SELECT json_agg(json_build_object('userId', pp."userId", 'amountCents', pp."amountCents") ORDER BY pp."userId" COLLATE "C")
-        FROM "proposal_participant" pp WHERE pp."versionId" = v.id)) END AS allocation
+        FROM "proposal_participant" pp WHERE pp."versionId" = v.id AND pp."userId" IS NOT NULL)) END AS allocation
       FROM "proposal_version" v LEFT JOIN "product_offer" po ON po.id = v."offerId" WHERE v."proposalId" = $1 ORDER BY v.version`, [params.data.id]);
     return {
       proposal: result.rows[0],
-      versions: versions.rows.map(v => {
-        const shares = (v.allocation?.shares ?? []) as Share[];
-        return {
-          ...v,
-          unallocatedCents: v.totalCents === null ? null : unallocatedCents(Number(v.totalCents), shares),
-        };
-      }),
+      versions: versions.rows.map(({ totalAllocatedCents, ...v }) => ({
+        ...v,
+        unallocatedCents: v.totalCents === null ? null : Number(v.totalCents) - Number(totalAllocatedCents ?? 0),
+      })),
     };
   });
   app.post('/api/groups/:id/proposals', async (request, reply) => {
@@ -329,7 +327,7 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       const amount = 'amountCents' in input.data ? input.data.amountCents : null;
       const decisionParticipantId = await ensureRegisteredParticipant(client, 'proposal', proposal.id, userId, userId);
       await client.query('INSERT INTO "proposal_decision" ("versionId", "participantId", "userId", type, "amountCents") VALUES ($1,$2,$3,$4,$5) ON CONFLICT ("versionId", "userId") DO UPDATE SET type = EXCLUDED.type, "amountCents" = EXCLUDED."amountCents", "createdAt" = NOW()', [proposal.versionId, decisionParticipantId, userId, decision, amount]);
-      const pending = await client.query('SELECT 1 FROM "proposal_participant" pp LEFT JOIN "proposal_decision" d ON d."versionId" = pp."versionId" AND d."userId" = pp."userId" AND d.type = \'approve\' WHERE pp."versionId" = $1 AND d."userId" IS NULL LIMIT 1', [proposal.versionId]);
+      const pending = await client.query('SELECT 1 FROM "proposal_participant" pp LEFT JOIN "proposal_decision" d ON d."versionId" = pp."versionId" AND d."participantId" = pp."participantId" AND d.type = \'approve\' WHERE pp."versionId" = $1 AND d."participantId" IS NULL LIMIT 1', [proposal.versionId]);
       const status = (pending.rowCount || remaining > 0) ? 'NEGOTIATING' : 'APPROVED';
       await client.query('UPDATE "proposal" SET status = $2 WHERE id = $1', [proposal.id, status]);
       if (status === 'APPROVED') {

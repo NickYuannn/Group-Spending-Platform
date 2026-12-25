@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { formatDollars } from './DiscoveryPanel.js';
+import { GuestActionControls } from './GuestActionControls.js';
 
 export type GuestPageMode =
   | { kind: 'guest-invite'; token: string }
@@ -284,6 +285,7 @@ export function GuestInvitePage({
           <p className="prompt-muted">
             Guest access is scoped exclusively to this purchase. No group history or other purchases are visible.
           </p>
+          <GuestActionControls onSessionLost={() => { setTransaction(null); onDone(); }} />
           <div className="guest-actions">
             <button type="button" className="ghost-button" disabled={busy} onClick={() => void leaveGuestSession()}>
               Leave guest session

@@ -1137,3 +1137,9 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
 .guest-slot-name { font-weight: 600; overflow-wrap: anywhere; }
 .guest-slot-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .guest-preview-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.guest-actions-panel { border-top: 1px solid var(--border); padding-top: 14px; display: grid; gap: 12px; min-width: 0; }
+.guest-action-group { display: grid; gap: 10px; min-width: 0; }
+.guest-settlement-form { border-top: 1px solid var(--border); padding-top: 12px; display: grid; gap: 10px; min-width: 0; }
+.guest-settlement-form h2 { margin: 0; font-size: 15px; }
+.guest-settlement-form label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
+.guest-settlement-form input { width: 100%; min-width: 0; box-sizing: border-box; }
