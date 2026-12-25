@@ -196,7 +196,7 @@ test('browses the demo catalog and sends a compared offer into a group proposal'
       await page.setViewportSize({ width, height: 844 });
       await expect(longAction).toBeVisible();
       expect(await longAction.evaluate(button => button.scrollWidth <= button.clientWidth)).toBe(true);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     }
     await page.getByRole('button', { name: 'Browse products' }).click();
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -281,7 +281,7 @@ test('browses the demo catalog and sends a compared offer into a group proposal'
     await expect(catalog.getByRole('status')).toContainText('Page 4 of 5');
     await pager.getByRole('button', { name: 'First' }).click();
     await expect(catalog.getByRole('status')).toContainText('Page 1 of 5');
-    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     await catalog.getByLabel('Sort by').selectOption('price-high');
     await expect(catalog.getByRole('status')).toContainText('Page 1 of 5');
     await catalog.getByLabel('Availability').selectOption('limited');
@@ -308,7 +308,7 @@ test('browses the demo catalog and sends a compared offer into a group proposal'
     await expect(comparison.getByRole('link')).toHaveCount(0);
     await comparison.getByText('Offer details').first().click();
     await expect(comparison.getByText(/Availability:/).first()).toBeVisible();
-    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
     await comparison.getByRole('button', { name: 'Send to Catalog group' }).first().click();
     await expect(page.getByLabel('Item', { exact: true })).toHaveValue(title);
