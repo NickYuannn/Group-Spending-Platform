@@ -4,8 +4,9 @@ export type AccountUser = { id: string; name: string; email: string };
 
 export type AccountDestination = 'groups' | 'discover' | 'people';
 
-// Deterministic warm pastel per user so the same person reads the same colour
-// across group lists. Decorative only; the avatar stays aria-hidden.
+// Deterministic warm pastel for the account avatar, derived from the user id so
+// the same person keeps the same colour. Decorative only; the avatar stays
+// aria-hidden. (Group-list avatars don't use this yet.)
 const AVATAR_TINTS = ['#f4e3c7', '#e7dcf0', '#d9e7dd', '#f1d9d9', '#dbe3ef', '#efe4cf'];
 
 export function avatarTint(id: string): string {
