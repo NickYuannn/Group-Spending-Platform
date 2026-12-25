@@ -5,6 +5,7 @@ async function register(browser: Browser, name: string, run: string) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const page = await context.newPage();
   await page.goto('/');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(247, 245, 241)');
   await page.getByRole('button', { name: 'Create an account' }).click();
   await page.getByLabel('Name', { exact: true }).fill(name);
   const email = `${run}-${name.toLowerCase()}@example.test`;
@@ -26,18 +27,22 @@ test('friends connect in People tab, invite directly in-app, and inspect pie-cha
   const alice = aliceReg.page;
   const bob = bobReg.page;
   try {
-    // Alice sends a friend request by exact email on the People tab
+    // Alice sends a friend request by exact email on the People tab; login screen uses the warm-neutral palette.
     await alice.getByRole('link', { name: 'People', exact: true }).click();
+    await expect(alice.getByRole('heading', { name: 'Invitations', exact: true })).toBeVisible();
+    await expect(alice.getByText('No pending group invitations.')).toBeVisible();
+    await expect(alice.getByText('No pending friend requests.')).toBeVisible();
     await alice.getByLabel("Friend's email").fill(bobReg.email);
     await alice.getByRole('button', { name: 'Send request' }).click();
     await expect(alice.getByText(/If an account matches that email/)).toBeVisible();
 
-    // Bob opens People tab and accepts
+    // Bob opens People tab, sees the always-visible Invitations card and accepts
     await bob.getByRole('link', { name: 'People', exact: true }).click();
     await bob.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await expect(bob.getByText('Friend requests')).toBeVisible();
+    await expect(bob.getByRole('heading', { name: 'Friend requests (1)' })).toBeVisible();
+    await bob.getByRole('button', { name: 'Friends (1)' }).click();
     await bob.getByRole('button', { name: 'Accept' }).click();
-    await expect(bob.getByText('Friends (1)')).toBeVisible();
+    await expect(bob.locator('.prompt-label').filter({ hasText: /^Friends \(1\)$/ })).toBeVisible();
 
     // Alice creates a group and sends a direct in-app invite to Bob (no link copying)
     await alice.getByRole('link', { name: 'Groups', exact: true }).click();
@@ -51,6 +56,7 @@ test('friends connect in People tab, invite directly in-app, and inspect pie-cha
     await alice.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
 
     // Bob sees the direct group invite in People tab, accepts, and auto-opens Loft 2B
+    await bob.getByRole('button', { name: 'All' }).click();
     await bob.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expect(bob.getByText('Loft 2B')).toBeVisible();
     await bob.getByRole('button', { name: 'Accept' }).click();

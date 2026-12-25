@@ -21,7 +21,7 @@
   align-items: center;
   gap: 8px 12px;
   padding: 12px 16px;
-  border: 1px solid #bfd0f2;
+  border: 1px solid #d6cfc3;
   border-radius: 10px;
   background: var(--blue-soft);
   color: var(--blue);
@@ -138,7 +138,7 @@
   width: 100%;
   height: 12px;
   border-radius: 999px;
-  background: #e8eef7;
+  background: #ebe7df;
   overflow: hidden;
   border: 1px solid var(--line);
 }
@@ -217,7 +217,7 @@
   display: grid;
   gap: 6px;
   padding: 12px 0;
-  border-bottom: 1px solid #d9e2ef;
+  border-bottom: 1px solid var(--line);
   min-width: 0;
 }
 
@@ -304,7 +304,7 @@
 }
 
 .sf-pill-buyer {
-  border-color: #bfd0f2;
+  border-color: #d6cfc3;
   background: var(--blue-soft);
   color: var(--blue);
 }
@@ -394,7 +394,7 @@
 }
 
 .sf-btn-secondary {
-  border: 1px solid #cbd6e5;
+  border: 1px solid #cfc9be;
   background: var(--surface);
   color: var(--ink);
 }
@@ -485,7 +485,7 @@
   display: grid;
   gap: 4px;
   padding-bottom: 10px;
-  border-bottom: 1px solid #d9e2ef;
+  border-bottom: 1px solid var(--line);
   min-width: 0;
 }
 
