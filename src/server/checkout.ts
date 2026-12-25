@@ -506,6 +506,11 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         return reply.code(200).send(summary);
       }
 
+      if (input.data.mode === 'pilot' && version.demoMerchant) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Demo offers are only eligible for simulated checkout' });
+      }
+
       if (input.data.mode === 'sandbox') {
         if (proposal.status !== 'READY_FOR_CHECKOUT' || (proposal.mode !== null && proposal.mode !== 'sandbox')) {
           await client.query('ROLLBACK');

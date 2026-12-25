@@ -103,6 +103,15 @@ describe('manual merchant checkout and purchase confirmation (#13)', () => {
       });
       expect(open.statusCode).toBe(409);
       expect(open.json().error).toMatch(/only eligible for simulated checkout/);
+      await pool.query(`UPDATE "proposal" SET mode = 'pilot', status = 'CHECKOUT_OPENED',
+        "checkoutOpenedAt" = clock_timestamp() WHERE id = $1`, [f.proposalId]);
+      const confirmation = await app.inject({
+        method: 'POST', url: f.base + '/checkout/confirm', headers: f.buyer.headers,
+        payload: { mode: 'pilot', expectedVersion: 3, finalTotalCents: 10000, receiptReference: 'LEGACY-DEMO', idempotencyKey: randomUUID() },
+      });
+      expect(confirmation.statusCode).toBe(409);
+      expect(confirmation.json().error).toMatch(/only eligible for simulated checkout/);
+      expect((await pool.query('SELECT id FROM "purchase_record" WHERE "proposalId" = $1', [f.proposalId])).rows).toEqual([]);
     }
   });
 

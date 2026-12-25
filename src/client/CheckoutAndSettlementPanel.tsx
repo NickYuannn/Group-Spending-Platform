@@ -342,7 +342,7 @@ export function CheckoutAndSettlementPanel({
               </div>
             )}
 
-            {isBuyer && (checkout.status === 'CHECKOUT_OPENED' || (checkout.status === 'READY_FOR_CHECKOUT' && checkout.mode === 'sandbox')) && (
+            {isBuyer && (!demoOffer || checkout.mode === 'sandbox') && (checkout.status === 'CHECKOUT_OPENED' || (checkout.status === 'READY_FOR_CHECKOUT' && checkout.mode === 'sandbox')) && (
               <form className="cp-form" onSubmit={e => void confirmPurchase(e, checkout.mode ?? 'sandbox')}>
                 <p className="prompt-label">Confirm final purchase ({checkout.mode === 'sandbox' ? 'simulated' : 'pilot report'})</p>
                 <label className="block">
