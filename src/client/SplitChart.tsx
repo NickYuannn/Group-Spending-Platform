@@ -85,7 +85,8 @@ export function SplitChart({ totalCents, items }: { totalCents: number | null; i
   const positiveSlices = slices.filter(slice => slice.amountCents > 0);
   const singleFullSlice = positiveSlices.length === 1;
   const activeSlice = slices.find(slice => slice.userId === activeUserId);
-  const centerName = activeSlice?.label ?? 'total';
+  const rawCenterName = activeSlice?.label ?? 'total';
+  const centerName = rawCenterName.length > 14 ? `${rawCenterName.slice(0, 13)}…` : rawCenterName;
   const centerAmount = activeSlice ? formatMoney(activeSlice.amountCents) : formatMoney(totalCents);
 
   return <div className="split-chart-layout">
@@ -127,24 +128,19 @@ export function SplitChart({ totalCents, items }: { totalCents: number | null; i
 
     <ul className="split-legend" aria-label="Split breakdown">
       {slices.map(slice => (
-        <li key={slice.userId}>
-          <button
-            type="button"
-            className={`split-legend-row${activeUserId === slice.userId ? ' is-active' : ''}`}
-            aria-label={`${slice.label}, ${slice.status === 'approved' ? 'Approved' : slice.status === 'counteroffer' ? 'Counteroffer' : slice.status === 'declined' ? 'Declined' : 'Awaiting approval'}, ${formatMoney(slice.amountCents)}, ${slice.percentLabel}`}
-            onPointerEnter={() => setActiveUserId(slice.userId)}
-            onPointerLeave={() => setActiveUserId(null)}
-            onFocus={() => setActiveUserId(slice.userId)}
-            onBlur={() => setActiveUserId(null)}
-          >
-            <span className="split-swatch" style={{ backgroundColor: slice.color }} aria-hidden="true" />
-            <span className="split-legend-name">{slice.label}</span>
-            <span className={`split-legend-status split-status-${slice.status ?? 'awaiting'}`}>
-              {slice.status === 'approved' ? 'Approved' : slice.status === 'counteroffer' ? 'Counteroffer' : slice.status === 'declined' ? 'Declined' : 'Awaiting'}
-            </span>
-            <span className="split-legend-amount">{formatMoney(slice.amountCents)}</span>
-            <span className="split-legend-percent">{slice.percentLabel}</span>
-          </button>
+        <li
+          key={slice.userId}
+          className={`split-legend-row${activeUserId === slice.userId ? ' is-active' : ''}`}
+          onPointerEnter={() => setActiveUserId(slice.userId)}
+          onPointerLeave={() => setActiveUserId(null)}
+        >
+          <span className="split-swatch" style={{ backgroundColor: slice.color }} aria-hidden="true" />
+          <span className="split-legend-name">{slice.label}</span>
+          <span className={`split-legend-status split-status-${slice.status ?? 'awaiting'}`}>
+            {slice.status === 'approved' ? 'Approved' : slice.status === 'counteroffer' ? 'Counteroffer' : slice.status === 'declined' ? 'Declined' : 'Awaiting'}
+          </span>
+          <span className="split-legend-amount">{formatMoney(slice.amountCents)}</span>
+          <span className="split-legend-percent">{slice.percentLabel}</span>
         </li>
       ))}
     </ul>

@@ -1,6 +1,6 @@
 ﻿import { describe, expect, it } from 'vitest';
 import { buildManualOfferPayload, describeOfferTotal, formatFee, statusMessage } from './DiscoveryPanel.js';
-import { cents, customShareTotalError } from './Purchases.js';
+import { cents, customShareTotalError, productLinkLabel } from './Purchases.js';
 
 describe('purchase amount entry', () => {
   it('converts decimal dollars to exact cents and permits an unknown optional total', () => {
@@ -18,6 +18,10 @@ describe('purchase amount entry', () => {
     expect(customShareTotalError('10.00', ['3.33', '3.33', '3.35'])).toContain('shares total $10.01');
     expect(customShareTotalError('', ['', ''])).toBeNull();
     expect(() => customShareTotalError('10.00', ['5.00', ''])).toThrow();
+  });
+  it('formats product link labels with the hostname and falls back safely', () => {
+    expect(productLinkLabel('https://www.merchant.example/item/123')).toBe('View product on merchant.example');
+    expect(productLinkLabel('not-a-url')).toBe('View product');
   });
 });
 
