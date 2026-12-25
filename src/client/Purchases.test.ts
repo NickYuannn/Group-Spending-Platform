@@ -36,7 +36,13 @@ describe('purchase amount entry', () => {
     expect(formatBasisPoints(1250)).toBe('12.5');
     expect(formatSharePercent(3000, 10000)).toBe('30.0%');
     expect(formatSharePercent(333, 1000)).toBe('33.3%');
+    expect(formatSharePercent(15, 10000)).toBe('0.2%');
+    expect(formatSharePercent(115, 10000)).toBe('1.2%');
+    expect(formatSharePercent(145, 10000)).toBe('1.5%');
     expect(formatSharePercent(0, 0)).toBe('—');
+    expect(() => allocateByBasisPoints(2147483648, [{ userId: 'a', bps: 10000 }])).toThrow();
+    expect(() => allocateByBasisPoints(1000, [{ userId: 'a', bps: 10001 }])).toThrow();
+    expect(() => allocateByBasisPoints(1000, [{ userId: 'a', bps: 50.5 }])).toThrow();
     expect(allocateByBasisPoints(1000, [
       { userId: 'a', bps: 3333 },
       { userId: 'b', bps: 3333 },

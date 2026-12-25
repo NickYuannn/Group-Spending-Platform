@@ -1,5 +1,5 @@
 ﻿import { useEffect, useState, useRef, type FormEvent } from 'react';
-import { allocate } from '../shared/allocation.js';
+import { allocate, MAX_CENTS } from '../shared/allocation.js';
 import { isDemoMerchantUrl, knownOfferSubtotalCents, type ManualOffer, type OfferSelection, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
 import { isProposalLockedStatus } from '../shared/checkout.js';
 import { isFundingLockedStatus } from '../shared/sandbox.js';
@@ -63,14 +63,23 @@ export function shareBasisPoints(shareCents: number, totalCents: number): number
 }
 
 export function formatSharePercent(shareCents: number, totalCents: number): string {
-  const bps = shareBasisPoints(shareCents, totalCents);
-  if (bps === null) return '—';
-  return `${(bps / 100).toFixed(1)}%`;
+  if (!Number.isSafeInteger(shareCents) || shareCents < 0 || !Number.isSafeInteger(totalCents) || totalCents <= 0) {
+    return '—';
+  }
+  const tenths = Number((BigInt(shareCents) * 1000n + BigInt(totalCents) / 2n) / BigInt(totalCents));
+  const whole = Math.floor(tenths / 10);
+  const frac = tenths % 10;
+  return `${whole}.${frac}%`;
 }
 
 export function allocateByBasisPoints(totalCents: number, entries: { userId: string; bps: number }[]): Share[] {
-  if (!Number.isSafeInteger(totalCents) || totalCents < 0) {
+  if (!Number.isSafeInteger(totalCents) || totalCents < 0 || totalCents > MAX_CENTS) {
     throw new Error('Enter a valid total amount.');
+  }
+  for (const entry of entries) {
+    if (!Number.isSafeInteger(entry.bps) || entry.bps < 0 || entry.bps > 10000) {
+      throw new Error('Percentages must be between 0% and 100%.');
+    }
   }
   const totalBps = entries.reduce((sum, entry) => sum + entry.bps, 0);
   const bigTotal = BigInt(totalCents);
@@ -632,8 +641,7 @@ function ProposalForm({
     setTotalText(nextTotal);
     setSplitError('');
     if (mode === 'custom' && customUnit === 'percent') {
-      const converted = buildShareValuesFromPercents(nextTotal, participants, percentValues);
-      if (converted) setShareValues(converted);
+      setShareValues(buildShareValuesFromPercents(nextTotal, participants, percentValues) ?? {});
     }
   }
 
@@ -646,8 +654,7 @@ function ProposalForm({
     setSplitError('');
     const nextPercents = { ...percentValues, [userId]: nextValue };
     setPercentValues(nextPercents);
-    const converted = buildShareValuesFromPercents(totalText, participants, nextPercents);
-    if (converted) setShareValues(converted);
+    setShareValues(buildShareValuesFromPercents(totalText, participants, nextPercents) ?? {});
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -697,11 +704,11 @@ function ProposalForm({
       setTotalText(nextTotal);
       setBudgetText(current => current.trim() ? current : nextTotal);
       if (mode === 'custom' && customUnit === 'percent') {
-        const converted = buildShareValuesFromPercents(nextTotal, participants, percentValues);
-        if (converted) setShareValues(converted);
+        setShareValues(buildShareValuesFromPercents(nextTotal, participants, percentValues) ?? {});
       }
     } else {
       setTotalText('');
+      if (mode === 'custom' && customUnit === 'percent') setShareValues({});
     }
   }
 
@@ -768,8 +775,7 @@ function ProposalForm({
         setParticipants(nextIds);
         setSplitError('');
         if (mode === 'custom' && customUnit === 'percent') {
-          const converted = buildShareValuesFromPercents(totalText, nextIds, percentValues);
-          if (converted) setShareValues(converted);
+          setShareValues(buildShareValuesFromPercents(totalText, nextIds, percentValues) ?? {});
         }
       }} /><span>{member.name}</span></label>)}</fieldset>
       {revision && <label className="block">Buyer<select name="buyer" defaultValue={initial?.buyerId ?? ''} required><option value="">Select a buyer</option>{activeMembers.map(member => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>}
@@ -801,21 +807,27 @@ function ProposalForm({
             </div>;
           })}
           {parsedTotalCents !== null && activeMembers.length > 0 && (() => {
+            const allSharesValid = activeMembers.every(member => tryParseCents(shareValues[member.id] ?? '') !== null);
+            const allPercentsValid = customUnit !== 'percent' || activeMembers.every(member => tryParseBps(percentValues[member.id] ?? '') !== null);
             const allocatedCents = activeMembers.reduce((sum, member) => sum + (tryParseCents(shareValues[member.id] ?? '') ?? 0), 0);
             const diffCents = parsedTotalCents - allocatedCents;
             const summaryPct = formatSharePercent(allocatedCents, parsedTotalCents);
-            const balanced = diffCents === 0 && activeMembers.every(member => tryParseCents(shareValues[member.id] ?? '') !== null);
             const percentSum = customUnit === 'percent'
               ? activeMembers.reduce((sum, member) => sum + (tryParseBps(percentValues[member.id] ?? '') ?? 0), 0)
               : null;
-            const statusText = percentSum !== null && percentSum !== 10000
-              ? `Total: ${formatBasisPoints(percentSum)}% (need 100%)`
-              : diffCents === 0 && balanced
-                ? `Allocated: $${dollars(allocatedCents)} / $${dollars(parsedTotalCents)} (${summaryPct})`
-                : diffCents > 0
-                  ? `Allocated: $${dollars(allocatedCents)} / $${dollars(parsedTotalCents)} (${summaryPct}) · $${dollars(diffCents)} remaining`
-                  : `Allocated: $${dollars(allocatedCents)} / $${dollars(parsedTotalCents)} (${summaryPct}) · $${dollars(-diffCents)} over`;
-            return <p className={balanced && (percentSum === null || percentSum === 10000) ? 'status-approved' : 'prompt-muted'} aria-live="polite">{statusText}</p>;
+            const balanced = allSharesValid && allPercentsValid && diffCents === 0 && (percentSum === null || percentSum === 10000);
+            const statusText = !allPercentsValid
+              ? 'Enter a valid percentage for every participant.'
+              : percentSum !== null && percentSum !== 10000
+                ? `Total: ${formatBasisPoints(percentSum)}% (need 100%)`
+                : !allSharesValid
+                  ? 'Enter a valid amount for every participant.'
+                  : diffCents === 0
+                    ? `Allocated: $${dollars(allocatedCents)} / $${dollars(parsedTotalCents)} (${summaryPct})`
+                    : diffCents > 0
+                      ? `Allocated: $${dollars(allocatedCents)} / $${dollars(parsedTotalCents)} (${summaryPct}) · $${dollars(diffCents)} remaining`
+                      : `Allocated: $${dollars(allocatedCents)} / $${dollars(parsedTotalCents)} (${summaryPct}) · $${dollars(-diffCents)} over`;
+            return <p className={balanced ? 'status-approved' : 'prompt-muted'} aria-live="polite">{statusText}</p>;
           })()}
         </div>
       )}
