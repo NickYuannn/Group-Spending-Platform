@@ -11,6 +11,7 @@ export type PurchaseListItem = {
   currency?: string;
   yourShareCents?: number | null;
   isSimulated?: boolean;
+  imagePath?: string | null;
 };
 
 export type PurchaseTab = 'all' | 'drafts' | 'negotiating' | 'approved' | 'funding' | 'closed';
@@ -227,7 +228,33 @@ export function PurchaseList({
               const titleId = idPrefix + '-' + p.id + '-title';
               return (
                 <li key={p.id} className="proposal-card">
-                  <h5 id={titleId} className="proposal-card-title">{title}</h5>
+                  <div className="proposal-card-media" aria-hidden="true">
+                    {p.imagePath ? (
+                      <img src={p.imagePath} alt="" width={320} height={180} loading="lazy" />
+                    ) : (
+                      <svg className="proposal-card-placeholder" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M6 8h12l-1 11a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L6 8Z" />
+                        <path d="M9 8V6a3 3 0 0 1 6 0v2" />
+                      </svg>
+                    )}
+                  </div>
+                  <div className="proposal-card-body">
+                    <h5 id={titleId} className="proposal-card-title">{title}</h5>
+                    <div className="proposal-card-badges">
+                      <ProposalStatus status={p.status} />
+                      {simulated && <span className="sandbox-badge">Simulation</span>}
+                    </div>
+                    <dl className="proposal-card-meta">
+                      <div>
+                        <dt className={p.totalCents == null ? 'sr-only' : undefined}>Total</dt>
+                        <dd>{p.totalCents == null ? 'Total pending' : '$' + formatDollars(p.totalCents)}</dd>
+                      </div>
+                      {p.yourShareCents != null && <div>
+                        <dt>Your share</dt>
+                        <dd>{'$' + formatDollars(p.yourShareCents)}</dd>
+                      </div>}
+                    </dl>
+                  </div>
                   <button
                     type="button"
                     className="proposal-card-open"
@@ -236,20 +263,6 @@ export function PurchaseList({
                     disabled={busy}
                     onClick={() => onOpen(p.id)}
                   />
-                  <div className="proposal-card-badges">
-                    <ProposalStatus status={p.status} />
-                    {simulated && <span className="sandbox-badge">Simulation</span>}
-                  </div>
-                  <dl className="proposal-card-meta">
-                    <div>
-                      <dt className={p.totalCents == null ? 'sr-only' : undefined}>Total</dt>
-                      <dd>{p.totalCents == null ? 'Total pending' : '$' + formatDollars(p.totalCents)}</dd>
-                    </div>
-                    {p.yourShareCents != null && <div>
-                      <dt>Your share</dt>
-                      <dd>{'$' + formatDollars(p.yourShareCents)}</dd>
-                    </div>}
-                  </dl>
                 </li>
               );
             })}

@@ -120,6 +120,15 @@ export function isDemoOffer(offer: ProductOffer): boolean {
   return isDemoMerchantUrl(offer.url, offer.provenance.kind);
 }
 
+const SYNTHETIC_OFFER_IMAGE_RE = /^(synth-(?:electronics|kitchen-appliances|furniture|household-essentials|gaming|outdoor-equipment)-\d{3})-[a-z0-9-]+$/;
+
+/** Returns a safe local product image path for synthetic catalog offers, or null otherwise. */
+export function resolveLocalOfferImagePath(externalId: string | null | undefined): string | null {
+  if (typeof externalId !== 'string') return null;
+  const match = SYNTHETIC_OFFER_IMAGE_RE.exec(externalId);
+  return match ? `/catalog/synthetic/products/${match[1]}.svg` : null;
+}
+
 /** Computes the known subtotal without ever treating unknown fees as zero. */
 export function knownOfferSubtotalCents(offer: Pick<ManualOffer, 'priceCents' | 'shipping' | 'tax'>): {
   knownCents: number; hasUnknownFees: boolean; allInCents: number | null;

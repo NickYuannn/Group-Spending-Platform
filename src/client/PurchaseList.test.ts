@@ -8,6 +8,7 @@ import {
   purchaseCategory,
   type PurchaseListItem,
 } from './PurchaseList.js';
+import { resolveLocalOfferImagePath } from '../shared/discovery.js';
 
 const makeProposal = (id: string, status: string, overrides: Partial<PurchaseListItem> = {}): PurchaseListItem => ({
   id,
@@ -116,6 +117,16 @@ describe('filterProposals and countByTab', () => {
     expect(filterProposals(proposals, 'approved').map(p => p.id)).toEqual(['3']);
     expect(filterProposals(proposals, 'funding').map(p => p.id)).toEqual(['4', '5', '6', '7']);
     expect(filterProposals(proposals, 'closed').map(p => p.id)).toEqual(['8', '9', '10', '11']);
+  });
+
+  it('resolves safe local product images only for valid synthetic catalog offer IDs', () => {
+    expect(resolveLocalOfferImagePath('synth-electronics-001-northstar')).toBe('/catalog/synthetic/products/synth-electronics-001.svg');
+    expect(resolveLocalOfferImagePath('synth-outdoor-equipment-050-common')).toBe('/catalog/synthetic/products/synth-outdoor-equipment-050.svg');
+    expect(resolveLocalOfferImagePath(null)).toBeNull();
+    expect(resolveLocalOfferImagePath(undefined)).toBeNull();
+    expect(resolveLocalOfferImagePath('https://evil.example/track.png')).toBeNull();
+    expect(resolveLocalOfferImagePath('synth-electronics-001-../secret')).toBeNull();
+    expect(resolveLocalOfferImagePath('manual-offer-123')).toBeNull();
   });
 });
 
