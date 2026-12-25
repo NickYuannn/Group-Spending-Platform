@@ -32,9 +32,11 @@ export function Groups({ userId, renderHeader }: {
   const activeMain = useRef<HTMLElement>(null);
 
   const navigate = useCallback((page: Tab) => {
-    if (window.location.pathname !== pages[page]) {
-      window.history.pushState(null, '', pages[page] + window.location.search + window.location.hash);
+    const hash = page === 'groups' ? window.location.hash : '';
+    if (window.location.pathname !== pages[page] || window.location.hash !== hash) {
+      window.history.pushState(null, '', pages[page] + window.location.search + hash);
     }
+    if (!hash) setToken('');
     setTab(page);
     setInviteOpen(false);
   }, []);
@@ -216,7 +218,9 @@ export function Groups({ userId, renderHeader }: {
   function dismissInvite() {
     setToken('');
     setPreview(null);
-    window.history.replaceState(null, '', pages.groups + window.location.search);
+    const page = currentPage();
+    window.history.replaceState(null, '', pages[page] + window.location.search);
+    setTab(page);
   }
 
   async function create(event: FormEvent<HTMLFormElement>) {

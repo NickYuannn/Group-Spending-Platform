@@ -38,6 +38,12 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
     // Bob opens invite link, sees group name & owner in preview banner, accepts, and auto-opens the group
     await bob.goto(link);
     await expect(bob.getByText(/You have an invitation to join Kitchen67 \(created by Alice\)\./)).toBeVisible();
+    await bob.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'People' }).click();
+    await expect(bob).toHaveURL(/\/people$/);
+    await bob.reload();
+    await expect(bob.getByRole('region', { name: 'People', exact: true })).toBeVisible();
+    await bob.goBack();
+    await expect(bob.getByRole('button', { name: 'Accept invitation' })).toBeVisible();
     await bob.getByRole('button', { name: 'Accept invitation' }).click();
     await expect(bob.getByText('Joined Kitchen67.')).toBeVisible();
     await expect(bob.getByRole('heading', { name: 'Kitchen67' })).toBeVisible();
@@ -61,6 +67,13 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
     await expect(alice.getByRole('heading', { name: 'Find something to split' })).toHaveCount(0);
     await expect(alice.getByRole('heading', { name: 'Find products' })).toHaveCount(0);
     await expect(alice.getByRole('button', { name: 'Kitchen67' })).toHaveAttribute('aria-current', 'true');
+    await alice.getByRole('button', { name: 'New group', exact: true }).click();
+    await alice.getByLabel('Group name').fill('Other kitchen');
+    await alice.getByRole('button', { name: 'Create group' }).click();
+    await expect(alice.getByRole('complementary', { name: 'Members (1)' }).getByText('Bob', { exact: true })).toHaveCount(0);
+    await alice.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Discover' }).click();
+    await alice.getByRole('button', { name: 'Kitchen67', exact: true }).click();
+    await expect(alice.getByRole('complementary', { name: 'Members (2)' }).getByText('Bob', { exact: true })).toBeVisible();
     await expect(alice.getByRole('button', { name: 'Add manually' })).toHaveAttribute('aria-pressed', 'false');
     await alice.setViewportSize({ width: 1280, height: 900 });
     expect(await alice.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
