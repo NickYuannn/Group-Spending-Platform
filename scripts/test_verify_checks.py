@@ -84,6 +84,7 @@ class VerifyChecksTests(unittest.TestCase):
         self.assertEqual(calls[0][:4], ["docker", "run", "-d", "--rm"])
         self.assertIn("127.0.0.1:55444:5432", calls[0])
         self.assertEqual(calls[1][1], "exec")
+        self.assertIn("127.0.0.1", calls[1])
         self.assertEqual(calls[-1][1], "stop")
 
     def test_disposable_postgres_fails_clearly_without_docker(self) -> None:
@@ -106,7 +107,7 @@ class VerifyChecksTests(unittest.TestCase):
 
         with mock.patch.object(verify_checks, "disposable_postgres", fake_db), \
              mock.patch.object(verify_checks, "run_steps", side_effect=fake_run_steps):
-            code = verify_checks.main(["--with-db", "--steps", "test", "test:integration"])
+            code = verify_checks.main(["--with-db", "--steps", "test", "db:migrate", "test:integration"])
 
         self.assertEqual(code, 0)
         self.assertEqual(recorded["steps"], ["db:migrate", "test", "test:integration"])

@@ -68,7 +68,7 @@ def disposable_postgres(
         raise RuntimeError(f"Failed to start disposable PostgreSQL container: {detail}")
     try:
         deadline = time.monotonic() + ready_timeout_seconds
-        ready_cmd = [docker, "exec", name, "pg_isready", "-U", "test", "-d", "group_purchasing_test"]
+        ready_cmd = [docker, "exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "test", "-d", "group_purchasing_test"]
         while True:
             check = subprocess.run(ready_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
             if check.returncode == 0:
@@ -78,7 +78,10 @@ def disposable_postgres(
             time.sleep(0.5)
         yield f"postgresql://test:test@127.0.0.1:{port}/group_purchasing_test"
     finally:
-        subprocess.run([docker, "stop", name], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        stopped = subprocess.run([docker, "stop", name], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if stopped.returncode != 0:
+            detail = (stopped.stderr or stopped.stdout or "").strip()
+            print(f"WARNING: failed to stop disposable container {name}: {detail}", file=sys.stderr)
 
 
 def build_commands(steps: Sequence[str]) -> list[tuple[str, list[str]]]:
@@ -196,8 +199,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     steps = list(args.steps)
-    if args.with_db and "db:migrate" not in steps:
-        steps.insert(0, "db:migrate")
+    if args.with_db:
+        steps = ["db:migrate", *(step for step in steps if step != "db:migrate")]
     commands = build_commands(steps)
     if args.with_db:
         with disposable_postgres() as database_url:
