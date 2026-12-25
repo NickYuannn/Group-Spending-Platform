@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_checks
@@ -47,6 +50,68 @@ class VerifyChecksTests(unittest.TestCase):
         self.assertIn("[FAIL] fail-step", stdout.getvalue())
         self.assertIn("diag-out", stdout.getvalue())
         self.assertIn("diag-err", stderr.getvalue())
+
+    def test_run_steps_passes_env_override(self) -> None:
+        check_cmd = [
+            sys.executable,
+            "-c",
+            "import os, sys; sys.exit(0 if os.environ.get('TEST_OVERRIDE_KEY') == 'ok' else 3)",
+        ]
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            code = verify_checks.run_steps(
+                [("env-step", check_cmd)],
+                env={**os.environ, "TEST_OVERRIDE_KEY": "ok"},
+            )
+        self.assertEqual(code, 0)
+        self.assertNotIn("TEST_OVERRIDE_KEY", os.environ)
+
+    def test_disposable_postgres_cleans_up_on_error(self) -> None:
+        calls: list[list[str]] = []
+
+        def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with mock.patch.object(verify_checks.shutil, "which", return_value="docker"), \
+             mock.patch.object(verify_checks, "_free_loopback_port", return_value=55444), \
+             mock.patch.object(verify_checks.subprocess, "run", side_effect=fake_run):
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                with verify_checks.disposable_postgres() as url:
+                    self.assertEqual(url, "postgresql://test:test@127.0.0.1:55444/group_purchasing_test")
+                    raise RuntimeError("boom")
+
+        self.assertEqual(calls[0][:4], ["docker", "run", "-d", "--rm"])
+        self.assertIn("127.0.0.1:55444:5432", calls[0])
+        self.assertEqual(calls[1][1], "exec")
+        self.assertIn("127.0.0.1", calls[1])
+        self.assertEqual(calls[-1][1], "stop")
+
+    def test_disposable_postgres_fails_clearly_without_docker(self) -> None:
+        with mock.patch.object(verify_checks.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "Docker CLI not found"):
+                with verify_checks.disposable_postgres():
+                    pass
+
+    def test_with_db_prepends_db_migrate(self) -> None:
+        recorded: dict[str, object] = {}
+
+        @contextmanager
+        def fake_db():
+            yield "postgresql://test:test@127.0.0.1:55445/group_purchasing_test"
+
+        def fake_run_steps(commands, **kwargs):
+            recorded["steps"] = [name for name, _ in commands]
+            recorded["database_url"] = kwargs["env"]["DATABASE_URL"]
+            return 0
+
+        with mock.patch.object(verify_checks, "disposable_postgres", fake_db), \
+             mock.patch.object(verify_checks, "run_steps", side_effect=fake_run_steps):
+            code = verify_checks.main(["--with-db", "--steps", "test", "db:migrate", "test:integration"])
+
+        self.assertEqual(code, 0)
+        self.assertEqual(recorded["steps"], ["db:migrate", "test", "test:integration"])
+        self.assertEqual(recorded["database_url"], "postgresql://test:test@127.0.0.1:55445/group_purchasing_test")
 
     def test_unknown_step_rejected(self) -> None:
         with self.assertRaises(ValueError):
