@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
+import type { OfferSelection } from '../shared/discovery.js';
 import { createAuth } from './auth.js';
+import { buildSyntheticCatalog } from './syntheticCatalog.js';
+import { catalogProvider, DiscoveryService } from './discovery.js';
+
+const demoCatalog = buildSyntheticCatalog().catalog;
 
 const databaseURL = process.env.DATABASE_URL;
 if (!databaseURL) throw new Error('DATABASE_URL is required for checkout integration tests');
@@ -12,6 +17,7 @@ const app = buildApp(
   createAuth(pool, { baseURL, secret: 'test-only-secret-123456789012345678901234567890' }),
   baseURL,
   pool,
+  new DiscoveryService(catalogProvider(demoCatalog)),
 );
 
 async function signup(index: number) {
@@ -32,7 +38,7 @@ async function signup(index: number) {
   return { id, cookie, headers: { cookie, origin: baseURL } };
 }
 
-async function createApprovedProposal(seed: number, totalCents = 10000, buyerShare = 3000) {
+async function createApprovedProposal(seed: number, totalCents = 10000, buyerShare = 3000, offer?: OfferSelection, productUrl = 'https://merchant.example/microwave') {
   const buyer = await signup(seed * 10 + 1);
   const member = await signup(seed * 10 + 2);
   const outsider = await signup(seed * 10 + 3);
@@ -43,7 +49,8 @@ async function createApprovedProposal(seed: number, totalCents = 10000, buyerSha
     item: 'Microwave',
     budgetCents: totalCents + 2000,
     requirements: '',
-    productUrl: 'https://merchant.example/microwave',
+    productUrl,
+    ...(offer ? { offer } : {}),
     totalCents,
     participantIds: [buyer.id, member.id],
     allocation: {
@@ -67,6 +74,37 @@ async function createApprovedProposal(seed: number, totalCents = 10000, buyerSha
 describe('manual merchant checkout and purchase confirmation (#13)', () => {
   beforeAll(async () => { await app.ready(); });
   afterAll(async () => { await app.close(); await pool.end(); });
+
+  it('rejects pilot checkout for a saved demo offer and permits simulated checkout', async () => {
+    const f = await createApprovedProposal(8, 10000, 3000, { source: 'catalog', offerId: demoCatalog.offers[0].id });
+    const read = () => app.inject({ url: f.base + '/checkout', headers: f.buyer.headers });
+    const open = (mode: 'pilot' | 'sandbox') => app.inject({
+      method: 'POST', url: f.base + '/checkout/open', headers: f.buyer.headers,
+      payload: { mode, expectedVersion: 3, idempotencyKey: randomUUID() },
+    });
+    expect((await read()).json()).toMatchObject({ canOpenPilot: false, merchantUrl: null });
+    expect((await open('pilot')).statusCode).toBe(409);
+    expect((await read()).json()).toMatchObject({ status: 'APPROVED', mode: null });
+    expect((await app.inject({ method: 'POST', url: f.base + '/funding/start', headers: f.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: randomUUID() } })).statusCode).toBe(201);
+    expect((await app.inject({ method: 'POST', url: f.base + '/funding/contributions', headers: f.member.headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: randomUUID() } })).statusCode).toBe(201);
+    const sandbox = await open('sandbox');
+    expect(sandbox.statusCode).toBe(200);
+    expect(sandbox.json()).toMatchObject({ mode: 'sandbox', isSimulated: true, merchantUrl: null });
+  });
+
+  it('still blocks pilot checkout when the synthetic URL is entered manually', async () => {
+    const { title, merchant, url, priceCents, currency, shipping, tax } = demoCatalog.offers[0];
+    const manual: OfferSelection = { source: 'manual', offer: { title, merchant, url, priceCents, currency, shipping, tax } };
+    for (const [index, selection] of [manual, undefined].entries()) {
+      const f = await createApprovedProposal(9 + index, 10000, 3000, selection, url);
+      const open = await app.inject({
+        method: 'POST', url: f.base + '/checkout/open', headers: f.buyer.headers,
+        payload: { mode: 'pilot', expectedVersion: 3, idempotencyKey: randomUUID() },
+      });
+      expect(open.statusCode).toBe(409);
+      expect(open.json().error).toMatch(/only eligible for simulated checkout/);
+    }
+  });
 
   it('keeps sandbox and pilot modes separated, enforces buyer role, gates price changes, and records idempotent immutable purchase records', async () => {
     const f = await createApprovedProposal(1, 10000, 3000);

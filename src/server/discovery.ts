@@ -19,7 +19,7 @@ export function catalogProvider(input: unknown): ShoppingProvider {
   const catalog = catalogSchema.parse(input);
   const products = new Map<string, { product: NonNullable<CatalogEntry['product']>; offers: CatalogEntry[] }>();
   for (const offer of catalog.offers) {
-    if (!offer.product || !isDemoMerchantUrl(offer.url)) continue;
+    if (!offer.product || !isDemoMerchantUrl(offer.url, 'catalog')) continue;
     const existing = products.get(offer.product.id);
     if (existing) existing.offers.push(offer);
     else products.set(offer.product.id, { product: offer.product, offers: [offer] });

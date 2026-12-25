@@ -325,7 +325,7 @@ export function CheckoutAndSettlementPanel({
               </div>
             )}
 
-            {demoOffer && isBuyer && checkout.canOpenPilot && <p className="cp-notice">Demo offer. Use simulated checkout after sandbox funding.</p>}
+            {demoOffer && isBuyer && checkout.status === 'APPROVED' && <p className="cp-notice">Demo offer. Use simulated checkout after sandbox funding.</p>}
             {!demoOffer && isBuyer && checkout.canOpenPilot && (
               <div className="cp-actions">
                 <button type="button" className="ghost-button" disabled={busy} onClick={() => void openCheckout('pilot')}>

@@ -1,5 +1,5 @@
 ﻿import { useEffect, useState, useRef, type FormEvent } from 'react';
-import { isDemoOffer, knownOfferSubtotalCents, type ManualOffer, type OfferSelection, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
+import { isDemoMerchantUrl, knownOfferSubtotalCents, type ManualOffer, type OfferSelection, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
 import { isProposalLockedStatus } from '../shared/checkout.js';
 import { isFundingLockedStatus } from '../shared/sandbox.js';
 import { DiscoveryPanel, OfferSummary, formatDollars, parseDollarCents, type SelectedOfferDraft } from './DiscoveryPanel.js';
@@ -294,7 +294,7 @@ export function Purchases({
         {(version.offer || version.productUrl) && (
           <div className="proposal-section space-y-3">
             <p className="prompt-label">Product</p>
-            {version.offer ? <OfferSummary offer={version.offer} /> : <a className="offer-link underline" href={version.productUrl!} target="_blank" rel="noreferrer">Product link</a>}
+            {version.offer ? <OfferSummary offer={version.offer} /> : isDemoMerchantUrl(version.productUrl) ? <p className="offer-provenance">Simulated offer</p> : <a className="offer-link underline" href={version.productUrl!} target="_blank" rel="noreferrer">Product link</a>}
           </div>
         )}
 
@@ -318,7 +318,7 @@ export function Purchases({
           members={members}
           userId={userId}
           isParticipant={version.participantIds.includes(userId)}
-          demoOffer={!!version.offer && isDemoOffer(version.offer)}
+          demoOffer={isDemoMerchantUrl(version.productUrl, version.offer?.provenance.kind)}
           active={active}
           onStatusChange={() => refresh(detail.proposal.id)}
         />

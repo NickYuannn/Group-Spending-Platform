@@ -100,13 +100,24 @@ export type CatalogBrowseResult = {
   total: number;
 };
 
-export function isDemoMerchantUrl(value: string): boolean {
-  const domain = URL.parse(value)?.hostname.replace(/\.$/, '');
-  return domain === 'example' || domain?.endsWith('.example') === true;
+export const SYNTHETIC_RETAILERS = [
+  { id: 'northstar', name: 'Northstar Market' },
+  { id: 'juniper', name: 'Juniper Supply' },
+  { id: 'fieldnote', name: 'Fieldnote Goods' },
+  { id: 'hearth', name: 'Hearth & Hike' },
+  { id: 'pixel', name: 'Pixel Harbor Shop' },
+  { id: 'common', name: 'Common Room Store' },
+] as const;
+
+export function isDemoMerchantUrl(value: string | null, kind?: string | null): boolean {
+  const domain = value ? URL.parse(value)?.hostname.replace(/\.$/, '') : undefined;
+  if (!domain) return false;
+  if (SYNTHETIC_RETAILERS.some(retailer => domain === retailer.id + '.example')) return true;
+  return kind === 'catalog' && (domain === 'example' || domain.endsWith('.example'));
 }
 
 export function isDemoOffer(offer: ProductOffer): boolean {
-  return offer.provenance.kind === 'catalog' && isDemoMerchantUrl(offer.url);
+  return isDemoMerchantUrl(offer.url, offer.provenance.kind);
 }
 
 /** Computes the known subtotal without ever treating unknown fees as zero. */
