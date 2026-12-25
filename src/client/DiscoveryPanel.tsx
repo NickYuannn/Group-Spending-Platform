@@ -180,7 +180,7 @@ export function DiscoveryPanel({
       <ul className="offer-list space-y-3">
         {result.offers.map(offer => (
           <li key={offer.id} className="offer-list-item">
-            <OfferSummary offer={offer} showDemoBadge={!browseCatalog} />
+            <OfferSummary offer={offer} />
             <div className="offer-actions row-actions">
               <button
                 type="button"

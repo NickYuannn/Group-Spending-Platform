@@ -15,6 +15,8 @@ export function describeOfferTotal(offer: Pick<ManualOffer, 'priceCents' | 'ship
   return `Known subtotal: $${formatDollars(knownCents)} (exceeds supported USD limit)`;
 }
 
+const offerTimeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
 export function OfferSummary({ offer, compact = false, showDemoBadge = true }: { offer: ProductOffer; compact?: boolean; showDemoBadge?: boolean }) {
   const demo = isDemoOffer(offer);
   const availability = offer.availability ? { 'in-stock': 'In stock', limited: 'Limited stock', backorder: 'Backorder' }[offer.availability] : null;
@@ -32,7 +34,10 @@ export function OfferSummary({ offer, compact = false, showDemoBadge = true }: {
         {demo && <p>This is a fictional demo offer. Price and availability are simulated.</p>}
         <p>{kindLabel} · Unverified · Source: {offer.provenance.sourceName}</p>
         {availability && <p>Availability: {availability}{offer.discountPercent ? ` · ${offer.discountPercent}% off the listed demo price` : ''}</p>}
-        <p>Observed: {new Date(offer.observedAt).toLocaleDateString()} · Retrieved: {new Date(offer.retrievedAt).toLocaleDateString()}</p>
+        <p>
+          Observed: <time dateTime={offer.observedAt}>{offerTimeFormat.format(new Date(offer.observedAt))}</time>
+          {' · Retrieved: '}<time dateTime={offer.retrievedAt}>{offerTimeFormat.format(new Date(offer.retrievedAt))}</time>
+        </p>
       </div>
     </details>
     {!demo && <a className="offer-link" href={offer.url} target="_blank" rel="noreferrer">Merchant <span aria-hidden="true">↗</span></a>}

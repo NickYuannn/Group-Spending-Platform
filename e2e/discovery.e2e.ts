@@ -205,7 +205,11 @@ test('browses the demo catalog and sends a compared offer into a group proposal'
     await expect(page.getByRole('heading', { name: 'Catalog group' })).toBeVisible();
     await nav.getByRole('link', { name: 'Discover' }).click();
     await page.setViewportSize({ width: 390, height: 844 });
-    await expect(people.getByRole('button', { name: '+ Invite' })).toBeVisible();
+    const invite = people.getByRole('button', { name: '+ Invite' });
+    await expect(invite).toBeVisible();
+    await rail.getByRole('link', { name: 'All groups' }).focus();
+    await page.keyboard.press('Tab');
+    await expect(invite).toBeFocused();
     const mobilePeople = (await people.boundingBox())!;
     const mobileCatalog = (await page.getByRole('region', { name: 'Discover', exact: true }).boundingBox())!;
     expect(mobilePeople.y + mobilePeople.height).toBeLessThan(mobileCatalog.y);
