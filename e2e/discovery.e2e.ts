@@ -38,7 +38,7 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
     // Bob opens invite link, sees group name & owner in preview banner, accepts, and auto-opens the group
     await bob.goto(link);
     await expect(bob.getByText(/You have an invitation to join Kitchen67 \(created by Alice\)\./)).toBeVisible();
-    await bob.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'People' }).click();
+    await bob.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'People', exact: true }).click();
     await expect(bob).toHaveURL(/\/people$/);
     await bob.reload();
     await expect(bob.getByRole('region', { name: 'People', exact: true })).toBeVisible();
@@ -55,7 +55,7 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
     await expect(alice.getByText('Bob', { exact: true })).toBeVisible();
 
     // Both tabs begin with their task content rather than another layer of page headings.
-    await alice.getByRole('link', { name: 'People' }).click();
+    await alice.getByRole('link', { name: 'People', exact: true }).click();
     await expect(alice.getByRole('heading', { name: 'Your circle' })).toHaveCount(0);
     await expect(alice.getByLabel("Friend's email")).toBeVisible();
     await alice.setViewportSize({ width: 1280, height: 900 });

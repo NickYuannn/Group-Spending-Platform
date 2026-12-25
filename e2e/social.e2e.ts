@@ -27,20 +27,20 @@ test('friends connect in People tab, invite directly in-app, and inspect pie-cha
   const bob = bobReg.page;
   try {
     // Alice sends a friend request by exact email on the People tab
-    await alice.getByRole('link', { name: /People/ }).click();
+    await alice.getByRole('link', { name: 'People', exact: true }).click();
     await alice.getByLabel("Friend's email").fill(bobReg.email);
     await alice.getByRole('button', { name: 'Send request' }).click();
     await expect(alice.getByText(/If an account matches that email/)).toBeVisible();
 
     // Bob opens People tab and accepts
-    await bob.getByRole('link', { name: /People/ }).click();
+    await bob.getByRole('link', { name: 'People', exact: true }).click();
     await bob.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expect(bob.getByText('Friend requests')).toBeVisible();
     await bob.getByRole('button', { name: 'Accept' }).click();
     await expect(bob.getByText('Friends (1)')).toBeVisible();
 
     // Alice creates a group and sends a direct in-app invite to Bob (no link copying)
-    await alice.getByRole('link', { name: 'Groups' }).click();
+    await alice.getByRole('link', { name: 'Groups', exact: true }).click();
     await alice.getByRole('button', { name: 'New group', exact: true }).click();
     await alice.getByLabel('Group name').fill('Loft 2B');
     await alice.getByRole('button', { name: 'Create group' }).click();
