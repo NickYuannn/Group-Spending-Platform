@@ -613,17 +613,29 @@ function ProposalForm({
     return Object.fromEntries(initial.allocation.shares.map(share => [share.userId, dollars(share.amountCents)]));
   });
   const [percentValues, setPercentValues] = useState<Record<string, string>>({});
+  const [sharesDirty, setSharesDirty] = useState(() => initial?.allocation?.mode === 'custom');
 
   const activeMembers = members.filter(member => participants.includes(member.id));
   const parsedTotalCents = tryParseCents(totalText);
+
+  function syncEqualShares(nextTotal: string, nextIds: string[]) {
+    const nextShares = buildEqualShareValues(nextTotal, nextIds);
+    setShareValues(nextShares);
+    setPercentValues(buildPercentValuesFromShares(nextTotal, nextIds, nextShares));
+  }
+
+  function resetToEqual() {
+    setSplitError('');
+    setSharesDirty(false);
+    syncEqualShares(totalText, participants);
+  }
 
   function changeSplitMode(nextMode: 'equal' | 'custom') {
     setMode(nextMode);
     setSplitError('');
     if (nextMode === 'custom') {
-      const nextShares = buildEqualShareValues(totalText, participants);
-      setShareValues(nextShares);
-      setPercentValues(buildPercentValuesFromShares(totalText, participants, nextShares));
+      setSharesDirty(false);
+      syncEqualShares(totalText, participants);
       setCustomUnit('amount');
     }
   }
@@ -640,18 +652,23 @@ function ProposalForm({
   function handleTotalChange(nextTotal: string) {
     setTotalText(nextTotal);
     setSplitError('');
-    if (mode === 'custom' && customUnit === 'percent') {
+    if (mode !== 'custom') return;
+    if (customUnit === 'percent') {
       setShareValues(buildShareValuesFromPercents(nextTotal, participants, percentValues) ?? {});
+    } else if (!sharesDirty) {
+      syncEqualShares(nextTotal, participants);
     }
   }
 
   function handleShareChange(userId: string, nextValue: string) {
     setSplitError('');
+    setSharesDirty(true);
     setShareValues(current => ({ ...current, [userId]: nextValue }));
   }
 
   function handlePercentChange(userId: string, nextValue: string) {
     setSplitError('');
+    setSharesDirty(true);
     const nextPercents = { ...percentValues, [userId]: nextValue };
     setPercentValues(nextPercents);
     setShareValues(buildShareValuesFromPercents(totalText, participants, nextPercents) ?? {});
@@ -703,12 +720,19 @@ function ProposalForm({
       const nextTotal = dollars(allInCents);
       setTotalText(nextTotal);
       setBudgetText(current => current.trim() ? current : nextTotal);
-      if (mode === 'custom' && customUnit === 'percent') {
-        setShareValues(buildShareValuesFromPercents(nextTotal, participants, percentValues) ?? {});
+      if (mode === 'custom') {
+        if (customUnit === 'percent') {
+          setShareValues(buildShareValuesFromPercents(nextTotal, participants, percentValues) ?? {});
+        } else if (!sharesDirty) {
+          syncEqualShares(nextTotal, participants);
+        }
       }
     } else {
       setTotalText('');
-      if (mode === 'custom' && customUnit === 'percent') setShareValues({});
+      if (mode === 'custom' && (customUnit === 'percent' || !sharesDirty)) {
+        setShareValues({});
+        if (!sharesDirty) setPercentValues(buildEqualPercentValues(participants));
+      }
     }
   }
 
@@ -719,7 +743,6 @@ function ProposalForm({
   const subtotalInfo = offerDraft ? knownOfferSubtotalCents(offerDraft.preview) : null;
 
   return <div className="prompt-card space-y-4">
-    <h5 className="split-title">{revision ? 'Revise proposal' : initial ? 'Edit draft' : 'New proposal'}</h5>
 
     {offerDraft && offerMatchesUrl ? (
       <div className="attached-offer-box space-y-2">
@@ -774,17 +797,24 @@ function ProposalForm({
         const nextIds = event.target.checked ? [...participants, member.id] : participants.filter(id => id !== member.id);
         setParticipants(nextIds);
         setSplitError('');
-        if (mode === 'custom' && customUnit === 'percent') {
-          setShareValues(buildShareValuesFromPercents(totalText, nextIds, percentValues) ?? {});
+        if (mode === 'custom') {
+          if (customUnit === 'percent') {
+            setShareValues(buildShareValuesFromPercents(totalText, nextIds, percentValues) ?? {});
+          } else if (!sharesDirty) {
+            syncEqualShares(totalText, nextIds);
+          }
         }
       }} /><span>{member.name}</span></label>)}</fieldset>
       {revision && <label className="block">Buyer<select name="buyer" defaultValue={initial?.buyerId ?? ''} required><option value="">Select a buyer</option>{activeMembers.map(member => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>}
       <label className="block">Split<select name="mode" value={mode} onChange={event => changeSplitMode(event.target.value as 'equal' | 'custom')}><option value="equal">Equal</option><option value="custom">Custom</option></select></label>
       {mode === 'custom' && (
         <div className="custom-split-panel space-y-2">
-          <div className="discovery-mode-switch" role="group" aria-label="Custom split input mode">
-            <button type="button" aria-pressed={customUnit === 'amount'} className={customUnit === 'amount' ? 'mode-tab is-active' : 'mode-tab'} onClick={() => changeCustomUnit('amount')}>Amount ($)</button>
-            <button type="button" aria-pressed={customUnit === 'percent'} className={customUnit === 'percent' ? 'mode-tab is-active' : 'mode-tab'} onClick={() => changeCustomUnit('percent')}>Percent (%)</button>
+          <div className="row-actions">
+            <div className="discovery-mode-switch" role="group" aria-label="Custom split input mode">
+              <button type="button" aria-pressed={customUnit === 'amount'} className={customUnit === 'amount' ? 'mode-tab is-active' : 'mode-tab'} onClick={() => changeCustomUnit('amount')}>Amount ($)</button>
+              <button type="button" aria-pressed={customUnit === 'percent'} className={customUnit === 'percent' ? 'mode-tab is-active' : 'mode-tab'} onClick={() => changeCustomUnit('percent')}>Percent (%)</button>
+            </div>
+            <button type="button" className="text-button" onClick={resetToEqual}>Reset to equal</button>
           </div>
           {activeMembers.map(member => {
             const shareValue = shareValues[member.id] ?? '';
