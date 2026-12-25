@@ -27,27 +27,28 @@ test('friends connect in People tab, invite directly in-app, and inspect pie-cha
   const bob = bobReg.page;
   try {
     // Alice sends a friend request by exact email on the People tab
-    await alice.getByRole('tab', { name: /People/ }).click();
+    await alice.getByRole('link', { name: /People/ }).click();
     await alice.getByLabel("Friend's email").fill(bobReg.email);
     await alice.getByRole('button', { name: 'Send request' }).click();
     await expect(alice.getByText(/If an account matches that email/)).toBeVisible();
 
     // Bob opens People tab and accepts
-    await bob.getByRole('tab', { name: /People/ }).click();
+    await bob.getByRole('link', { name: /People/ }).click();
     await bob.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expect(bob.getByText('Friend requests')).toBeVisible();
     await bob.getByRole('button', { name: 'Accept' }).click();
     await expect(bob.getByText('Friends (1)')).toBeVisible();
 
     // Alice creates a group and sends a direct in-app invite to Bob (no link copying)
-    await alice.getByRole('tab', { name: 'Groups' }).click();
+    await alice.getByRole('link', { name: 'Groups' }).click();
     await alice.getByRole('button', { name: 'New group', exact: true }).click();
     await alice.getByLabel('Group name').fill('Loft 2B');
     await alice.getByRole('button', { name: 'Create group' }).click();
     await alice.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await alice.locator('summary').filter({ hasText: 'Invitations' }).click();
+    await alice.getByRole('button', { name: '+ Invite' }).click();
     await alice.getByRole('button', { name: 'Invite', exact: true }).click();
-    await expect(alice.getByText(/Sent an in-app invite to Bob/)).toBeVisible();
+    await expect(alice.getByRole('dialog').getByText(/Sent an in-app invite to Bob/)).toBeVisible();
+    await alice.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
 
     // Bob sees the direct group invite in People tab, accepts, and auto-opens Loft 2B
     await bob.evaluate(() => window.dispatchEvent(new Event('focus')));
@@ -61,7 +62,7 @@ test('friends connect in People tab, invite directly in-app, and inspect pie-cha
     await expect(alice.getByText('Members (2)')).toBeVisible();
     await alice.getByRole('button', { name: 'New proposal' }).click();
     await alice.getByLabel('Item', { exact: true }).fill('Coffee Grinder');
-    await alice.getByLabel('Budget ($)').fill('100.00');
+    await alice.getByLabel(/^Budget(?: limit)? \(\$\)$/).fill('100.00');
     await alice.getByLabel('Product link').fill('https://shop.example/grinder');
     await alice.getByLabel('Estimated total ($)').fill('80.00');
     await alice.getByRole('button', { name: 'Save', exact: true }).click();

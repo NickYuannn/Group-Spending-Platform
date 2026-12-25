@@ -35,7 +35,7 @@ test('four group members join, approve, and report a pilot purchase and reimburs
     await alice.getByLabel('Group name').fill('Roommates');
     await alice.getByRole('button', { name: 'Create group' }).click();
     let previousLink = '';
-    await alice.locator('summary').filter({ hasText: 'Invitations' }).click();
+    await alice.getByRole('button', { name: '+ Invite' }).click();
     for (const member of [bob, carol, dana]) {
       await alice.getByRole('button', { name: 'Create invitation link' }).click();
       await expect.poll(async () => alice.getByLabel('Share this link').inputValue()).not.toBe(previousLink);
@@ -45,6 +45,7 @@ test('four group members join, approve, and report a pilot purchase and reimburs
       await member.getByRole('button', { name: 'Accept invitation' }).click();
       await expect(member.getByRole('button', { name: 'Roommates', exact: true })).toBeVisible();
     }
+    await alice.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
     await alice.getByRole('button', { name: 'Roommates', exact: true }).click();
     await expect(alice.getByText('Dana', { exact: true })).toBeVisible();
     await alice.getByRole('button', { name: 'New proposal' }).click();

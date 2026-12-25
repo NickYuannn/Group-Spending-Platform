@@ -42,18 +42,23 @@ function App() {
     finally { setBusy(false); }
   }
 
-  return <div className="app-shell">
-    <header className="site-header">
-      <a className="brand" href="/" aria-label="Buy together home">buy together<span className="brand-dot" aria-hidden="true">.</span></a>
+  function renderHeader(navigation?: React.ReactNode, demoCatalog?: boolean, onHome?: React.MouseEventHandler<HTMLAnchorElement>) {
+    return <header className={user ? 'site-header workspace-header' : 'site-header'}>
+      <a className="brand" href="/" onClick={onHome} aria-label="Buy together home">buy together<span className="brand-dot" aria-hidden="true">.</span></a>
+      {navigation}
       {user && <div className="header-account">
+        {demoCatalog && <span className="demo-mode-badge" title="Catalog prices and stock are simulated">Demo mode</span>}
         <span className="account-chip" title={user.email}>{user.name}</span>
         <button className="header-button" disabled={busy} onClick={signOut}>Sign out</button>
       </div>}
-    </header>
-    <main className={user ? 'workspace' : 'welcome'}>
-      {loading ? <p className="loading-message">Checking your session…</p> : user ? <>
-        <Groups userId={user.id} />
-      </> : <>
+    </header>;
+  }
+
+  return <div className="app-shell">
+    {user ? <Groups key={user.id} userId={user.id} renderHeader={renderHeader} /> : <>
+      {renderHeader()}
+      <main className="welcome">
+        {loading ? <p className="loading-message">Checking your session...</p> : <>
         <div className="welcome-copy"><p className="eyebrow">BUY TOGETHER</p><h1>Make room for shared plans.</h1><p>Decide what to buy, together with your people.</p></div>
         <form className="auth-card" onSubmit={submit}>
           <h2>{creating ? 'Create your account' : 'Sign in'}</h2>
@@ -64,10 +69,11 @@ function App() {
           <button className="primary-button" disabled={busy}>{creating ? 'Create account' : 'Sign in'}</button>
           <p className="auth-switch">{creating ? 'Already have an account?' : 'New here?'} <button type="button" onClick={() => { setCreating(!creating); setError(''); }}>{creating ? 'Sign in' : 'Create an account'}</button></p>
         </form>
-      </>}
-      {error && <p className="app-error" role="alert">{error}</p>}
-    </main>
-    {!user && <footer className="site-footer">A little easier, together.</footer>}
+        </>}
+      </main>
+      <footer className="site-footer">A little easier, together.</footer>
+    </>}
+    {error && <p className="app-error" role="alert">{error}</p>}
   </div>;
 }
 

@@ -30,9 +30,10 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
     await alice.getByRole('button', { name: 'New group', exact: true }).click();
     await alice.getByLabel('Group name').fill('Kitchen67');
     await alice.getByRole('button', { name: 'Create group' }).click();
-    await alice.locator('summary').filter({ hasText: 'Invitations' }).click();
+    await alice.getByRole('button', { name: '+ Invite' }).click();
     await alice.getByRole('button', { name: 'Create invitation link' }).click();
     const link = await alice.getByLabel('Share this link').inputValue();
+    await alice.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
 
     // Bob opens invite link, sees group name & owner in preview banner, accepts, and auto-opens the group
     await bob.goto(link);
@@ -47,8 +48,26 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
     await expect(alice.getByText('Members (2)')).toBeVisible();
     await expect(alice.getByText('Bob', { exact: true })).toBeVisible();
 
+    // Both tabs begin with their task content rather than another layer of page headings.
+    await alice.getByRole('link', { name: 'People' }).click();
+    await expect(alice.getByRole('heading', { name: 'Your circle' })).toHaveCount(0);
+    await expect(alice.getByLabel("Friend's email")).toBeVisible();
+    await alice.setViewportSize({ width: 1280, height: 900 });
+    expect(await alice.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    await alice.setViewportSize({ width: 390, height: 844 });
+
     // Alice switches to the dedicated Discover tab and searches (works for both catalog and unconfigured fallback)
-    await alice.getByRole('tab', { name: 'Discover' }).click();
+    await alice.getByRole('link', { name: 'Discover' }).click();
+    await expect(alice.getByRole('heading', { name: 'Find something to split' })).toHaveCount(0);
+    await expect(alice.getByRole('heading', { name: 'Find products' })).toHaveCount(0);
+    await expect(alice.getByRole('button', { name: 'Kitchen67' })).toHaveAttribute('aria-current', 'true');
+    await expect(alice.getByRole('button', { name: 'Add manually' })).toHaveAttribute('aria-pressed', 'false');
+    await alice.setViewportSize({ width: 1280, height: 900 });
+    expect(await alice.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    await alice.setViewportSize({ width: 390, height: 844 });
+    await alice.getByRole('button', { name: 'Add manually' }).click();
+    await expect(alice.getByRole('heading', { name: 'Add an offer' })).toBeVisible();
+    await alice.getByRole('button', { name: 'Browse products' }).click();
     await alice.getByPlaceholder('Search catalog (e.g. microwave, toaster)').fill('microwave');
     await alice.getByRole('button', { name: 'Search', exact: true }).click();
     const catalogHit = alice.getByText('Compact Countertop Microwave 0.7 cu ft (Demo)');
@@ -56,7 +75,8 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
     await expect(catalogHit.or(unconfiguredNotice)).toBeVisible();
 
     if (await catalogHit.isVisible()) {
-      await expect(alice.getByText(/Catalog · Unverified/).first()).toBeVisible();
+      await alice.getByText('Offer details').first().click();
+      await expect(alice.getByText(/Source:/).first()).toBeVisible();
       // Compare two catalog offers deterministically against budget and keywords
       const compareButtons = alice.getByRole('button', { name: 'Compare', exact: true });
       await compareButtons.nth(0).click();
@@ -66,18 +86,19 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
       await alice.getByLabel('Requirements keywords').fill('compact stainless');
       await expect(alice.getByText('Under budget by $5.00')).toBeVisible();
       await expect(alice.getByText('Over budget by at least $4.00 (plus unknown fees)')).toBeVisible();
-      await alice.getByRole('button', { name: 'Send to group' }).first().click();
+      await alice.getByRole('button', { name: 'Send to Kitchen67' }).first().click();
       await expect(alice.getByLabel('Estimated total ($)')).toHaveValue('100.00');
     } else {
+      await alice.getByRole('button', { name: 'Add manually' }).click();
       await alice.getByLabel('Title', { exact: true }).fill('Manual Compact Microwave');
       await alice.getByLabel('Merchant', { exact: true }).fill('Example Shop');
       await alice.getByLabel('HTTPS product URL').fill('https://shop.example/microwave');
       await alice.getByLabel('Item price ($)').fill('89.00');
       await alice.getByRole('combobox', { name: /^Shipping/ }).selectOption('known');
       await alice.getByLabel('Shipping ($)').fill('5.00');
-      await alice.getByRole('button', { name: 'Send to group' }).click();
+      await alice.getByRole('button', { name: 'Send to Kitchen67' }).click();
       await expect(alice.getByText(/Tax: Unknown/)).toBeVisible();
-      await alice.getByLabel('Budget ($)').fill('120.00');
+      await alice.getByLabel(/^Budget(?: limit)? \(\$\)$/).fill('120.00');
       await alice.getByLabel('Estimated total ($)').fill('100.00');
     }
 
@@ -89,6 +110,7 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
     await alice.reload();
     await alice.getByRole('button', { name: 'Kitchen67', exact: true }).click();
     await alice.getByRole('button', { name: /Microwave/ }).first().click();
+    await alice.getByText('Offer details').first().click();
     await expect(alice.getByText(/Unverified/)).toBeVisible();
     const overflow = await alice.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
     expect(overflow, 'mobile layout should not overflow horizontally').toBe(false);
@@ -108,6 +130,7 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
     await alice.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(alice.locator('.proposal-overview').getByRole('heading', { name: /Microwave/ })).toBeVisible();
     await expect(alice.getByText(/Tax: Unknown/)).toBeVisible();
+    await alice.getByText('Offer details').first().click();
     await expect(alice.getByText(/User-entered estimate · Unverified/)).toBeVisible();
     await alice.getByRole('button', { name: /View version history/ }).click();
     await expect(alice.getByText(/Version 1 ·/)).toBeVisible();
@@ -130,42 +153,83 @@ test('browses the demo catalog and sends a compared offer into a group proposal'
     });
   });
   try {
+    const nav = page.getByRole('navigation', { name: 'Workspace navigation' });
+    await expect(nav.getByRole('link', { name: 'Discover' })).toHaveAttribute('aria-current', 'page');
+    await expect(page.locator('header').getByText('Demo mode', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'New group', exact: true }).click();
     await page.getByLabel('Group name').fill('Catalog group');
     await page.getByRole('button', { name: 'Create group' }).click();
     await expect(page.getByRole('heading', { name: 'Catalog group' })).toBeVisible();
-    await page.getByRole('tab', { name: 'Discover' }).click();
+    await page.getByRole('button', { name: 'New group', exact: true }).click();
+    await page.getByLabel('Group name').fill('Other group');
+    await page.getByRole('button', { name: 'Create group' }).click();
+    await expect(page.getByRole('heading', { name: 'Other group' })).toBeVisible();
+    await nav.getByRole('link', { name: 'Discover' }).click();
 
-    const catalog = page.getByRole('region', { name: 'Demo catalog' });
-    await expect(catalog.getByRole('status')).toContainText('300 demo products');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const rail = page.getByRole('complementary', { name: 'Your groups' });
+    const people = page.getByRole('complementary', { name: 'Members (1)' });
+    await rail.getByRole('button', { name: 'Catalog group' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(rail.getByRole('button', { name: 'Catalog group' })).toHaveAttribute('aria-current', 'true');
+    await expect(people.getByText('CatalogTester')).toBeVisible();
+    const left = (await rail.boundingBox())!;
+    const center = (await page.getByRole('region', { name: 'Discover', exact: true }).boundingBox())!;
+    const right = (await people.boundingBox())!;
+    expect(left.x + left.width).toBeLessThan(center.x);
+    expect(center.x + center.width).toBeLessThan(right.x);
+    expect(center.width).toBeGreaterThan(left.width + right.width);
+    await people.getByRole('button', { name: '+ Invite' }).click();
+    await expect(page.getByRole('dialog', { name: 'Invite to Catalog group' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog', { name: 'Invite to Catalog group' })).toBeHidden();
+    await people.getByRole('link', { name: 'Manage people' }).click();
+    await expect(page).toHaveURL(/\/people$/);
+    await page.goBack();
+    await expect(nav.getByRole('link', { name: 'Discover' })).toHaveAttribute('aria-current', 'page');
+    await rail.getByRole('link', { name: 'All groups' }).click();
+    await expect(page).toHaveURL(/\/groups$/);
+    await expect(page.getByRole('heading', { name: 'Catalog group' })).toBeVisible();
+    await nav.getByRole('link', { name: 'Discover' }).click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(people.getByRole('button', { name: '+ Invite' })).toBeVisible();
+    const mobilePeople = (await people.boundingBox())!;
+    const mobileCatalog = (await page.getByRole('region', { name: 'Discover', exact: true }).boundingBox())!;
+    expect(mobilePeople.y + mobilePeople.height).toBeLessThan(mobileCatalog.y);
+
+    const catalog = page.getByRole('region', { name: 'Product catalog' });
+    await expect(catalog.getByRole('status')).toContainText('300 products');
     await catalog.getByLabel('Category', { exact: true }).selectOption('electronics');
-    await expect(catalog.getByRole('status')).toContainText('50 demo products');
+    await expect(catalog.getByRole('status')).toContainText('50 products');
     await catalog.getByRole('button', { name: 'Next' }).click();
     await expect(catalog.getByRole('status')).toContainText('Page 2 of 5');
     await catalog.getByLabel('Sort by').selectOption('price-high');
     await expect(catalog.getByRole('status')).toContainText('Page 1 of 5');
-    await catalog.getByLabel('Simulated availability').selectOption('limited');
+    await catalog.getByLabel('Availability').selectOption('limited');
     await expect(catalog.getByRole('button', { name: 'Next' })).toBeVisible();
 
     await catalog.getByLabel('Search products').fill('no-such-product');
     await catalog.getByRole('button', { name: 'Search', exact: true }).click();
-    await expect(catalog.getByText('No demo products match these filters.')).toBeVisible();
+    await expect(catalog.getByText('No products found. Try another search or clear the filters.')).toBeVisible();
     await catalog.getByRole('button', { name: 'Clear filters' }).click();
-    await expect(catalog.getByRole('status')).toContainText('300 demo products');
+    await expect(catalog.getByRole('status')).toContainText('300 products');
     const product = catalog.locator('.catalog-product-title').first();
     const title = (await product.textContent())!;
     await expect.poll(() => catalog.locator('.catalog-product img').first().evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
     await product.click();
     await expect(catalog.getByRole('heading', { name: title, exact: true })).toBeFocused();
-    const comparison = catalog.getByRole('region', { name: 'Compare simulated offers' });
-    await expect(comparison.getByRole('button', { name: 'Send to group' }).nth(1)).toBeVisible();
+    const comparison = catalog.getByRole('region', { name: 'Available offers' });
+    await expect(comparison.getByRole('button', { name: 'Send to Catalog group' }).nth(1)).toBeVisible();
     await expect(comparison.getByRole('link')).toHaveCount(0);
-    await expect(comparison.getByText(/Simulated availability/).first()).toBeVisible();
+    await comparison.getByText('Offer details').first().click();
+    await expect(comparison.getByText(/Availability:/).first()).toBeVisible();
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 
-    await comparison.getByRole('button', { name: 'Send to group' }).first().click();
+    await comparison.getByRole('button', { name: 'Send to Catalog group' }).first().click();
     await expect(page.getByLabel('Item', { exact: true })).toHaveValue(title);
-    await expect(page.getByRole('tabpanel', { name: 'Groups' }).getByText(/Simulated offer/)).toBeVisible();
+    const offerDetails = page.getByRole('region', { name: 'Groups' }).getByText('Offer details').last();
+    await offerDetails.click();
+    await expect(page.getByRole('region', { name: 'Groups' }).getByText(/fictional demo offer/)).toBeVisible();
   } finally {
     await context.close();
   }

@@ -15,21 +15,26 @@ export function describeOfferTotal(offer: Pick<ManualOffer, 'priceCents' | 'ship
   return `Known subtotal: $${formatDollars(knownCents)} (exceeds supported USD limit)`;
 }
 
-export function OfferSummary({ offer, compact = false }: { offer: ProductOffer; compact?: boolean }) {
+export function OfferSummary({ offer, compact = false, showDemoBadge = true }: { offer: ProductOffer; compact?: boolean; showDemoBadge?: boolean }) {
   const demo = isDemoOffer(offer);
   const availability = offer.availability ? { 'in-stock': 'In stock', limited: 'Limited stock', backorder: 'Backorder' }[offer.availability] : null;
   const kindLabel = offer.provenance.kind === 'catalog' ? 'Catalog' : 'User-entered estimate';
   return <div className={compact ? 'offer-card offer-card-compact' : 'offer-card'}>
     <div className="offer-card-header">
-      <p className="offer-title">{offer.title}</p>
-      <p className="offer-price">{demo && 'Demo price '}${formatDollars(offer.priceCents)}</p>
+      <div className="offer-title-wrap"><p className="offer-title">{offer.title}</p>{demo && showDemoBadge && <span className="demo-offer-badge">Demo</span>}</div>
+      <p className="offer-price">${formatDollars(offer.priceCents)}</p>
     </div>
     <p className="offer-meta">{offer.merchant} · {formatFee('Shipping', offer.shipping)} · {formatFee('Tax', offer.tax)}</p>
-    <p className="offer-meta">{describeOfferTotal(offer)}</p>
-    {demo && <p className="offer-provenance">Simulated offer{availability ? ` \u00b7 Simulated availability: ${availability}` : ''}
-      {offer.discountPercent ? ` \u00b7 ${offer.discountPercent}% off demo list price` : ''}</p>}
-    <p className="offer-provenance">{kindLabel} · Unverified · Source: {offer.provenance.sourceName}</p>
-    <p className="offer-meta">Observed: {new Date(offer.observedAt).toLocaleString()} · Retrieved: {new Date(offer.retrievedAt).toLocaleString()}</p>
-    {!demo && <a className="offer-link underline" href={offer.url} target="_blank" rel="noreferrer">Open merchant page</a>}
+    <p className="offer-estimate">{describeOfferTotal(offer)}</p>
+    <details className="offer-details">
+      <summary>Offer details</summary>
+      <div className="offer-details-copy">
+        {demo && <p>This is a fictional demo offer. Price and availability are simulated.</p>}
+        <p>{kindLabel} · Unverified · Source: {offer.provenance.sourceName}</p>
+        {availability && <p>Availability: {availability}{offer.discountPercent ? ` · ${offer.discountPercent}% off the listed demo price` : ''}</p>}
+        <p>Observed: {new Date(offer.observedAt).toLocaleDateString()} · Retrieved: {new Date(offer.retrievedAt).toLocaleDateString()}</p>
+      </div>
+    </details>
+    {!demo && <a className="offer-link" href={offer.url} target="_blank" rel="noreferrer">Merchant <span aria-hidden="true">↗</span></a>}
   </div>;
 }

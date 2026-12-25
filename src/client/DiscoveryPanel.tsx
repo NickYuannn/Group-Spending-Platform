@@ -64,16 +64,14 @@ export function statusMessage(result: DiscoveryResponse): string | null {
 export type SelectedOfferDraft = { selection: OfferSelection; preview: ProductOffer };
 
 export function DiscoveryPanel({
-  heading = 'Find a product',
+  heading,
   headingLevel = 3,
   browseCatalog = false,
   actionLabel = 'Use this offer',
   onSelectOffer,
   defaultManualOpen = false,
   initialManual,
-  groups,
-  selectedGroupId,
-  onSelectedGroupChange,
+  onDemoCatalog,
 }: {
   heading?: string;
   headingLevel?: 2 | 3;
@@ -82,9 +80,7 @@ export function DiscoveryPanel({
   onSelectOffer: (chosen: SelectedOfferDraft) => void;
   defaultManualOpen?: boolean;
   initialManual?: ManualOffer | null;
-  groups?: { id: string; name: string }[];
-  selectedGroupId?: string;
-  onSelectedGroupChange?: (groupId: string) => void;
+  onDemoCatalog?: (configured: boolean) => void;
 }) {
   const [query, setQuery] = useState('');
   const [result, setResult] = useState<DiscoveryResponse | null>(null);
@@ -120,10 +116,10 @@ export function DiscoveryPanel({
       if (!data) return;
       setResult(data);
       setCompareIds([]);
-      if (data.status !== 'ok' || data.offers.length === 0) setManualOpen(true);
+      if (!browseCatalog && (data.status !== 'ok' || data.offers.length === 0)) setManualOpen(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not search offers.');
-      setManualOpen(true);
+      if (!browseCatalog) setManualOpen(true);
     } finally {
       if (searchGen.current === gen) setSearching(false);
     }
@@ -154,8 +150,6 @@ export function DiscoveryPanel({
   }
 
   const notice = result ? statusMessage(result) : null;
-  const hasGroupPicker = groups !== undefined;
-  const canSendToGroup = !hasGroupPicker || (groups.length > 0 && !!selectedGroupId);
   const comparedOffers = result ? result.offers.filter(offer => compareIds.includes(offer.id)) : [];
   let parsedCompareBudget: number | null = null;
   let compareBudgetInvalid = false;
@@ -186,14 +180,14 @@ export function DiscoveryPanel({
       <ul className="offer-list space-y-3">
         {result.offers.map(offer => (
           <li key={offer.id} className="offer-list-item">
-            <OfferSummary offer={offer} />
+            <OfferSummary offer={offer} showDemoBadge={!browseCatalog} />
             <div className="offer-actions row-actions">
               <button
                 type="button"
-                className="ink-button-small"
+                className={browseCatalog ? 'catalog-primary-button' : 'ink-button-small'}
                 onClick={() => onSelectOffer({ selection: { source: 'catalog', offerId: offer.id }, preview: offer })}
               >
-                {canSendToGroup ? actionLabel : 'Save offer & create group'}
+                {actionLabel}
               </button>
               {result.offers.length >= 2 && (
                 <button
@@ -248,10 +242,10 @@ export function DiscoveryPanel({
               )}
               <button
                 type="button"
-                className="ink-button-small"
+                className={browseCatalog ? 'catalog-primary-button' : 'ink-button-small'}
                 onClick={() => onSelectOffer({ selection: { source: 'catalog', offerId: offer.id }, preview: offer })}
               >
-                {canSendToGroup ? actionLabel : 'Save offer & create group'}
+                {actionLabel}
               </button>
             </div>;
           })}
@@ -265,36 +259,28 @@ export function DiscoveryPanel({
 
   </>;
 
-  return <div className="discovery-panel space-y-4">
-    <div className="discovery-header">
-      {headingLevel === 2 ? <h2 className="editorial-heading">{heading}</h2> : <h3 className="discovery-heading">{heading}</h3>}
-      <button type="button" className="text-button" onClick={() => setManualOpen(open => !open)}>
-        {manualOpen ? 'Hide manual entry' : 'Enter offer manually'}
-      </button>
+  return <div className={`discovery-panel${browseCatalog ? ' discovery-panel-catalog' : ''}`}>
+    <div className="discovery-toolbar">
+      {heading && (headingLevel === 2 ? <h2 className="editorial-heading">{heading}</h2> : <h3 className="discovery-heading">{heading}</h3>)}
+      {browseCatalog ? (
+        <div className="discovery-mode-switch" role="group" aria-label="Offer source">
+          <button type="button" aria-pressed={!manualOpen} className={!manualOpen ? 'mode-tab is-active' : 'mode-tab'} onClick={() => setManualOpen(false)}>Browse products</button>
+          <button type="button" aria-pressed={manualOpen} className={manualOpen ? 'mode-tab is-active' : 'mode-tab'} onClick={() => setManualOpen(true)}>Add manually</button>
+        </div>
+      ) : (
+        <button type="button" className="text-button" onClick={() => setManualOpen(open => !open)}>
+          {manualOpen ? 'Hide manual entry' : 'Enter offer manually'}
+        </button>
+      )}
     </div>
 
-    {hasGroupPicker && groups.length > 0 && (
-      <label className="group-target-label">
-        Send selected offer to group
-        <select
-          className="rounded border p-2"
-          value={selectedGroupId ?? ''}
-          onChange={event => onSelectedGroupChange?.(event.target.value)}
-        >
-          {groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
-        </select>
-      </label>
-    )}
-    {hasGroupPicker && groups.length === 0 && (
-      <p className="prompt-muted">Create or join a group in the Groups tab to send an offer for bargaining and splitting.</p>
-    )}
-
-    {browseCatalog ? <CatalogBrowser fallback={searchResults} onSelectOffer={onSelectOffer}
-      actionLabel={canSendToGroup ? actionLabel : 'Save offer & create group'} /> : searchResults}
+    {browseCatalog && !manualOpen ? <CatalogBrowser fallback={searchResults} onSelectOffer={onSelectOffer} onDemoCatalog={onDemoCatalog}
+      actionLabel={actionLabel} /> : !browseCatalog ? searchResults : null}
 
     {manualOpen && (
-      <form className="manual-offer-form space-y-3" onSubmit={submitManual}>
-        <h4 className="font-medium">Enter an offer manually (unverified estimate)</h4>
+      <form className="manual-offer-form" onSubmit={submitManual}>
+        <h3 className="discovery-heading">{browseCatalog ? 'Add an offer' : 'Enter an offer manually (unverified estimate)'}</h3>
+        <p className="prompt-muted">Add a price and retailer link. We can’t verify this estimate.</p>
         <label className="block">Title<input name="manualTitle" required maxLength={200} defaultValue={initialManual?.title ?? ''} placeholder="Compact microwave" /></label>
         <label className="block">Merchant<input name="manualMerchant" required maxLength={100} defaultValue={initialManual?.merchant ?? ''} placeholder="Store name" /></label>
         <label className="block">HTTPS product URL<input name="manualUrl" type="url" required maxLength={2048} defaultValue={initialManual?.url ?? ''} placeholder="https://merchant.example/item" /></label>
@@ -323,8 +309,8 @@ export function DiscoveryPanel({
             <label className="block">Tax ($)<input name="manualTaxCents" inputMode="decimal" required defaultValue={initialManual?.tax.status === 'known' ? formatDollars(initialManual.tax.cents) : ''} placeholder="0.00" /></label>
           )}
         </div>
-        <button type="submit" className="ink-button" disabled={manualBusy}>
-          {manualBusy ? 'Checking…' : canSendToGroup ? actionLabel : 'Save offer & create group'}
+        <button type="submit" className={browseCatalog ? 'catalog-primary-button' : 'ink-button'} disabled={manualBusy}>
+          {manualBusy ? 'Checking…' : actionLabel}
         </button>
       </form>
     )}
