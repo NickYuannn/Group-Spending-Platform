@@ -38,3 +38,35 @@ export function allocate(totalCents: number, participantIds: string[], allocatio
   }
   return ids.map(userId => ({ userId, amountCents: shares.get(userId)! }));
 }
+
+/** Returns remaining unallocated cents (negative if over-allocated). */
+export function unallocatedCents(totalCents: number, shares: readonly Share[]): number {
+  return totalCents - shares.reduce((sum, share) => sum + share.amountCents, 0);
+}
+
+/** Allows custom shares summing to <= totalCents during negotiation (never exceeding totalCents). */
+export function allocatePartial(totalCents: number, participantIds: string[], allocation: Allocation): { shares: Share[]; unallocatedCents: number } {
+  centsSchema.parse(totalCents);
+  const ids = participantIdsSchema.parse(participantIds).slice().sort((a, b) => {
+    const left = Array.from(a, char => char.codePointAt(0)!);
+    const right = Array.from(b, char => char.codePointAt(0)!);
+    for (let index = 0; index < Math.min(left.length, right.length); index++) {
+      if (left[index] !== right[index]) return left[index] - right[index];
+    }
+    return left.length - right.length;
+  });
+  const input = allocationSchema.parse(allocation);
+  if (input.mode === 'equal') {
+    return { shares: allocate(totalCents, ids, input), unallocatedCents: 0 };
+  }
+  const shares = new Map(input.shares.map(share => [share.userId, share.amountCents]));
+  if (shares.size !== input.shares.length || shares.size !== ids.length || ids.some(id => !shares.has(id))) {
+    throw new Error('Custom shares must match participants exactly');
+  }
+  const ordered = ids.map(userId => ({ userId, amountCents: shares.get(userId)! }));
+  const remaining = unallocatedCents(totalCents, ordered);
+  if (remaining < 0) {
+    throw new Error('Custom shares cannot exceed total cents');
+  }
+  return { shares: ordered, unallocatedCents: remaining };
+}

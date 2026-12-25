@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { allocate, MAX_CENTS } from './allocation.js';
+import { allocate, allocatePartial, MAX_CENTS, unallocatedCents } from './allocation.js';
 import { editProposalSchema, proposalDraftSchema } from './contracts.js';
 
 describe('integer-cent allocation', () => {
@@ -54,4 +54,24 @@ it('validates allocation on both create and edit contracts', () => {
     expect(schema.safeParse({ ...input, allocation: { mode: 'custom', shares: [{ userId: 'a', amountCents: 99 }] } }).success).toBe(false);
     expect(schema.safeParse({ ...input, totalCents: null, allocation: { mode: 'equal' } }).success).toBe(false);
   }
+});
+
+describe('partial negotiation allocation', () => {
+  it('allows custom shares summing below totalCents and rejects over-allocation', () => {
+    const partial = allocatePartial(10000, ['b', 'a'], {
+      mode: 'custom',
+      shares: [{ userId: 'b', amountCents: 1500 }, { userId: 'a', amountCents: 5000 }],
+    });
+    expect(partial.unallocatedCents).toBe(3500);
+    expect(partial.shares).toEqual([{ userId: 'a', amountCents: 5000 }, { userId: 'b', amountCents: 1500 }]);
+    expect(unallocatedCents(10000, partial.shares)).toBe(3500);
+    expect(() => allocatePartial(10000, ['a', 'b'], {
+      mode: 'custom',
+      shares: [{ userId: 'a', amountCents: 6000 }, { userId: 'b', amountCents: 5000 }],
+    })).toThrow();
+    expect(() => allocatePartial(10000, ['a', 'b'], {
+      mode: 'custom',
+      shares: [{ userId: 'a', amountCents: 5000 }],
+    })).toThrow();
+  });
 });

@@ -13,8 +13,8 @@ import { SplitChart, type SplitDatum } from './SplitChart.js';
 
 type Member = { id: string; name: string };
 type Share = { userId: string; amountCents: number };
-type Version = { version: number; item: string; budgetCents: number; requirements: string; productUrl: string | null; totalCents: number | null; participantIds: string[]; allocation: { mode: 'equal' | 'custom'; shares: Share[] } | null; buyerId?: string | null; offer?: ProductOfferSnapshot | null; approvals?: { userId: string }[]; responses?: { userId: string; type: string; amountCents: number | null }[] };
-type Detail = { proposal: PurchaseListItem; versions: Version[] };
+type Version = { version: number; item: string; budgetCents: number; requirements: string; productUrl: string | null; totalCents: number | null; unallocatedCents?: number | null; participantIds: string[]; allocation: { mode: 'equal' | 'custom'; shares: Share[] } | null; buyerId?: string | null; offer?: ProductOfferSnapshot | null; approvals?: { userId: string }[]; responses?: { userId: string; type: string; amountCents: number | null }[] };
+type Detail = { proposal: PurchaseListItem & { groupOwnerId?: string }; versions: Version[] };
 export type PendingOffer = SelectedOfferDraft & { nonce: string };
 
 export const cents = parseDollarCents;
@@ -432,7 +432,45 @@ export function Purchases({
 
         <div className="proposal-section split-legend-section">
           <p className="prompt-label">Split breakdown</p>
-          <SplitChart totalCents={version.totalCents} items={chartItems} />
+          <SplitChart totalCents={version.totalCents} items={chartItems} unallocatedCents={version.unallocatedCents ?? 0} />
+          {(version.unallocatedCents ?? 0) > 0 && (
+            <div className="unallocated-banner space-y-2">
+              <p className="prompt-muted" role="status">
+                <strong>${dollars(version.unallocatedCents)} unallocated</strong> — assign or pick up the remaining balance before approving.
+              </p>
+              {!proposalLocked && ['NEGOTIATING', 'APPROVED'].includes(detail.proposal.status) && version.participantIds.includes(userId) && (
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className="ink-button-small"
+                    disabled={busy}
+                    onClick={() => void mutate('claim', { amountCents: version.unallocatedCents })}
+                  >
+                    Pick up remaining (${dollars(version.unallocatedCents)})
+                  </button>
+                  <form
+                    className="inline-form"
+                    onSubmit={event => {
+                      event.preventDefault();
+                      const form = new FormData(event.currentTarget);
+                      try {
+                        const amount = cents(form.get('claimAmount'));
+                        if (amount === null || amount <= 0) throw new Error('Enter a positive dollar amount.');
+                        void mutate('claim', { amountCents: amount });
+                        event.currentTarget.reset();
+                      } catch (e) {
+                        setError(e instanceof Error ? e.message : 'Invalid amount.');
+                      }
+                    }}
+                  >
+                    <label className="sr-only" htmlFor="claim-partial-amount">Partial claim amount ($)</label>
+                    <input id="claim-partial-amount" name="claimAmount" inputMode="decimal" required placeholder="Partial ($)" />
+                    <button type="submit" className="ghost-button" disabled={busy}>Pick up amount</button>
+                  </form>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="proposal-section space-y-3">
@@ -443,6 +481,13 @@ export function Purchases({
               const share = version.allocation?.shares.find(s => s.userId === id)?.amountCents;
               const approved = version.approvals?.some(a => a.userId === id);
               const responses = version.responses?.filter(r => r.userId === id) ?? [];
+              const counteroffer = [...responses].reverse().find(r => r.type === 'counteroffer' && r.amountCents !== null);
+              const canAcceptCounteroffer = Boolean(
+                counteroffer
+                && detail.proposal.groupOwnerId === userId
+                && !proposalLocked
+                && ['NEGOTIATING', 'APPROVED'].includes(detail.proposal.status),
+              );
               return <li key={id} className="willingness-row">
                 <div className="person-identity">
                   <span className="member-avatar" aria-hidden="true">{Array.from(name.trim())[0]?.toLocaleUpperCase() ?? ''}</span>
@@ -454,6 +499,16 @@ export function Purchases({
                     </p>
                   </div>
                 </div>
+                {canAcceptCounteroffer && counteroffer && (
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    disabled={busy}
+                    onClick={() => void mutate('accept-counteroffer', { userId: id })}
+                  >
+                    Accept counteroffer (${dollars(counteroffer.amountCents)})
+                  </button>
+                )}
               </li>;
             })}
           </ul>
@@ -508,7 +563,7 @@ export function Purchases({
                 <button className="ghost-button" disabled={busy} onClick={() => setEditBase(detail)}>{detail.proposal.status === 'DRAFT' ? 'Edit draft' : 'Revise proposal'}</button>
                 {detail.proposal.status === 'DRAFT' && <button className="ink-button-small" disabled={busy} onClick={() => mutate('submit', {})}>Submit</button>}
                 {detail.proposal.status !== 'DRAFT' && version.participantIds.includes(userId) && <>
-                  <button className="ink-button-small" disabled={busy || !version.buyerId} onClick={() => mutate('approve', {})}>Approve this version and buyer</button>
+                  <button className="ink-button-small" disabled={busy || !version.buyerId || (version.unallocatedCents ?? 0) > 0} onClick={() => mutate('approve', {})}>Approve this version and buyer</button>
                   <button className="ghost-button" disabled={busy} onClick={() => mutate('respond', { type: 'decline' })}>Decline</button>
                 </>}
               </div>
@@ -823,15 +878,60 @@ function ProposalForm({
       }} /><span>{member.name}</span></label>)}</fieldset>
       {revision && <label className="block">Buyer<select name="buyer" defaultValue={initial?.buyerId ?? ''} required><option value="">Select a buyer</option>{activeMembers.map(member => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>}
       <label className="block">Split<select name="mode" value={mode} onChange={event => changeSplitMode(event.target.value as 'equal' | 'custom')}><option value="equal">Equal</option><option value="custom">Custom</option></select></label>
-      {mode === 'custom' && (
-        <div className="custom-split-panel space-y-2">
+      {mode === 'custom' && (() => {
+        const allSharesValid = activeMembers.every(member => tryParseCents(shareValues[member.id] ?? '') !== null);
+        const allocatedCents = activeMembers.reduce((sum, member) => sum + (tryParseCents(shareValues[member.id] ?? '') ?? 0), 0);
+        const diffCents = parsedTotalCents !== null ? parsedTotalCents - allocatedCents : null;
+        const canCoverRemaining = customUnit === 'amount' && parsedTotalCents !== null && diffCents !== null && diffCents > 0 && allSharesValid && activeMembers.length > 0;
+        const previewItems: SplitDatum[] = activeMembers.map(member => ({
+          userId: member.id,
+          label: member.name,
+          amountCents: tryParseCents(shareValues[member.id] ?? '') ?? 0,
+        }));
+        function coverRemaining(userId: string) {
+          if (!diffCents || diffCents <= 0) return;
+          const current = tryParseCents(shareValues[userId] ?? '');
+          if (current === null) return;
+          setSplitError('');
+          setSharesDirty(true);
+          setShareValues(prev => ({ ...prev, [userId]: dollars(current + diffCents) }));
+        }
+        function splitRemainingEqually() {
+          if (!diffCents || diffCents <= 0 || activeMembers.length === 0) return;
+          const extras = new Map(allocate(diffCents, activeMembers.map(m => m.id), { mode: 'equal' }).map(s => [s.userId, s.amountCents]));
+          setSplitError('');
+          setSharesDirty(true);
+          setShareValues(prev => {
+            const next = { ...prev };
+            for (const member of activeMembers) {
+              const current = tryParseCents(prev[member.id] ?? '');
+              if (current !== null) next[member.id] = dollars(current + (extras.get(member.id) ?? 0));
+            }
+            return next;
+          });
+        }
+        return (
+        <div className="custom-split-panel space-y-3">
           <div className="row-actions">
             <div className="discovery-mode-switch" role="group" aria-label="Custom split input mode">
               <button type="button" aria-pressed={customUnit === 'amount'} className={customUnit === 'amount' ? 'mode-tab is-active' : 'mode-tab'} onClick={() => changeCustomUnit('amount')}>Amount ($)</button>
               <button type="button" aria-pressed={customUnit === 'percent'} className={customUnit === 'percent' ? 'mode-tab is-active' : 'mode-tab'} onClick={() => changeCustomUnit('percent')}>Percent (%)</button>
             </div>
             <button type="button" className="text-button" onClick={resetToEqual}>Reset to equal</button>
+            {canCoverRemaining && (
+              <button type="button" className="text-button" onClick={splitRemainingEqually}>Split remaining equally</button>
+            )}
           </div>
+          {parsedTotalCents !== null && parsedTotalCents > 0 && activeMembers.length > 0 && (
+            <div className="custom-split-preview">
+              <SplitChart
+                totalCents={parsedTotalCents}
+                items={previewItems}
+                unallocatedCents={diffCents !== null && diffCents > 0 ? diffCents : 0}
+                showStatuses={false}
+              />
+            </div>
+          )}
           {activeMembers.map(member => {
             const shareValue = shareValues[member.id] ?? '';
             const shareCents = tryParseCents(shareValue);
@@ -841,7 +941,19 @@ function ProposalForm({
               {customUnit === 'amount' ? (
                 <>
                   <label className="block">{member.name} share ($)<input name={`share-${member.id}`} inputMode="decimal" value={shareValue} required={!!totalText.trim()} onChange={event => handleShareChange(member.id, event.target.value)} /></label>
-                  <output className="custom-split-indicator" aria-label={`${member.name} percentage`}>{pctLabel}</output>
+                  <div className="custom-split-trailing">
+                    {canCoverRemaining && (
+                      <button
+                        type="button"
+                        className="custom-split-cover"
+                        aria-label={`Cover remaining for ${member.name}`}
+                        onClick={() => coverRemaining(member.id)}
+                      >
+                        +${dollars(diffCents)}
+                      </button>
+                    )}
+                    <output className="custom-split-indicator" aria-label={`${member.name} percentage`}>{pctLabel}</output>
+                  </div>
                 </>
               ) : (
                 <>
@@ -853,10 +965,7 @@ function ProposalForm({
             </div>;
           })}
           {parsedTotalCents !== null && activeMembers.length > 0 && (() => {
-            const allSharesValid = activeMembers.every(member => tryParseCents(shareValues[member.id] ?? '') !== null);
             const allPercentsValid = customUnit !== 'percent' || activeMembers.every(member => tryParseBps(percentValues[member.id] ?? '') !== null);
-            const allocatedCents = activeMembers.reduce((sum, member) => sum + (tryParseCents(shareValues[member.id] ?? '') ?? 0), 0);
-            const diffCents = parsedTotalCents - allocatedCents;
             const summaryPct = formatSharePercent(allocatedCents, parsedTotalCents);
             const percentSum = customUnit === 'percent'
               ? activeMembers.reduce((sum, member) => sum + (tryParseBps(percentValues[member.id] ?? '') ?? 0), 0)
@@ -870,13 +979,14 @@ function ProposalForm({
                   ? 'Enter a valid amount for every participant.'
                   : diffCents === 0
                     ? `Allocated: $${dollars(allocatedCents)} / $${dollars(parsedTotalCents)} (${summaryPct})`
-                    : diffCents > 0
+                    : (diffCents ?? 0) > 0
                       ? `Allocated: $${dollars(allocatedCents)} / $${dollars(parsedTotalCents)} (${summaryPct}) · $${dollars(diffCents)} remaining`
-                      : `Allocated: $${dollars(allocatedCents)} / $${dollars(parsedTotalCents)} (${summaryPct}) · $${dollars(-diffCents)} over`;
+                      : `Allocated: $${dollars(allocatedCents)} / $${dollars(parsedTotalCents)} (${summaryPct}) · $${dollars(-(diffCents ?? 0))} over`;
             return <p className={balanced ? 'status-approved' : 'prompt-muted'} aria-live="polite">{statusText}</p>;
           })()}
         </div>
-      )}
+        );
+      })()}
       {splitError && <p role="alert" className="error-text">{splitError}</p>}
       <div className="row-actions"><button className="ink-button" disabled={busy || saveDisabled}>Save</button><button type="button" className="text-button" disabled={busy} onClick={onCancel}>Cancel</button></div>
     </form>

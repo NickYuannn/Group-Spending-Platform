@@ -36,6 +36,14 @@ export const decisionSchema = z.discriminatedUnion('type', [
   z.object({ expectedVersion: z.number().int().min(1), type: z.literal('counteroffer'), amountCents: cents }).strict(),
   z.object({ expectedVersion: z.number().int().min(1), type: z.literal('decline') }).strict(),
 ]);
+export const claimRemainingSchema = z.object({
+  expectedVersion: z.number().int().min(1).max(2147483646),
+  amountCents: cents.min(1).optional(),
+}).strict();
+export const acceptCounterofferSchema = z.object({
+  expectedVersion: z.number().int().min(1).max(2147483646),
+  userId: z.string().min(1).max(128),
+}).strict();
 export const friendRequestSchema = z.object({ email: z.email().trim().toLowerCase().max(254) }).strict();
 export const directInviteSchema = z.object({ inviteeId: z.string().min(1).max(128) }).strict();
 export const respondInviteSchema = z.object({ action: z.enum(['accept', 'decline']) }).strict();
