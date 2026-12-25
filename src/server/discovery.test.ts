@@ -1,3 +1,4 @@
+import { buildSyntheticCatalog } from './syntheticCatalog.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -101,9 +102,12 @@ describe('discovery API', () => {
     const app = buildApp(auth, 'http://localhost:5173', undefined, new DiscoveryService(provider, 3000, now));
     try {
       expect((await app.inject('/api/discovery?q=microwave')).statusCode).toBe(401);
+      expect((await app.inject('/api/discovery/catalog')).statusCode).toBe(401);
       expect((await app.inject({ method: 'POST', url: '/api/discovery/manual', payload: manual })).statusCode).toBe(401);
       getSession.mockResolvedValue({ user: { id: 'fixture-user' } });
       expect((await app.inject('/api/discovery?q=')).statusCode).toBe(400);
+      expect((await app.inject('/api/discovery/catalog?page=0')).statusCode).toBe(400);
+      expect((await app.inject('/api/discovery/catalog')).json()).toEqual({ catalog: null });
       const limited = await app.inject('/api/discovery?q=microwave');
       expect(limited.json()).toMatchObject({ status: 'rate_limited', offers: [], manualFallback: true });
       expect(limited.headers['retry-after']).toBe('12');
@@ -115,6 +119,41 @@ describe('discovery API', () => {
       expect(result.json().offer).toMatchObject({ ...manual, provenance: { kind: 'manual', verified: false } });
     } finally { await app.close(); }
   });
+  it('browses products without a query and filters before sorting and pagination', async () => {
+    const auth = { api: { getSession: async () => ({ user: { id: 'fixture-user' } }) } } as unknown as Auth;
+    const clock = () => new Date('2026-12-24T12:00:00.000Z');
+    const service = new DiscoveryService(catalogProvider(buildSyntheticCatalog().catalog), 3000, clock);
+    const app = buildApp(auth, undefined, undefined, service);
+    try {
+      const browse = async (query = '') => {
+        const response = await app.inject('/api/discovery/catalog' + query);
+        expect(response.statusCode).toBe(200);
+        return response.json<{ catalog: import('../shared/discovery.js').CatalogBrowseResult }>().catalog;
+      };
+      const first = await browse();
+      const next = await browse('?page=2');
+      expect(first).toMatchObject({ total: 300, page: 1, pageCount: 25 });
+      expect(first.products).toHaveLength(12);
+      expect(next.products.every(item => !first.products.some(other => other.product.id === item.product.id))).toBe(true);
+      const filtered = await browse('?category=electronics&availability=limited&sort=price-high');
+      expect(filtered.total).toBeGreaterThan(0);
+      expect(filtered.total).toBeLessThanOrEqual(50);
+      const prices = filtered.products.map(item => {
+        expect(item.product.category).toBe('electronics');
+        expect(item.offers.length).toBeGreaterThanOrEqual(2);
+        expect(item.fromPriceCents).toBe(Math.min(...item.offers.filter(offer => offer.availability === 'limited').map(offer => offer.priceCents)));
+        return item.fromPriceCents;
+      });
+      expect(prices).toEqual([...prices].sort((a, b) => b - a));
+      const search = await browse('?q=Luma%20compact%20headphones');
+      expect(search.total).toBeGreaterThan(0);
+      expect(search.products.every(item => item.title.toLowerCase().includes('headphones'))).toBe(true);
+      const selected = search.products[0].offers[0];
+      expect(await service.resolveCatalogOffer(selected.id)).toMatchObject({ status: 'ok', offer: { id: selected.id, priceCents: selected.priceCents } });
+      expect(await browse('?q=no-such-product&page=5')).toEqual({ total: 0, page: 1, pageCount: 0, products: [] });
+    } finally { await app.close(); }
+  });
+
   it('serves sourced offers through the registered application route', async () => {
     const auth = { api: { getSession: async () => ({ user: { id: 'fixture-user' } }) } } as unknown as Auth;
     const app = buildApp(auth, undefined, undefined, new DiscoveryService(catalogProvider(catalog), 3000, now));

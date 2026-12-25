@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { expect, test, type Browser } from '@playwright/test';
+import { expect, test, type Browser, type Page } from '@playwright/test';
 
-async function register(browser: Browser, name: string, run: string) {
+async function register(browser: Browser, name: string, run: string, beforeNavigation?: (page: Page) => Promise<void>) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const page = await context.newPage();
+  await beforeNavigation?.(page);
   await page.goto('/');
   await page.getByRole('button', { name: 'Create an account' }).click();
   await page.getByLabel('Name', { exact: true }).fill(name);
@@ -113,5 +114,59 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
     await expect(alice.getByText(/Version 3 ·/)).toBeVisible();
   } finally {
     await Promise.all([aliceReg.context.close(), bobReg.context.close()]);
+  }
+});
+
+test('browses the demo catalog and sends a compared offer into a group proposal', async ({ browser }) => {
+  const { DiscoveryService, catalogProvider } = await import('../src/server/discovery.js');
+  const { buildSyntheticCatalog } = await import('../src/server/syntheticCatalog.js');
+  const { catalogBrowseSchema } = await import('../src/shared/discovery.js');
+  const service = new DiscoveryService(catalogProvider(buildSyntheticCatalog().catalog), 3000, () => new Date('2026-12-24T12:00:00.000Z'));
+  const { page, context } = await register(browser, 'CatalogTester', randomUUID(), async page => {
+    // Install the fixture before authentication mounts the Discover panel.
+    await page.route(url => url.pathname === '/api/discovery/catalog', async route => {
+      const filters = catalogBrowseSchema.parse(Object.fromEntries(new URL(route.request().url()).searchParams));
+      await route.fulfill({ json: { catalog: service.browse(filters) } });
+    });
+  });
+  try {
+    await page.getByRole('button', { name: 'New group', exact: true }).click();
+    await page.getByLabel('Group name').fill('Catalog group');
+    await page.getByRole('button', { name: 'Create group' }).click();
+    await expect(page.getByRole('heading', { name: 'Catalog group' })).toBeVisible();
+    await page.getByRole('tab', { name: 'Discover' }).click();
+
+    const catalog = page.getByRole('region', { name: 'Demo catalog' });
+    await expect(catalog.getByRole('status')).toContainText('300 demo products');
+    await catalog.getByLabel('Category', { exact: true }).selectOption('electronics');
+    await expect(catalog.getByRole('status')).toContainText('50 demo products');
+    await catalog.getByRole('button', { name: 'Next' }).click();
+    await expect(catalog.getByRole('status')).toContainText('Page 2 of 5');
+    await catalog.getByLabel('Sort by').selectOption('price-high');
+    await expect(catalog.getByRole('status')).toContainText('Page 1 of 5');
+    await catalog.getByLabel('Simulated availability').selectOption('limited');
+    await expect(catalog.getByRole('button', { name: 'Next' })).toBeVisible();
+
+    await catalog.getByLabel('Search products').fill('no-such-product');
+    await catalog.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect(catalog.getByText('No demo products match these filters.')).toBeVisible();
+    await catalog.getByRole('button', { name: 'Clear filters' }).click();
+    await expect(catalog.getByRole('status')).toContainText('300 demo products');
+    const product = catalog.locator('.catalog-product-title').first();
+    const title = (await product.textContent())!;
+    await expect.poll(() => catalog.locator('.catalog-product img').first().evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+    await product.click();
+    await expect(catalog.getByRole('heading', { name: title, exact: true })).toBeFocused();
+    const comparison = catalog.getByRole('region', { name: 'Compare simulated offers' });
+    await expect(comparison.getByRole('button', { name: 'Send to group' }).nth(1)).toBeVisible();
+    await expect(comparison.getByRole('link')).toHaveCount(0);
+    await expect(comparison.getByText(/Simulated availability/).first()).toBeVisible();
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+
+    await comparison.getByRole('button', { name: 'Send to group' }).first().click();
+    await expect(page.getByLabel('Item', { exact: true })).toHaveValue(title);
+    await expect(page.getByRole('tabpanel', { name: 'Groups' }).getByText(/Simulated offer/)).toBeVisible();
+  } finally {
+    await context.close();
   }
 });

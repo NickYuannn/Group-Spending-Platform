@@ -1,7 +1,11 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { compareOfferToCriteria, formatBudgetFit } from '../shared/compare.js';
-import { knownOfferSubtotalCents, type Fee, type ManualOffer, type OfferSelection, type ProductOffer } from '../shared/discovery.js';
+import { isDemoOffer, type Fee, type ManualOffer, type OfferSelection, type ProductOffer } from '../shared/discovery.js';
+import { CatalogBrowser } from './CatalogBrowser.js';
+import { formatDollars, formatFee, OfferSummary } from './OfferSummary.js';
 import { createLatestOnly } from './latest.js';
+
+export { describeOfferTotal, formatDollars, formatFee, OfferSummary } from './OfferSummary.js';
 
 export type DiscoveryResponse = {
   status: 'ok' | 'unconfigured' | 'timeout' | 'rate_limited' | 'unavailable';
@@ -18,21 +22,6 @@ export function parseDollarCents(value: FormDataEntryValue | null, optional = fa
   const amount = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
   if (!Number.isSafeInteger(amount) || amount > 2147483647) throw new Error('Amount is too large.');
   return amount;
-}
-
-export function formatDollars(value: number | null | undefined): string {
-  return value == null ? '' : (value / 100).toFixed(2);
-}
-
-export function formatFee(label: string, fee: Fee): string {
-  return fee.status === 'known' ? `${label}: $${formatDollars(fee.cents)}` : `${label}: Unknown`;
-}
-
-export function describeOfferTotal(offer: Pick<ManualOffer, 'priceCents' | 'shipping' | 'tax'>): string {
-  const { knownCents, hasUnknownFees, allInCents } = knownOfferSubtotalCents(offer);
-  if (allInCents !== null) return `Estimated all-in: $${formatDollars(allInCents)}`;
-  if (hasUnknownFees) return `Known subtotal: $${formatDollars(knownCents)} (not an all-in total — includes unknown fees)`;
-  return `Known subtotal: $${formatDollars(knownCents)} (exceeds supported USD limit)`;
 }
 
 export function buildManualOfferPayload(form: FormData): ManualOffer {
@@ -72,26 +61,12 @@ export function statusMessage(result: DiscoveryResponse): string | null {
   }
 }
 
-export function OfferSummary({ offer, compact = false }: { offer: ProductOffer; compact?: boolean }) {
-  const kindLabel = offer.provenance.kind === 'catalog' ? 'Catalog' : 'User-entered estimate';
-  return <div className={compact ? 'offer-card offer-card-compact' : 'offer-card'}>
-    <div className="offer-card-header">
-      <p className="offer-title">{offer.title}</p>
-      <p className="offer-price">${formatDollars(offer.priceCents)}</p>
-    </div>
-    <p className="offer-meta">{offer.merchant} · {formatFee('Shipping', offer.shipping)} · {formatFee('Tax', offer.tax)}</p>
-    <p className="offer-meta">{describeOfferTotal(offer)}</p>
-    <p className="offer-provenance">{kindLabel} · Unverified · Source: {offer.provenance.sourceName}</p>
-    <p className="offer-meta">Observed: {new Date(offer.observedAt).toLocaleString()} · Retrieved: {new Date(offer.retrievedAt).toLocaleString()}</p>
-    <a className="offer-link underline" href={offer.url} target="_blank" rel="noreferrer">Open merchant page</a>
-  </div>;
-}
-
 export type SelectedOfferDraft = { selection: OfferSelection; preview: ProductOffer };
 
 export function DiscoveryPanel({
   heading = 'Find a product',
   headingLevel = 3,
+  browseCatalog = false,
   actionLabel = 'Use this offer',
   onSelectOffer,
   defaultManualOpen = false,
@@ -102,6 +77,7 @@ export function DiscoveryPanel({
 }: {
   heading?: string;
   headingLevel?: 2 | 3;
+  browseCatalog?: boolean;
   actionLabel?: string;
   onSelectOffer: (chosen: SelectedOfferDraft) => void;
   defaultManualOpen?: boolean;
@@ -188,14 +164,7 @@ export function DiscoveryPanel({
     catch { compareBudgetInvalid = true; }
   }
 
-  return <div className="discovery-panel space-y-4">
-    <div className="discovery-header">
-      {headingLevel === 2 ? <h2 className="editorial-heading">{heading}</h2> : <h3 className="discovery-heading">{heading}</h3>}
-      <button type="button" className="text-button" onClick={() => setManualOpen(open => !open)}>
-        {manualOpen ? 'Hide manual entry' : 'Enter offer manually'}
-      </button>
-    </div>
-
+  const searchResults = <>
     <form className="discovery-search-form flex flex-wrap gap-2" onSubmit={search}>
       <label className="sr-only" htmlFor={searchInputId}>Search products</label>
       <input
@@ -210,22 +179,6 @@ export function DiscoveryPanel({
         {searching ? 'Searching…' : 'Search'}
       </button>
     </form>
-
-    {hasGroupPicker && groups.length > 0 && (
-      <label className="group-target-label">
-        Send selected offer to group
-        <select
-          className="rounded border p-2"
-          value={selectedGroupId ?? ''}
-          onChange={event => onSelectedGroupChange?.(event.target.value)}
-        >
-          {groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
-        </select>
-      </label>
-    )}
-    {hasGroupPicker && groups.length === 0 && (
-      <p className="prompt-muted">Create or join a group in the Groups tab to send an offer for bargaining and splitting.</p>
-    )}
 
     {notice && <p className="status-banner" role="status">{notice}</p>}
 
@@ -283,7 +236,7 @@ export function DiscoveryPanel({
             return <div key={offer.id} className="compare-column space-y-2">
               <p className="offer-title">{offer.title}</p>
               <p className="offer-meta">{offer.merchant}</p>
-              <p className="offer-price">${formatDollars(offer.priceCents)}</p>
+              <p className="offer-price">{isDemoOffer(offer) && 'Demo price '}${formatDollars(offer.priceCents)}</p>
               <p className="offer-meta">{formatFee('Shipping', offer.shipping)} · {formatFee('Tax', offer.tax)}</p>
               <p className="compare-fit">{formatBudgetFit(cmp.budgetFit)}</p>
               <p className={cmp.freshness.stale ? 'offer-provenance' : 'offer-meta'}>{cmp.freshness.label}</p>
@@ -306,9 +259,38 @@ export function DiscoveryPanel({
       </section>
     )}
 
-    {result && result.offers.length > 0 && (
+    {result?.offers.some(offer => !isDemoOffer(offer)) && (
       <p className="prompt-muted">Recheck price, availability, shipping, and tax with the merchant before approving.</p>
     )}
+
+  </>;
+
+  return <div className="discovery-panel space-y-4">
+    <div className="discovery-header">
+      {headingLevel === 2 ? <h2 className="editorial-heading">{heading}</h2> : <h3 className="discovery-heading">{heading}</h3>}
+      <button type="button" className="text-button" onClick={() => setManualOpen(open => !open)}>
+        {manualOpen ? 'Hide manual entry' : 'Enter offer manually'}
+      </button>
+    </div>
+
+    {hasGroupPicker && groups.length > 0 && (
+      <label className="group-target-label">
+        Send selected offer to group
+        <select
+          className="rounded border p-2"
+          value={selectedGroupId ?? ''}
+          onChange={event => onSelectedGroupChange?.(event.target.value)}
+        >
+          {groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
+        </select>
+      </label>
+    )}
+    {hasGroupPicker && groups.length === 0 && (
+      <p className="prompt-muted">Create or join a group in the Groups tab to send an offer for bargaining and splitting.</p>
+    )}
+
+    {browseCatalog ? <CatalogBrowser fallback={searchResults} onSelectOffer={onSelectOffer}
+      actionLabel={canSendToGroup ? actionLabel : 'Save offer & create group'} /> : searchResults}
 
     {manualOpen && (
       <form className="manual-offer-form space-y-3" onSubmit={submitManual}>

@@ -60,6 +60,7 @@ export function CheckoutAndSettlementPanel({
   members,
   userId,
   isParticipant,
+  demoOffer = false,
   active,
   onStatusChange,
 }: {
@@ -69,6 +70,7 @@ export function CheckoutAndSettlementPanel({
   members: Member[];
   userId: string;
   isParticipant: boolean;
+  demoOffer?: boolean;
   active: boolean;
   onStatusChange?: () => Promise<void> | void;
 }) {
@@ -304,7 +306,7 @@ export function CheckoutAndSettlementPanel({
               </div>
             </dl>
 
-            {isBuyer && checkout.mode === 'pilot' && checkout.status === 'CHECKOUT_OPENED' && checkout.merchantUrl && (
+            {!demoOffer && isBuyer && checkout.mode === 'pilot' && checkout.status === 'CHECKOUT_OPENED' && checkout.merchantUrl && (
               <div className="prompt-muted">
                 {checkout.affiliateLink && (
                   <p id={'affiliate-disclosure-' + proposalId}>{checkout.affiliateLink.disclosure}</p>
@@ -323,7 +325,8 @@ export function CheckoutAndSettlementPanel({
               </div>
             )}
 
-            {isBuyer && checkout.canOpenPilot && (
+            {demoOffer && isBuyer && checkout.status === 'APPROVED' && <p className="cp-notice">Demo offer. Use simulated checkout after sandbox funding.</p>}
+            {!demoOffer && isBuyer && checkout.canOpenPilot && (
               <div className="cp-actions">
                 <button type="button" className="ghost-button" disabled={busy} onClick={() => void openCheckout('pilot')}>
                   Start pilot checkout (unverified funds)
@@ -339,7 +342,7 @@ export function CheckoutAndSettlementPanel({
               </div>
             )}
 
-            {isBuyer && (checkout.status === 'CHECKOUT_OPENED' || (checkout.status === 'READY_FOR_CHECKOUT' && checkout.mode === 'sandbox')) && (
+            {isBuyer && (!demoOffer || checkout.mode === 'sandbox') && (checkout.status === 'CHECKOUT_OPENED' || (checkout.status === 'READY_FOR_CHECKOUT' && checkout.mode === 'sandbox')) && (
               <form className="cp-form" onSubmit={e => void confirmPurchase(e, checkout.mode ?? 'sandbox')}>
                 <p className="prompt-label">Confirm final purchase ({checkout.mode === 'sandbox' ? 'simulated' : 'pilot report'})</p>
                 <label className="block">

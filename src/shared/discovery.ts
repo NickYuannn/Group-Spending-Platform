@@ -72,6 +72,14 @@ export const catalogSchema = z.object({
   }
 });
 export const searchSchema = z.object({ q: z.string().trim().min(1).max(200) }).strict();
+export const catalogBrowseSchema = z.object({
+  q: z.string().trim().max(200).default(''),
+  category: catalogProductSchema.shape.category.optional(),
+  availability: catalogAvailabilitySchema.optional(),
+  sort: z.enum(['name', 'price-low', 'price-high']).default('name'),
+  page: z.coerce.number().int().min(1).max(10000).default(1),
+}).strict();
+export type CatalogBrowseQuery = z.infer<typeof catalogBrowseSchema>;
 export type Fee = z.infer<typeof feeSchema>;
 export type ManualOffer = z.infer<typeof manualOfferSchema>;
 export type OfferSelection = z.infer<typeof offerSelectionSchema>;
@@ -84,6 +92,33 @@ export type ProductOffer = z.infer<typeof manualOfferSchema> & {
   product?: CatalogProduct; listPriceCents?: number; discountPercent?: number; availability?: z.infer<typeof catalogAvailabilitySchema>;
 };
 export type ProductOfferSnapshot = ProductOffer & { externalId?: string | null };
+
+export type CatalogBrowseResult = {
+  products: { product: CatalogProduct; title: string; fromPriceCents: number; offers: ProductOffer[] }[];
+  page: number;
+  pageCount: number;
+  total: number;
+};
+
+export const SYNTHETIC_RETAILERS = [
+  { id: 'northstar', name: 'Northstar Market' },
+  { id: 'juniper', name: 'Juniper Supply' },
+  { id: 'fieldnote', name: 'Fieldnote Goods' },
+  { id: 'hearth', name: 'Hearth & Hike' },
+  { id: 'pixel', name: 'Pixel Harbor Shop' },
+  { id: 'common', name: 'Common Room Store' },
+] as const;
+
+export function isDemoMerchantUrl(value: string | null, kind?: string | null): boolean {
+  const domain = value ? URL.parse(value)?.hostname.replace(/\.$/, '') : undefined;
+  if (!domain) return false;
+  if (SYNTHETIC_RETAILERS.some(retailer => domain === retailer.id + '.example')) return true;
+  return kind === 'catalog' && (domain === 'example' || domain.endsWith('.example'));
+}
+
+export function isDemoOffer(offer: ProductOffer): boolean {
+  return isDemoMerchantUrl(offer.url, offer.provenance.kind);
+}
 
 /** Computes the known subtotal without ever treating unknown fees as zero. */
 export function knownOfferSubtotalCents(offer: Pick<ManualOffer, 'priceCents' | 'shipping' | 'tax'>): {

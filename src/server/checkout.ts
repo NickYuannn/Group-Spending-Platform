@@ -14,6 +14,7 @@ import {
   type CheckoutSummary,
   type PurchaseRecordView,
 } from '../shared/checkout.js';
+import { isDemoMerchantUrl } from '../shared/discovery.js';
 import { idParamsSchema } from '../shared/contracts.js';
 import { deriveFundingSummary } from '../shared/sandbox.js';
 import { recordAnalyticsEvent } from './analytics.js';
@@ -47,6 +48,7 @@ type VersionRow = {
   totalCents: number | null;
   buyerId: string | null;
   offerId: string | null;
+  demoMerchant: boolean;
   shares: { userId: string; amountCents: number }[];
 };
 
@@ -133,9 +135,11 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
 
   async function loadCurrentVersion(client: PoolClient, proposalId: string, version: number): Promise<VersionRow | null> {
     const res = await client.query(
-      `SELECT id, version, item, "budgetCents", requirements, "productUrl", "totalCents", "buyerId", "offerId"
-       FROM "proposal_version"
-       WHERE "proposalId" = $1 AND version = $2`,
+      `SELECT v.id, v.version, v.item, v."budgetCents", v.requirements, v."productUrl", v."totalCents", v."buyerId",
+              v."offerId", o."provenanceKind"
+       FROM "proposal_version" v
+       LEFT JOIN "product_offer" o ON o.id = v."offerId"
+       WHERE v."proposalId" = $1 AND v.version = $2`,
       [proposalId, version],
     );
     if (!res.rowCount) return null;
@@ -154,6 +158,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
       totalCents: row.totalCents as number | null,
       buyerId: row.buyerId as string | null,
       offerId: row.offerId as string | null,
+      demoMerchant: isDemoMerchantUrl(row.productUrl, row.provenanceKind),
       shares: participants.rows.map(p => ({ userId: p.userId, amountCents: p.amountCents ?? -1 })),
     };
   }
@@ -220,12 +225,12 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
     const mode = record?.mode ?? proposal.mode ?? null;
     const sandboxEligible = await isSandboxCheckoutEligible(client, proposal, version);
     const sandboxReady = proposal.status === 'READY_FOR_CHECKOUT' && sandboxEligible;
-    const merchantUrl = isValidMerchantUrl(version.productUrl) ? version.productUrl : null;
+    const merchantUrl = !version.demoMerchant && isValidMerchantUrl(version.productUrl) ? version.productUrl : null;
     const affiliate = merchantUrl && version.buyerId === userId && mode === 'pilot' && proposal.status === 'CHECKOUT_OPENED'
       ? resolveAffiliateLink(merchantUrl, programs)
       : null;
     const canOpenPilot = proposal.status === 'APPROVED' && !!version.buyerId && version.totalCents !== null && merchantUrl !== null;
-    const canOpenSandbox = sandboxReady && !!version.buyerId && version.totalCents !== null && merchantUrl !== null;
+    const canOpenSandbox = sandboxReady && !!version.buyerId && version.totalCents !== null && isValidMerchantUrl(version.productUrl);
     const isSimulated = mode === 'sandbox' || (mode === null && proposal.status === 'READY_FOR_CHECKOUT');
     // Pilot mode MUST NEVER claim verified funds.
     const verifiedFunds = mode === 'sandbox' ? sandboxEligible : false;
@@ -310,6 +315,11 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
       if (version.totalCents === null || !isValidMerchantUrl(version.productUrl)) {
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Approved total and valid HTTP(S) merchant link are required' });
+      }
+
+      if (input.data.mode === 'pilot' && version.demoMerchant) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Demo offers are only eligible for simulated checkout' });
       }
 
       const openHash = hashIdempotencyPayload({
@@ -494,6 +504,11 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         const summary = await buildCheckoutSummary(client, proposal, version, userId);
         await client.query('COMMIT');
         return reply.code(200).send(summary);
+      }
+
+      if (input.data.mode === 'pilot' && version.demoMerchant) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Demo offers are only eligible for simulated checkout' });
       }
 
       if (input.data.mode === 'sandbox') {

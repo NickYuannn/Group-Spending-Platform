@@ -1,3 +1,4 @@
+import { SYNTHETIC_RETAILERS as RETAILERS } from '../shared/discovery.js';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
@@ -13,15 +14,6 @@ const CATEGORIES = [
   { id: 'household-essentials', label: 'Household essentials', brands: ['Plain Day', 'Tidy Harbor', 'Morrow Home', 'Clear Brook', 'Everroom', 'Good Fold'], kinds: ['laundry hamper', 'storage tote', 'floor lamp', 'air purifier', 'cleaning set'], styles: ['stackable', 'quiet', 'reusable', 'soft-sided', 'compact', 'adjustable', 'washable', 'low-profile', 'refillable', 'everyday'], low: 700, high: 18000 },
   { id: 'gaming', label: 'Gaming', brands: ['Pixel Harbor', 'Arcwell', 'Lantern Quest', 'Playfield Works', 'Cloud Key', 'Sidecar Studio'], kinds: ['controller', 'headset', 'desk mat', 'capture light', 'charging dock'], styles: ['wireless', 'low-latency', 'ergonomic', 'portable', 'quiet-key', 'multi-device', 'folding', 'soft-touch', 'compact', 'everyday'], low: 1900, high: 72000 },
   { id: 'outdoor-equipment', label: 'Outdoor equipment', brands: ['Pine & Path', 'Far Field', 'Camp Common', 'Trail Quiet', 'Open Sky Supply', 'Mossline'], kinds: ['camp lantern', 'day pack', 'sleeping pad', 'cook set', 'folding chair'], styles: ['lightweight', 'weather-ready', 'packable', 'insulated', 'rechargeable', 'two-person', 'compact', 'quick-dry', 'adjustable', 'everyday'], low: 1500, high: 82000 },
-] as const;
-
-const RETAILERS = [
-  { id: 'northstar', name: 'Northstar Market' },
-  { id: 'juniper', name: 'Juniper Supply' },
-  { id: 'fieldnote', name: 'Fieldnote Goods' },
-  { id: 'hearth', name: 'Hearth & Hike' },
-  { id: 'pixel', name: 'Pixel Harbor Shop' },
-  { id: 'common', name: 'Common Room Store' },
 ] as const;
 
 function hash(value: string) {

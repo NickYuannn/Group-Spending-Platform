@@ -620,3 +620,32 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
 }
+
+.catalog-browser { display: grid; gap: 16px; min-width: 0; }
+.catalog-filters, .catalog-grid, .catalog-detail { display: grid; gap: 14px; min-width: 0; }
+.catalog-filters { grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr)); }
+.catalog-filters label { font-size: 13px; font-weight: 600; min-width: 0; }
+.catalog-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr));
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.catalog-product { display: grid; align-content: start; position: relative; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.catalog-product:hover, .catalog-product:focus-within { border-color: var(--blue, var(--plum)); }
+.catalog-product img, .catalog-detail img { width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: contain; background: var(--bg); border-radius: 9px; }
+.catalog-product-copy { display: grid; gap: 5px; padding: 12px; }
+.catalog-product-title { color: var(--blue, var(--plum)); text-align: left; font-weight: 650; overflow-wrap: anywhere; }
+.catalog-product-title::after { content: ''; position: absolute; inset: 0; }
+.catalog-back { justify-self: start; }
+.catalog-detail { grid-template-columns: minmax(0, 200px) minmax(0, 1fr); align-items: start; }
+.catalog-detail h3 { margin-block: 4px 8px; }
+.catalog-specs { display: grid; gap: 6px; margin-top: 12px; font-size: 13px; }
+.catalog-specs div { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; border-top: 1px solid var(--line); padding-top: 6px; }
+.catalog-specs dt { color: var(--muted); }
+.catalog-offer { display: grid; align-content: space-between; gap: 12px; }
+.catalog-offer button { justify-self: start; white-space: normal; }
+@media (max-width: 540px) {
+  .catalog-detail { grid-template-columns: minmax(0, 1fr); }
+  .catalog-detail img { max-width: 200px; }
+}
