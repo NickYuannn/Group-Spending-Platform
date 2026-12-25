@@ -20,6 +20,7 @@ export function SocialPanel({
   const [groupInvites, setGroupInvites] = useState<IncomingGroupInvite[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [inviteFilter, setInviteFilter] = useState<'all' | 'groups' | 'friends'>('all');
   const [notice, setNotice] = useState('');
   const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
@@ -128,48 +129,78 @@ export function SocialPanel({
     {error && <p className="error-text" role="alert">{error}</p>}
 
     {loading ? <p className="prompt-muted">Loading people…</p> : <>
-      {groupInvites.length > 0 && (
-        <div className="prompt-card space-y-3">
-          <p className="prompt-label">Group invitations</p>
-          <ul className="person-list">
-            {groupInvites.map(invite => (
-              <li key={invite.id} className="person-row">
-                <div className="person-identity">
-                  <span className="member-avatar" aria-hidden="true">{Array.from(invite.inviterName.trim())[0]?.toLocaleUpperCase() ?? ''}</span>
-                  <div>
-                    <p className="person-name">{invite.groupName}</p>
-                    <p className="prompt-muted">Invited by {invite.inviterName}</p>
-                  </div>
-                </div>
-                <div className="row-actions">
-                  <button type="button" className="ink-button-small" disabled={busy} onClick={() => respondGroupInvite(invite, 'accept')}>Accept</button>
-                  <button type="button" className="text-button" disabled={busy} onClick={() => respondGroupInvite(invite, 'decline')}>Decline</button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      {(() => {
+        const totalInvites = groupInvites.length + incoming.length;
+        const showGroups = inviteFilter === 'all' || inviteFilter === 'groups';
+        const showFriends = inviteFilter === 'all' || inviteFilter === 'friends';
+        return <section className="prompt-card network-invitations-card" aria-labelledby="invitations-heading">
+          <div className="network-card-header">
+            <div className="network-card-title">
+              <h3 id="invitations-heading" className="prompt-label">Invitations</h3>
+              {totalInvites > 0 && <span className="network-count-pill">{totalInvites}</span>}
+            </div>
+            <div className="discovery-mode-switch" role="group" aria-label="Invitation filter">
+              <button type="button" aria-pressed={inviteFilter === 'all'} className={inviteFilter === 'all' ? 'mode-tab is-active' : 'mode-tab'} onClick={() => setInviteFilter('all')}>All</button>
+              <button type="button" aria-pressed={inviteFilter === 'groups'} className={inviteFilter === 'groups' ? 'mode-tab is-active' : 'mode-tab'} onClick={() => setInviteFilter('groups')}>Groups ({groupInvites.length})</button>
+              <button type="button" aria-pressed={inviteFilter === 'friends'} className={inviteFilter === 'friends' ? 'mode-tab is-active' : 'mode-tab'} onClick={() => setInviteFilter('friends')}>Friends ({incoming.length})</button>
+            </div>
+          </div>
 
-      {incoming.length > 0 && (
-        <div className="prompt-card space-y-3">
-          <p className="prompt-label">Friend requests</p>
-          <ul className="person-list">
-            {incoming.map(request => (
-              <li key={request.id} className="person-row">
-                <div className="person-identity">
-                  <span className="member-avatar" aria-hidden="true">{Array.from(request.name.trim())[0]?.toLocaleUpperCase() ?? ''}</span>
-                  <span className="person-name">{request.name}</span>
-                </div>
-                <div className="row-actions">
-                  <button type="button" className="ink-button-small" disabled={busy} onClick={() => acceptFriend(request.id)}>Accept</button>
-                  <button type="button" className="text-button" disabled={busy} onClick={() => removeFriend(request.id, 'Friend request declined.')}>Decline</button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+          {showGroups && (
+            <section className="network-section" aria-labelledby="group-invitations-heading">
+              <h4 id="group-invitations-heading" className="network-section-heading">Group invitations{groupInvites.length > 0 ? ` (${groupInvites.length})` : ''}</h4>
+              {groupInvites.length === 0 ? (
+                <p className="network-empty">No pending group invitations.</p>
+              ) : (
+                <ul className="network-invite-list">
+                  {groupInvites.map(invite => (
+                    <li key={invite.id} className="network-invite-row">
+                      <div className="person-identity">
+                        <span className="member-avatar network-avatar" aria-hidden="true">{Array.from(invite.groupName.trim())[0]?.toLocaleUpperCase() ?? ''}</span>
+                        <div className="network-invite-meta">
+                          <p className="person-name">{invite.groupName}</p>
+                          <p className="network-invite-sub">Invited by {invite.inviterName} · expires {new Date(invite.expiresAt).toLocaleDateString()}</p>
+                        </div>
+                      </div>
+                      <div className="row-actions">
+                        <button type="button" className="ghost-button network-decline-button" disabled={busy} onClick={() => respondGroupInvite(invite, 'decline')}>Decline</button>
+                        <button type="button" className="ink-button-small" disabled={busy} onClick={() => respondGroupInvite(invite, 'accept')}>Accept</button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+
+          {showFriends && (
+            <section className="network-section" aria-labelledby="friend-requests-heading">
+              <h4 id="friend-requests-heading" className="network-section-heading">Friend requests{incoming.length > 0 ? ` (${incoming.length})` : ''}</h4>
+              {incoming.length === 0 ? (
+                <p className="network-empty">No pending friend requests.</p>
+              ) : (
+                <ul className="network-invite-list">
+                  {incoming.map(request => (
+                    <li key={request.id} className="network-invite-row">
+                      <div className="person-identity">
+                        <span className="member-avatar network-avatar" aria-hidden="true">{Array.from(request.name.trim())[0]?.toLocaleUpperCase() ?? ''}</span>
+                        <div className="network-invite-meta">
+                          <p className="person-name">{request.name}</p>
+                          <p className="network-invite-sub">Wants to connect</p>
+                        </div>
+                      </div>
+                      <div className="row-actions">
+                        <button type="button" className="ghost-button network-decline-button" disabled={busy} onClick={() => removeFriend(request.id, 'Friend request declined.')}>Decline</button>
+                        <button type="button" className="ink-button-small" disabled={busy} onClick={() => acceptFriend(request.id)}>Accept</button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+        </section>;
+      })()}
 
       <div className="prompt-card space-y-3">
         <p className="prompt-label">Friends ({friends.length})</p>
