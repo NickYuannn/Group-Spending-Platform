@@ -469,7 +469,7 @@ export function registerGuestManagement(
            WHERE "proposalId" = $1
              AND (
                "payerParticipantId" = ANY($2::text[])
-               OR ($3::text[] <> '{}' AND ("payerId" = ANY($3::text[]) OR "recipientId" = ANY($3::text[])))
+               OR ($3::text[] <> '{}' AND "payerId" = ANY($3::text[]))
              )
            ORDER BY "createdAt" ASC, id ASC`,
           [params.data.id, guestParticipantIds, convertedUserIds],
@@ -492,8 +492,6 @@ export function registerGuestManagement(
             const pid = participantIdByUserId.get(s.payerId);
             if (pid) matchedPids.add(pid);
           }
-          const recPid = participantIdByUserId.get(s.recipientId);
-          if (recPid) matchedPids.add(recPid);
           for (const pid of matchedPids) {
             const list = settlementsByParticipant.get(pid) ?? [];
             list.push(entry);
@@ -513,12 +511,13 @@ export function registerGuestManagement(
       const auditRes = await client.query<{
         id: string;
         action: string;
-        actorId: string;
+        actorId: string | null;
+        actorParticipantId: string | null;
         versionId: string | null;
         details: string | null;
         createdAt: Date | string;
       }>(
-        `SELECT id, action, "actorId", "versionId", details, "createdAt"
+        `SELECT id, action, "actorId", "actorParticipantId", "versionId", details, "createdAt"
          FROM "audit_event"
          WHERE "proposalId" = $1
            AND action IN ('guest_display_name_updated', 'guest_removed')
@@ -627,6 +626,7 @@ export function registerGuestManagement(
             id: a.id,
             action: a.action,
             actorId: a.actorId,
+            actorParticipantId: a.actorParticipantId,
             versionId: a.versionId,
             details: parsedDetails,
             createdAt: toIso(a.createdAt),

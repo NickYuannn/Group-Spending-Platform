@@ -790,10 +790,19 @@ describe('organizer guest management, revocation and recovery', () => {
       [purchaseId, lockPropId, lockVerId, owner.id, `idem-pr-${randomUUID()}`],
     );
     await pool.query(
-      `INSERT INTO "settlement" (id, "proposalId", "versionId", "purchaseRecordId", mode, "recipientId", "payerId", "idempotencyKey", "requestHash", "amountCents", status, "isSimulated", verified, "createdBy")
-       VALUES ($1, $2, $3, $4, 'pilot', $5, $5, $6, 'hash', 5000, 'self_reported_unverified', false, false, $5)`,
-      [randomUUID(), lockPropId, lockVerId, purchaseId, owner.id, `idem-st-${randomUUID()}`],
+      `INSERT INTO "settlement" (id, "proposalId", "versionId", "purchaseRecordId", mode, "recipientId", "payerId", "payerParticipantId", "idempotencyKey", "requestHash", "amountCents", status, "isSimulated", verified, "createdBy", "createdByParticipantId")
+       VALUES ($1, $2, $3, $4, 'pilot', $5, NULL, $6, $7, 'hash', 5000, 'self_reported_unverified', false, false, NULL, $6)`,
+      [randomUUID(), lockPropId, lockVerId, purchaseId, owner.id, lockGuestId, `idem-st-${randomUUID()}`],
     );
+    const manageAfterSettlement = await app.inject({
+      method: 'GET',
+      url: `/api/proposals/${lockPropId}/guests/manage`,
+      headers: { cookie: owner.cookie },
+    });
+    expect(manageAfterSettlement.statusCode).toBe(200);
+    const guestWithReport = manageAfterSettlement.json().guests.find((g: { participantId: string }) => g.participantId === lockGuestId);
+    expect(guestWithReport.paymentReports).toHaveLength(1);
+    expect(guestWithReport.paymentReports[0]).toMatchObject({ amountCents: 5000, status: 'self_reported_unverified', verified: false });
     expect((await app.inject({
       method: 'DELETE',
       url: `/api/proposals/${lockPropId}/guests/${lockGuestId}`,

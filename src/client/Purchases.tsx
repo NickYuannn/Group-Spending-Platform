@@ -545,7 +545,11 @@ export function Purchases({
         />
 
         {(detail.proposal.groupOwnerId === userId || detail.proposal.createdBy === userId) && (
-          <GuestInvitesPanel key={`guests-${detail.proposal.id}`} proposalId={detail.proposal.id} />
+          <GuestInvitesPanel
+            key={`guests-${detail.proposal.id}`}
+            proposalId={detail.proposal.id}
+            onProposalUpdated={() => void refresh(detail.proposal.id)}
+          />
         )}
 
         <div className="proposal-section space-y-4">
