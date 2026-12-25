@@ -452,9 +452,9 @@ export function Groups({ userId, renderHeader }: {
           onSelectOffer={handleSendOffer} />
       </section>
 
-      <section aria-label="People" hidden={tab !== 'people'}>
+      <div hidden={tab !== 'people'}>
         <SocialPanel active={tab === 'people'} onJoinedGroup={handleJoinedFromSocial} onInviteCountChange={setPeopleBadge} />
-      </section>
+      </div>
 
       <section aria-label="Groups" hidden={tab !== 'groups'} className="space-y-5">
           {token && (
