@@ -11,11 +11,12 @@ import { SandboxFunding } from './SandboxFunding.js';
 import { CheckoutAndSettlementPanel } from './CheckoutAndSettlementPanel.js';
 import { SplitChart, type SplitDatum } from './SplitChart.js';
 import { ProductPageLink } from './ProductPageLink.js';
+import { GuestInvitesPanel } from './GuestInvitesPanel.js';
 
 type Member = { id: string; name: string };
 type Share = { userId: string; amountCents: number };
 type Version = { version: number; item: string; budgetCents: number; requirements: string; productUrl: string | null; totalCents: number | null; unallocatedCents?: number | null; participantIds: string[]; allocation: { mode: 'equal' | 'custom'; shares: Share[] } | null; buyerId?: string | null; offer?: ProductOfferSnapshot | null; approvals?: { userId: string }[]; responses?: { userId: string; type: string; amountCents: number | null }[] };
-type Detail = { proposal: PurchaseListItem & { groupOwnerId?: string }; versions: Version[] };
+type Detail = { proposal: PurchaseListItem & { groupOwnerId?: string; createdBy?: string }; versions: Version[] };
 export type PendingOffer = SelectedOfferDraft & { nonce: string };
 
 export const cents = parseDollarCents;
@@ -542,6 +543,10 @@ export function Purchases({
           active={active}
           onStatusChange={() => refresh(detail.proposal.id)}
         />
+
+        {(detail.proposal.groupOwnerId === userId || detail.proposal.createdBy === userId) && (
+          <GuestInvitesPanel key={`guests-${detail.proposal.id}`} proposalId={detail.proposal.id} />
+        )}
 
         <div className="proposal-section space-y-4">
           {!proposalLocked && <p className="prompt-label">Your decision</p>}

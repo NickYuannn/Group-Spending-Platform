@@ -1049,3 +1049,91 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   .workspace-people { padding: 10px; }
   .workspace-content .catalog-primary-button { white-space: normal; }
 }
+.guest-page {
+  width: min(560px, 100%);
+  margin: 32px auto;
+  padding: 0 16px;
+  min-width: 0;
+}
+.guest-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 24px;
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.guest-card h1 { margin: 0; font-size: clamp(1.35rem, 3vw, 1.75rem); overflow-wrap: anywhere; }
+.guest-meta-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.guest-invite-form { display: grid; gap: 12px; }
+.guest-invite-form label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
+.guest-invite-form input { width: 100%; min-width: 0; box-sizing: border-box; }
+.guest-notice {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--blue-soft);
+  border: 1px solid var(--border);
+  font-size: 13px;
+}
+.guest-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+.guest-summary-grid dt { font-size: 12px; color: var(--muted); }
+.guest-summary-grid dd { margin: 2px 0 0; font-weight: 650; }
+.guest-requirements { margin: 0; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.guest-participants h2 { margin: 0 0 6px; font-size: 14px; }
+.guest-participants ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.guest-participants li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; }
+.guest-kind-tag {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--blue-soft);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.guest-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.guest-invites-panel {
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.guest-panel-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.guest-panel-header h3 { margin: 0; font-size: 15px; }
+.guest-create-form { flex-wrap: wrap; gap: 8px; align-items: end; }
+.generated-link-box {
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--blue-soft);
+  border: 1px solid var(--border);
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.generated-link-label { margin: 0; font-size: 13px; font-weight: 600; }
+.generated-link-row { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.generated-link-row input { flex: 1 1 200px; min-width: 0; font-family: ui-monospace, monospace; font-size: 12px; }
+.guest-slots-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.guest-slot-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  min-width: 0;
+}
+.guest-slot-info { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.guest-slot-name { font-weight: 600; overflow-wrap: anywhere; }
+.guest-slot-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.guest-preview-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }

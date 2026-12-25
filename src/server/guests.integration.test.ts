@@ -84,6 +84,7 @@ describe('scoped guest participant identity and sessions', () => {
       const propIds = propIdsRes.rows.map(r => r.id);
       await pool.query('DELETE FROM "proposal" WHERE "groupId" = ANY($1::text[])', [groupIds]);
       if (propIds.length) {
+        await pool.query('DELETE FROM "transaction_preview_link" WHERE "subjectType" = \'proposal\' AND "subjectId" = ANY($1::text[])', [propIds]);
         await pool.query('DELETE FROM "transaction_participant" WHERE "subjectType" = \'proposal\' AND "subjectId" = ANY($1::text[])', [propIds]);
       }
       await pool.query('DELETE FROM "group" WHERE id = ANY($1::text[])', [groupIds]);
@@ -496,5 +497,114 @@ describe('scoped guest participant identity and sessions', () => {
     ]);
     expect([200, 409]).toContain(redeemRes.statusCode);
     expect(recoveryRes.statusCode).toBe(201);
+  }, 15000);
+
+  it('supports organizer guest listing, invite-preview states, separate non-authorizing preview links and closed proposal guard', async () => {
+    const owner = await signup(20);
+    const member = await signup(21);
+    const outsider = await signup(22);
+    const { groupId, proposalId } = await createGroupAndProposal(owner.cookie, [owner.id], 'Blender');
+
+    // Join member via standard account-only group invite.
+    const grpInv = await app.inject({ method: 'POST', url: `/api/groups/${groupId}/invitations`, headers: { cookie: owner.cookie, origin: baseURL } });
+    const grpTok = new URLSearchParams(new URL(grpInv.json().link).hash.slice(1)).get('invite')!;
+    expect((await app.inject({ method: 'POST', url: '/api/invitations/accept', headers: { cookie: member.cookie, origin: baseURL }, payload: { token: grpTok } })).statusCode).toBe(200);
+
+    // Organizer-only GET /api/proposals/:id/guests
+    expect((await app.inject({ method: 'GET', url: `/api/proposals/${proposalId}/guests` })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: `/api/proposals/${proposalId}/guests`, headers: { cookie: outsider.cookie } })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: `/api/proposals/${proposalId}/guests`, headers: { cookie: member.cookie } })).statusCode).toBe(403);
+
+    const slot = await app.inject({
+      method: 'POST',
+      url: `/api/proposals/${proposalId}/guests`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { displayName: 'Casey' },
+    });
+    expect(slot.statusCode).toBe(201);
+    const inviteToken = tokenFromGuestLink(slot.json().invitation.link);
+
+    // Listing exposes metadata only — never raw tokens or hashes.
+    const listRes = await app.inject({ method: 'GET', url: `/api/proposals/${proposalId}/guests`, headers: { cookie: owner.cookie } });
+    expect(listRes.statusCode).toBe(200);
+    const listRaw = JSON.stringify(listRes.json());
+    expect(listRaw).not.toContain(inviteToken);
+    expect(listRaw).not.toContain(hashGuestToken(inviteToken));
+    expect(listRes.json().guests).toHaveLength(1);
+    expect(listRes.json().guests[0].displayName).toBe('Casey');
+
+    // Invite-preview (valid, signed out, no sensitive fields).
+    const invPrev = await app.inject({ method: 'POST', url: '/api/guest/invite-preview', headers: { origin: baseURL }, payload: { token: inviteToken } });
+    expect(invPrev.statusCode).toBe(200);
+    expect(invPrev.json()).toMatchObject({ state: 'valid', item: 'Blender', participantDisplayName: 'Casey', conflictWithSignedInUser: false });
+    const invPrevRaw = JSON.stringify(invPrev.json());
+    expect(invPrevRaw).not.toContain(owner.email);
+    expect(invPrevRaw).not.toContain(owner.id);
+    expect(invPrevRaw).not.toContain(groupId);
+    expect(invPrevRaw).not.toContain('merchant.example');
+
+    // Invalid token state.
+    const badPrev = await app.inject({ method: 'POST', url: '/api/guest/invite-preview', headers: { origin: baseURL }, payload: { token: generateGuestToken() } });
+    expect(badPrev.statusCode).toBe(409);
+    expect(badPrev.json().state).toBe('invalid');
+
+    // Redeem then verify resumable vs already_redeemed.
+    const red = await app.inject({ method: 'POST', url: '/api/guest/redeem', headers: { origin: baseURL }, payload: { token: inviteToken, displayName: 'Casey B' } });
+    expect(red.statusCode).toBe(200);
+    const guestCookie = extractGuestCookie(red.headers);
+    const resumable = await app.inject({ method: 'POST', url: '/api/guest/invite-preview', headers: { cookie: guestCookie.pair, origin: baseURL }, payload: { token: inviteToken } });
+    expect(resumable.statusCode).toBe(200);
+    expect(resumable.json().state).toBe('resumable');
+    const replayed = await app.inject({ method: 'POST', url: '/api/guest/invite-preview', headers: { origin: baseURL }, payload: { token: inviteToken } });
+    expect(replayed.statusCode).toBe(409);
+    expect(replayed.json().state).toBe('already_redeemed');
+
+    // Revoked and expired invite-preview states.
+    const revSlot = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/guests`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { displayName: 'Rev' } });
+    await app.inject({ method: 'DELETE', url: `/api/proposals/${proposalId}/guests/${revSlot.json().participant.id}/invitations/${revSlot.json().invitation.id}`, headers: { cookie: owner.cookie, origin: baseURL } });
+    const revPrev = await app.inject({ method: 'POST', url: '/api/guest/invite-preview', headers: { origin: baseURL }, payload: { token: tokenFromGuestLink(revSlot.json().invitation.link) } });
+    expect(revPrev.statusCode).toBe(409);
+    expect(revPrev.json().state).toBe('revoked');
+
+    const expSlot = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/guests`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { displayName: 'Exp' } });
+    await pool.query('UPDATE "guest_invitation" SET "createdAt" = clock_timestamp() - INTERVAL \'2 hours\', "expiresAt" = clock_timestamp() - INTERVAL \'1 second\' WHERE id = $1', [expSlot.json().invitation.id]);
+    const expPrev = await app.inject({ method: 'POST', url: '/api/guest/invite-preview', headers: { origin: baseURL }, payload: { token: tokenFromGuestLink(expSlot.json().invitation.link) } });
+    expect(expPrev.statusCode).toBe(409);
+    expect(expPrev.json().state).toBe('expired');
+
+    // Separate read-only preview link: minimal fields only, CANNOT redeem!
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/preview-link`, headers: { cookie: member.cookie, origin: baseURL }, payload: {} })).statusCode).toBe(403);
+    const pvRes = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/preview-link`, headers: { cookie: owner.cookie, origin: baseURL }, payload: {} });
+    expect(pvRes.statusCode).toBe(201);
+    const pvToken = new URLSearchParams(new URL(pvRes.json().link).hash.slice(1)).get('preview')!;
+    const pvBody = await app.inject({ method: 'POST', url: '/api/guest/preview', headers: { origin: baseURL }, payload: { token: pvToken } });
+    expect(pvBody.statusCode).toBe(200);
+    expect(pvBody.json()).toMatchObject({ state: 'valid', item: 'Blender', totalCents: 6000, currency: 'USD', participantCount: 1 });
+    const pvRaw = JSON.stringify(pvBody.json());
+    expect(pvRaw).not.toContain('Casey');
+    expect(pvRaw).not.toContain(owner.email);
+    expect(pvRaw).not.toContain('merchant.example');
+    expect(pvRaw).not.toContain(groupId);
+    // Preview token MUST NOT redeem a guest slot.
+    expect((await app.inject({ method: 'POST', url: '/api/guest/redeem', headers: { origin: baseURL }, payload: { token: pvToken } })).statusCode).toBe(409);
+    // Invalid preview token state.
+    expect((await app.inject({ method: 'POST', url: '/api/guest/preview', headers: { origin: baseURL }, payload: { token: generateGuestToken() } })).json().state).toBe('invalid');
+    // Rotating preview link invalidates previous token.
+    const pvRes2 = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/preview-link`, headers: { cookie: owner.cookie, origin: baseURL }, payload: {} });
+    expect(pvRes2.statusCode).toBe(201);
+    const pvToken2 = new URLSearchParams(new URL(pvRes2.json().link).hash.slice(1)).get('preview')!;
+    expect((await app.inject({ method: 'POST', url: '/api/guest/preview', headers: { origin: baseURL }, payload: { token: pvToken } })).json().state).toBe('revoked');
+    // Expired preview token state.
+    await pool.query('UPDATE "transaction_preview_link" SET "createdAt" = clock_timestamp() - INTERVAL \'2 hours\', "expiresAt" = clock_timestamp() - INTERVAL \'1 second\' WHERE id = $1', [pvRes2.json().id]);
+    expect((await app.inject({ method: 'POST', url: '/api/guest/preview', headers: { origin: baseURL }, payload: { token: pvToken2 } })).json().state).toBe('expired');
+    // Revoke a fresh preview link.
+    const pvRes3 = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/preview-link`, headers: { cookie: owner.cookie, origin: baseURL }, payload: {} });
+    const pvToken3 = new URLSearchParams(new URL(pvRes3.json().link).hash.slice(1)).get('preview')!;
+    expect((await app.inject({ method: 'DELETE', url: `/api/proposals/${proposalId}/preview-link`, headers: { cookie: owner.cookie, origin: baseURL } })).statusCode).toBe(204);
+    expect((await app.inject({ method: 'POST', url: '/api/guest/preview', headers: { origin: baseURL }, payload: { token: pvToken3 } })).json().state).toBe('revoked');
+
+    // Closed/settled proposal status guard blocks new guest slot creation.
+    await pool.query('UPDATE "proposal" SET status = \'SETTLED\' WHERE id = $1', [proposalId]);
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/guests`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { displayName: 'Late Guest' } })).statusCode).toBe(409);
   }, 15000);
 });

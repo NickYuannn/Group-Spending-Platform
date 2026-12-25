@@ -1,9 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Groups } from './Groups.js';
+import { GuestInvitePage, type GuestPageMode } from './GuestInvitePage.js';
+import { extractHashParam } from '../shared/guest.js';
 import './style.css';
 
 type User = { id: string; name: string; email: string };
+
+function readGuestModeFromHash(): GuestPageMode | null {
+  const guestToken = extractHashParam(window.location.hash, 'guest');
+  if (guestToken) return { kind: 'guest-invite', token: guestToken };
+  const previewToken = extractHashParam(window.location.hash, 'preview');
+  if (previewToken) return { kind: 'preview', token: previewToken };
+  return null;
+}
 
 function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -11,14 +21,28 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
+  const [guestMode, setGuestMode] = useState<GuestPageMode | null>(() => readGuestModeFromHash());
 
   async function refresh() {
     const response = await fetch('/api/me');
     if (response.ok) setUser(await response.json() as User);
-    else if (response.status === 401) setUser(null);
-    else throw new Error('Unable to check session');
+    else if (response.status === 401) {
+      setUser(null);
+      if (!readGuestModeFromHash()) {
+        const guestRes = await fetch('/api/guest/session');
+        if (guestRes.ok) setGuestMode({ kind: 'session' });
+      }
+    } else throw new Error('Unable to check session');
   }
-  useEffect(() => { refresh().catch(() => setError('Unable to connect. Please try again.')).finally(() => setLoading(false)); }, []);
+  useEffect(() => {
+    refresh().catch(() => setError('Unable to connect. Please try again.')).finally(() => setLoading(false));
+    const onHashChange = () => {
+      const next = readGuestModeFromHash();
+      if (next) setGuestMode(next);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -52,6 +76,27 @@ function App() {
         <button className="header-button" disabled={busy} onClick={signOut}>Sign out</button>
       </div>}
     </header>;
+  }
+
+  function dismissGuestMode() {
+    if (window.location.hash) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+    setGuestMode(null);
+  }
+
+  if (guestMode && !loading) {
+    return <div className="app-shell">
+      {renderHeader(undefined, false, event => { event.preventDefault(); dismissGuestMode(); })}
+      <GuestInvitePage
+        mode={guestMode}
+        hasSignedInUser={user !== null}
+        onDone={dismissGuestMode}
+        onBackToAccount={user ? dismissGuestMode : undefined}
+      />
+      <footer className="site-footer">A little easier, together.</footer>
+      {error && <p className="app-error" role="alert">{error}</p>}
+    </div>;
   }
 
   return <div className="app-shell">

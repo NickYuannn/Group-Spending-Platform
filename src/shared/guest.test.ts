@@ -5,8 +5,10 @@ import {
   buildClearedGuestSessionCookie,
   buildGuestSessionCookie,
   createGuestParticipantSchema,
+  extractHashParam,
   guestRedeemSchema,
   guestTokenSchema,
+  isProposalOpenForGuestInvites,
   parseCookieHeader,
   subjectTypeSchema,
 } from './guest.js';
@@ -60,5 +62,22 @@ describe('guest identity shared contracts', () => {
     expect(parsed.get(GUEST_SESSION_COOKIE_NAME)).toBe(validToken);
     expect(parsed.get('malformed')).toBe('%E0%A4%A');
     expect(parseCookieHeader(undefined).size).toBe(0);
+  });
+
+  it('extracts hash invite/preview tokens strictly and guards closed proposal statuses', () => {
+    expect(extractHashParam(`#guest=${validToken}`, 'guest')).toBe(validToken);
+    expect(extractHashParam(`#preview=${validToken}`, 'preview')).toBe(validToken);
+    expect(extractHashParam(`#guest=${validToken}`, 'preview')).toBeNull();
+    expect(extractHashParam('#guest=too-short', 'guest')).toBeNull();
+    expect(extractHashParam('', 'guest')).toBeNull();
+
+    expect(isProposalOpenForGuestInvites('DRAFT')).toBe(true);
+    expect(isProposalOpenForGuestInvites('NEGOTIATING')).toBe(true);
+    expect(isProposalOpenForGuestInvites('APPROVED')).toBe(true);
+    expect(isProposalOpenForGuestInvites('CANCELLED')).toBe(false);
+    expect(isProposalOpenForGuestInvites('EXPIRED')).toBe(false);
+    expect(isProposalOpenForGuestInvites('PURCHASE_RECORDED')).toBe(false);
+    expect(isProposalOpenForGuestInvites('PURCHASE_REPORTED')).toBe(false);
+    expect(isProposalOpenForGuestInvites('SETTLED')).toBe(false);
   });
 });

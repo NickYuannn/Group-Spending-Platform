@@ -183,6 +183,23 @@ export const guestSession = pgTable('guest_session', {
   check('guest_session_expiry_chk', sql`${table.expiresAt} > ${table.createdAt}`),
 ]);
 
+export const transactionPreviewLink = pgTable('transaction_preview_link', {
+  id: text('id').primaryKey(),
+  subjectType: text('subjectType').notNull(),
+  subjectId: text('subjectId').notNull(),
+  tokenHash: text('tokenHash').notNull().unique(),
+  createdBy: text('createdBy').notNull().references(() => user.id),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp('expiresAt', { withTimezone: true }).notNull(),
+  revokedAt: timestamp('revokedAt', { withTimezone: true }),
+  revokedBy: text('revokedBy').references(() => user.id),
+}, table => [
+  uniqueIndex('transaction_preview_link_active_subject_idx').on(table.subjectType, table.subjectId).where(sql`${table.revokedAt} IS NULL`),
+  index('transaction_preview_link_subject_idx').on(table.subjectType, table.subjectId),
+  check('transaction_preview_link_subject_type_chk', sql`${table.subjectType} IN ('proposal', 'receipt')`),
+  check('transaction_preview_link_expiry_chk', sql`${table.expiresAt} > ${table.createdAt}`),
+]);
+
 export const proposalParticipant = pgTable('proposal_participant', {
   versionId: text('versionId').notNull().references(() => proposalVersion.id, { onDelete: 'cascade' }),
   participantId: text('participantId').notNull().references(() => transactionParticipant.id),
