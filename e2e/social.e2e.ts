@@ -28,8 +28,14 @@ test('friends connect in People tab, invite directly in-app, and inspect pie-cha
   const bob = bobReg.page;
   try {
     // Alice sends a friend request by exact email on the People tab; login screen uses the warm-neutral palette.
+    await alice.setViewportSize({ width: 1280, height: 600 });
+    await expect(alice.locator('html')).toHaveCSS('scrollbar-gutter', 'stable');
+    const navLeftBeforePeople = (await alice.locator('.workspace-nav').boundingBox())?.x;
     await alice.getByRole('link', { name: 'People', exact: true }).click();
     await expect(alice.getByRole('heading', { name: 'Invitations', exact: true })).toBeVisible();
+    const navLeftOnPeople = (await alice.locator('.workspace-nav').boundingBox())?.x;
+    expect(navLeftOnPeople).toBe(navLeftBeforePeople);
+    await alice.setViewportSize({ width: 390, height: 844 });
     await expect(alice.getByText('No pending group invitations.')).toBeVisible();
     await expect(alice.getByText('No pending friend requests.')).toBeVisible();
     await alice.getByLabel("Friend's email").fill(bobReg.email);

@@ -61,8 +61,8 @@ test('personal account page shows the signed-in user, navigates, isolates users,
     // On a wide viewport the capped column is centred, not pinned to the left edge.
     const centred = await alice.locator('.account-page').evaluate(el => {
       const rect = el.getBoundingClientRect();
-      const rightGap = document.documentElement.clientWidth - rect.right;
-      return rect.left > 40 && Math.abs(rect.left - rightGap) <= 2;
+      const parent = el.parentElement!.getBoundingClientRect();
+      return rect.left > 40 && Math.abs((rect.left + rect.right) / 2 - (parent.left + parent.right) / 2) <= 2;
     });
     expect(centred, 'account column should be centred on desktop').toBe(true);
 
