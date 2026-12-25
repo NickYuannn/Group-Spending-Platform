@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { DiscoveryPanel, type SelectedOfferDraft } from './DiscoveryPanel.js';
 import { createLatestOnly } from './latest.js';
 import { useRevalidate } from './revalidate.js';
@@ -12,29 +12,42 @@ type DirectInvite = { id: string; inviteeId: string; inviteeName: string; expire
 type InvitePreview = { state: 'loading' } | { state: 'valid'; groupName: string; ownerName: string; alreadyMember: boolean } | { state: 'unavailable' };
 type Tab = 'groups' | 'discover' | 'people';
 
-function IconGroups() {
-  return <svg className="tab-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-    <rect x="3" y="4" width="14" height="12" rx="2.5" />
-    <path d="M3 8.5h14M8.5 8.5V16" />
-  </svg>;
-}
-function IconDiscover() {
-  return <svg className="tab-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-    <circle cx="9" cy="9" r="5.5" />
-    <path d="M13.2 13.2 17 17" strokeLinecap="round" />
-  </svg>;
-}
-function IconPeople() {
-  return <svg className="tab-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-    <circle cx="7.5" cy="7" r="2.7" />
-    <path d="M2.8 15.6c.6-2.5 2.4-3.8 4.7-3.8s4.1 1.3 4.7 3.8" strokeLinecap="round" />
-    <circle cx="13.8" cy="7.8" r="2" />
-    <path d="M13.8 12.1c1.6 0 2.9.9 3.4 2.8" strokeLinecap="round" />
-  </svg>;
+const pages = { discover: '/', groups: '/groups', people: '/people' } as const;
+const pageNames = { discover: 'Discover', groups: 'Groups', people: 'People' } as const;
+
+function currentPage(): Tab {
+  if (new URLSearchParams(window.location.hash.slice(1)).has('invite')) return 'groups';
+  const path = window.location.pathname.replace(/\/$/, '') || '/';
+  return path === pages.groups ? 'groups' : path === pages.people ? 'people' : 'discover';
 }
 
-export function Groups({ userId }: { userId: string }) {
-  const [tab, setTab] = useState<Tab>('groups');
+export function Groups({ userId, renderHeader }: {
+  userId: string;
+  renderHeader: (navigation: ReactNode, demoCatalog: boolean, onHome: (event: MouseEvent<HTMLAnchorElement>) => void) => ReactNode;
+}) {
+  const [tab, setTab] = useState<Tab>(currentPage);
+  const [demoCatalog, setDemoCatalog] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const inviteDialog = useRef<HTMLDialogElement>(null);
+  const activeMain = useRef<HTMLElement>(null);
+
+  const navigate = useCallback((page: Tab) => {
+    const hash = page === 'groups' ? window.location.hash : '';
+    if (window.location.pathname !== pages[page] || window.location.hash !== hash) {
+      window.history.pushState(null, '', pages[page] + window.location.search + hash);
+    }
+    if (!hash) setToken('');
+    setTab(page);
+    setInviteOpen(false);
+  }, []);
+
+  function follow(event: MouseEvent<HTMLAnchorElement>, page: Tab) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    event.preventDefault();
+    navigate(page);
+    activeMain.current?.focus();
+  }
+
   const [groups, setGroups] = useState<Group[]>([]);
   const [groupVisit, setGroupVisit] = useState(0);
   const [selected, setSelected] = useState<Group | null>(null);
@@ -53,8 +66,7 @@ export function Groups({ userId }: { userId: string }) {
   const [loadError, setLoadError] = useState('');
   const [createError, setCreateError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [targetGroupId, setTargetGroupId] = useState('');
-  const [pendingOffer, setPendingOffer] = useState<PendingOffer | null>(null);
+  const [pendingOffer, setPendingOffer] = useState<(PendingOffer & { groupId: string | null }) | null>(null);
   const latest = useRef(createLatestOnly());
   const latestGroups = useRef(createLatestOnly());
   const latestPreview = useRef(createLatestOnly());
@@ -70,7 +82,6 @@ export function Groups({ userId }: { userId: string }) {
     });
     if (loaded) {
       setGroups(loaded);
-      setTargetGroupId(current => loaded.some(group => group.id === current) ? current : (loaded[0]?.id ?? ''));
     }
     return responseGroups;
   }, []);
@@ -93,10 +104,15 @@ export function Groups({ userId }: { userId: string }) {
     function readInvitation() {
       const next = new URLSearchParams(window.location.hash.slice(1)).get('invite') ?? '';
       setToken(next);
-      if (next) setTab('groups');
+      setTab(currentPage());
+      setInviteOpen(false);
     }
     window.addEventListener('hashchange', readInvitation);
-    return () => window.removeEventListener('hashchange', readInvitation);
+    window.addEventListener('popstate', readInvitation);
+    return () => {
+      window.removeEventListener('hashchange', readInvitation);
+      window.removeEventListener('popstate', readInvitation);
+    };
   }, []);
 
   useEffect(() => {
@@ -121,10 +137,11 @@ export function Groups({ userId }: { userId: string }) {
   const select = useCallback(async (group: Group, clearMessages = true) => {
     const changed = selectedId.current !== group.id;
     selectedId.current = group.id;
-    if (changed || clearMessages) setTargetGroupId(group.id);
+    window.sessionStorage.setItem(`active-group:${userId}`, group.id);
     if (clearMessages) { setError(''); setNotice(''); }
     setSelected(group);
     if (changed) {
+      setInviteOpen(false);
       setInviteLink(''); setMembers([]); setInvites([]); setDirectInvites([]);
     }
     try {
@@ -160,6 +177,20 @@ export function Groups({ userId }: { userId: string }) {
     }
   }, [userId]);
 
+  useEffect(() => {
+    if (selectedId.current || !groups.length) return;
+    const previous = window.sessionStorage.getItem(`active-group:${userId}`);
+    const initial = groups.find(group => group.id === previous) ?? groups[0];
+    void select(initial, false);
+  }, [groups, select, userId]);
+
+  useEffect(() => {
+    const dialog = inviteDialog.current;
+    if (!dialog) return;
+    if (inviteOpen && !dialog.open) dialog.showModal();
+    if (!inviteOpen && dialog.open) dialog.close();
+  }, [inviteOpen]);
+
   async function reloadGroups() {
     const id = selectedId.current;
     try {
@@ -167,19 +198,29 @@ export function Groups({ userId }: { userId: string }) {
       if (busy || selectedId.current !== id) return;
       const current = loaded.find(group => group.id === id);
       if (current) await select(current, false);
-      else if (!id) setLoadError('');
+      else if (loaded[0]) await select(loaded[0], false);
+      else {
+        latest.current.invalidate();
+        selectedId.current = null;
+        setSelected(null);
+        setMembers([]);
+        setInviteOpen(false);
+        setLoadError('');
+      }
     } catch {
       setLoadError('Could not load your groups.');
     }
   }
 
-  useRevalidate(tab === 'groups', reloadGroups, busy);
+  useRevalidate(true, reloadGroups, busy);
   useRevalidate(tab !== 'people', async () => { await refreshBadge().catch(() => {}); });
 
   function dismissInvite() {
     setToken('');
     setPreview(null);
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    const page = currentPage();
+    window.history.replaceState(null, '', pages[page] + window.location.search);
+    setTab(page);
   }
 
   async function create(event: FormEvent<HTMLFormElement>) {
@@ -194,6 +235,8 @@ export function Groups({ userId }: { userId: string }) {
       form.closest<HTMLElement>('[popover]')?.hidePopover();
       latestGroups.current.invalidate();
       setGroups(current => current.some(entry => entry.id === group.id) ? current : [...current, group]);
+      setPendingOffer(current => current && !current.groupId ? { ...current, groupId: group.id } : current);
+      navigate('groups');
       await select(group);
       try { await listGroups(); }
       catch { setLoadError('Group created. Could not reload your groups.'); }
@@ -218,6 +261,7 @@ export function Groups({ userId }: { userId: string }) {
       const loaded = await listGroups();
       const target = loaded.find(group => group.id === joined.groupId);
       if (target) {
+        setPendingOffer(current => current && !current.groupId ? { ...current, groupId: target.id } : current);
         setNotice(`Joined ${joined.groupName ?? target.name}.`);
         await select(target, false);
       } else {
@@ -285,17 +329,17 @@ export function Groups({ userId }: { userId: string }) {
 
   function handleSendOffer(chosen: SelectedOfferDraft) {
     const staged: PendingOffer = { ...chosen, nonce: `${Date.now()}-${Math.random()}` };
-    const target = groups.find(group => group.id === targetGroupId) ?? groups[0];
+    const target = selected ?? groups[0];
     setError('');
     if (!target) {
-      setPendingOffer(staged);
+      setPendingOffer({ ...staged, groupId: null });
       setNotice(`Saved "${chosen.preview.title}". Create or join a group below to send it for splitting.`);
-      setTab('groups');
+      navigate('groups');
       return;
     }
-    setPendingOffer(staged);
+    setPendingOffer({ ...staged, groupId: target.id });
     setNotice(`Sent "${chosen.preview.title}" to ${target.name}. Review and save the proposal below.`);
-    setTab('groups');
+    navigate('groups');
     if (selected?.id !== target.id || members.length === 0) void select(target, false);
   }
 
@@ -304,153 +348,25 @@ export function Groups({ userId }: { userId: string }) {
   }, []);
 
   const handleJoinedFromSocial = useCallback(async (groupId: string, groupName: string) => {
-    setTab('groups');
+    navigate('groups');
     setError('');
     setNotice(`Joined ${groupName}.`);
     const loaded = await listGroups();
     const target = loaded.find(group => group.id === groupId);
-    if (target) await select(target, false);
-  }, [listGroups, select]);
+    if (target) {
+      setPendingOffer(current => current && !current.groupId ? { ...current, groupId: target.id } : current);
+      await select(target, false);
+    }
+  }, [listGroups, navigate, select]);
 
   const invitableFriends = friends.filter(friend =>
     !members.some(member => member.id === friend.userId) &&
     !directInvites.some(invite => invite.inviteeId === friend.userId),
   );
 
-  const tabOrder: Tab[] = ['groups', 'discover', 'people'];
-  function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    const index = tabOrder.indexOf(tab);
-    if (event.key === 'ArrowRight') {
-      const next = tabOrder[(index + 1) % tabOrder.length];
-      setTab(next);
-      document.getElementById(`tab-${next}`)?.focus();
-    } else if (event.key === 'ArrowLeft') {
-      const prev = tabOrder[(index - 1 + tabOrder.length) % tabOrder.length];
-      setTab(prev);
-      document.getElementById(`tab-${prev}`)?.focus();
-    }
-  }
-
-  return <div className="tabs-shell">
-    <nav className="app-tabs" role="tablist" aria-label="Workspace navigation" onKeyDown={handleTabKeyDown}>
-      <button
-        id="tab-groups"
-        type="button"
-        role="tab"
-        aria-controls="panel-groups"
-        aria-selected={tab === 'groups'}
-        tabIndex={tab === 'groups' ? 0 : -1}
-        className={tab === 'groups' ? 'tab-button tab-active' : 'tab-button'}
-        onClick={() => setTab('groups')}
-      >
-        <IconGroups /><span>Groups</span>
-      </button>
-      <button
-        id="tab-discover"
-        type="button"
-        role="tab"
-        aria-controls="panel-discover"
-        aria-selected={tab === 'discover'}
-        tabIndex={tab === 'discover' ? 0 : -1}
-        className={tab === 'discover' ? 'tab-button tab-active' : 'tab-button'}
-        onClick={() => setTab('discover')}
-      >
-        <IconDiscover /><span>Discover</span>
-      </button>
-      <button
-        id="tab-people"
-        type="button"
-        role="tab"
-        aria-controls="panel-people"
-        aria-selected={tab === 'people'}
-        tabIndex={tab === 'people' ? 0 : -1}
-        className={tab === 'people' ? 'tab-button tab-active' : 'tab-button'}
-        onClick={() => { setTab('people'); refreshBadge().catch(() => {}); }}
-      >
-        <IconPeople /><span>People</span>
-        {peopleBadge > 0 && <span className="tab-badge" aria-label={`${peopleBadge} pending`}>{peopleBadge}</span>}
-      </button>
-    </nav>
-
-    <div id="panel-discover" role="tabpanel" aria-labelledby="tab-discover" hidden={tab !== 'discover'} className="tab-panel">
-      <div className="tab-view space-y-5">
-        <div>
-          <p className="eyebrow">DISCOVER</p>
-          <h2 className="editorial-heading">Find something to split</h2>
-          <p className="prompt-muted mt-1">Search the catalog or paste a link, then send it to any group to negotiate the cut.</p>
-        </div>
-        <div className="prompt-card">
-          <DiscoveryPanel
-            heading="Find products"
-            browseCatalog
-            headingLevel={3}
-            actionLabel="Send to group"
-            groups={groups}
-            selectedGroupId={targetGroupId}
-            onSelectedGroupChange={setTargetGroupId}
-            onSelectOffer={handleSendOffer}
-          />
-        </div>
-      </div>
-    </div>
-
-    <div id="panel-people" role="tabpanel" aria-labelledby="tab-people" hidden={tab !== 'people'} className="tab-panel">
-      <SocialPanel active={tab === 'people'} onJoinedGroup={handleJoinedFromSocial} onInviteCountChange={setPeopleBadge} />
-    </div>
-
-    <div id="panel-groups" role="tabpanel" aria-labelledby="tab-groups" hidden={tab !== 'groups'} className="tab-panel">
-      <section className="tab-view space-y-5" aria-labelledby="groups-heading">
-        {token && (
-          <div className="prompt-card invite-card space-y-2">
-            {preview?.state === 'loading' && <p>Checking invitation…</p>}
-            {preview?.state === 'valid' && !preview.alreadyMember && (
-              <>
-                <p className="prompt-label">Group invitation</p>
-                <p>You have an invitation to join <strong>{preview.groupName}</strong> (created by {preview.ownerName}).</p>
-                <div className="row-actions">
-                  <button className="ink-button-small" disabled={busy} onClick={accept}>Accept invitation</button>
-                  <button className="text-button" type="button" disabled={busy} onClick={dismissInvite}>Dismiss</button>
-                </div>
-              </>
-            )}
-            {preview?.state === 'valid' && preview.alreadyMember && (
-              <>
-                <p>You are already a member of <strong>{preview.groupName}</strong> (created by {preview.ownerName}).</p>
-                <button className="text-button" type="button" disabled={busy} onClick={dismissInvite}>Dismiss</button>
-              </>
-            )}
-            {preview?.state === 'unavailable' && (
-              <>
-                <p>This invitation is unavailable, expired, or already used.</p>
-                <button className="text-button" type="button" disabled={busy} onClick={dismissInvite}>Dismiss</button>
-              </>
-            )}
-            {!preview && (
-              <button className="ink-button-small" disabled={busy} onClick={accept}>Accept invitation</button>
-            )}
-          </div>
-        )}
-
-        {notice && <p className="status-banner" role="status">{notice}</p>}
-        {error && <p className="error-text" role="alert">{error}</p>}
-
-        {loadError && <p className="error-text" role="alert">{loadError} <button type="button" className="ghost-button" onClick={() => void reloadGroups()}>Try again</button></p>}
-
-        <div className="groups-workspace">
-          <aside className="groups-sidebar space-y-3" aria-labelledby="groups-heading">
-            <div className="groups-sidebar-heading">
-              <h2 id="groups-heading">Your groups</h2>
-              <button
-                type="button"
-                className="group-create-trigger"
-                aria-label="New group"
-                aria-haspopup="dialog"
-                popoverTarget="create-group-menu"
-                onClick={() => setCreateError('')}
-              >
-                <span aria-hidden="true">+</span>
-              </button>
-            </div>
+  const groupRail = (
+          <aside className="workspace-groups" aria-labelledby="groups-heading">
+            <h2 id="groups-heading">Your groups</h2>
             {groups.length === 0 ? <p className="prompt-muted">No groups yet.</p> : (
               <ul className="group-list">
                 {groups.map(group => (
@@ -459,9 +375,9 @@ export function Groups({ userId }: { userId: string }) {
                       className="group-list-button"
                       aria-current={selected?.id === group.id ? 'true' : undefined}
                       onClick={() => {
-                      if (selectedId.current === group.id) setGroupVisit(visit => visit + 1);
-                      void select(group);
-                    }}
+                        if (tab === 'groups' && selectedId.current === group.id) setGroupVisit(visit => visit + 1);
+                        void select(group);
+                      }}
                     >
                       {group.name}
                     </button>
@@ -469,6 +385,11 @@ export function Groups({ userId }: { userId: string }) {
                 ))}
               </ul>
             )}
+            <div className="rail-actions">
+              <button type="button" className="rail-button" aria-label="New group" aria-haspopup="dialog"
+                popoverTarget="create-group-menu" onClick={() => setCreateError('')}>+ New group</button>
+              <a className="rail-link" href="/groups" onClick={event => follow(event, 'groups')}>All groups <span aria-hidden="true">→</span></a>
+            </div>
             <div
               id="create-group-menu"
               className="group-create-popover"
@@ -489,97 +410,169 @@ export function Groups({ userId }: { userId: string }) {
             </div>
           </aside>
 
-          {selected && <div className="group-detail space-y-5">
-            <header className="group-overview space-y-3">
-              <h3 className="group-title">{selected.name}</h3>
-              <div>
-                <p className="prompt-label">Members ({members.length})</p>
-                <ul className="member-list">{members.map(member => (
-                  <li key={member.id}>
-                    <span className="member-avatar" aria-hidden="true">{Array.from(member.name.trim())[0]?.toLocaleUpperCase() ?? ''}</span>
-                    <span>{member.name}</span>
-                  </li>
-                ))}</ul>
-              </div>
-            </header>
+  );
 
-            {members.length > 0 && (
-              <Purchases
-                key={selected.id + ':' + groupVisit}
-                groupId={selected.id}
-                active={tab === 'groups'}
-                members={members}
-                userId={userId}
-                pendingOffer={pendingOffer}
-                onPendingOfferConsumed={consumePendingOffer}
-              />
-            )}
+  const navigation = <nav className="workspace-nav" aria-label="Workspace navigation">
+    {(Object.keys(pages) as Tab[]).map(page => <a key={page} href={pages[page]}
+      aria-current={tab === page ? 'page' : undefined} onClick={event => follow(event, page)}>
+      {pageNames[page]}
+      {page === 'people' && peopleBadge > 0 && <span className="workspace-nav-dot" aria-hidden="true" />}
+    </a>)}
+  </nav>;
 
-            {selected.ownerId === userId && (
-              <details className="group-invitations">
-                <summary>Invitations</summary>
-                <div className="space-y-4">
-
-                  {invitableFriends.length > 0 && (
-                    <div className="space-y-2">
-                      <p className="prompt-muted">Invite a friend directly in-app:</p>
-                      <ul className="person-list">
-                        {invitableFriends.map(friend => (
-                          <li key={friend.id} className="person-row">
-                            <div className="person-identity">
-                              <span className="member-avatar" aria-hidden="true">{Array.from(friend.name.trim())[0]?.toLocaleUpperCase() ?? ''}</span>
-                              <span className="person-name">{friend.name}</span>
-                            </div>
-                            <button type="button" className="ink-button-small" disabled={busy} onClick={() => sendDirectInvite(friend)}>Invite</button>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {directInvites.length > 0 && (
-                    <div className="space-y-2">
-                      <p className="prompt-muted">Pending friend invites:</p>
-                      <ul className="person-list">
-                        {directInvites.map(invite => (
-                          <li key={invite.id} className="person-row">
-                            <span className="person-name">{invite.inviteeName} · Pending</span>
-                            <button type="button" className="text-button" disabled={busy} onClick={() => cancelDirectInvite(invite.id)}>Cancel</button>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  <div className="invite-link-block space-y-3">
-                    <p className="prompt-muted">Share a one-time link (expires in 7 days) for someone without an account yet.</p>
-                    <button className="ghost-button" disabled={busy} onClick={createInvite}>Create invitation link</button>
-                    {inviteLink && (
-                      <label className="block">
-                        Share this link
-                        <input className="mt-1 block w-full" readOnly value={inviteLink} onFocus={event => event.currentTarget.select()} />
-                      </label>
-                    )}
-                    {invites.length > 0 && (
-                      <ul className="invite-history">
-                        {invites.map(invite => {
-                          const expired = Date.parse(invite.expiresAt) <= Date.now();
-                          const state = invite.acceptedAt ? 'Used' : invite.revokedAt ? 'Revoked' : expired ? 'Expired' : 'Active';
-                          return <li key={invite.id} className="invite-history-row">
-                            <span>{state} · expires {new Date(invite.expiresAt).toLocaleString()}</span>
-                            {state === 'Active' && <button className="text-button" disabled={busy} onClick={() => revoke(invite.id)}>Revoke</button>}
-                          </li>;
-                        })}
-                      </ul>
-                    )}
-                  </div>
-                </div>
-              </details>
-            )}
-          </div>}
-          {!selected && groups.length > 0 && <p className="prompt-muted">Choose a group to see its purchases.</p>}
+  return <>
+    {renderHeader(navigation, demoCatalog, event => follow(event, 'discover'))}
+    <main ref={activeMain} tabIndex={-1} className="workspace workspace-layout">
+      {groupRail}
+      <aside className="workspace-people" aria-labelledby="people-heading">
+        <div className="people-rail-heading">
+          <h2 id="people-heading">{selected ? `Members (${members.length})` : 'People'}</h2>
+          {selected?.ownerId === userId && <button type="button" className="rail-button" onClick={() => setInviteOpen(true)}>+ Invite</button>}
         </div>
+        {selected ? <ul className="rail-members">{members.map(member => (
+                    <li key={member.id} title={member.name}>
+                      <span className="member-avatar" aria-hidden="true">{Array.from(member.name.trim())[0]?.toLocaleUpperCase() ?? ''}</span>
+                      <span className="rail-member-name">{member.name}</span>
+                    </li>
+                  ))}</ul> : friends.length > 0 ? (
+          <ul className="rail-members">{friends.slice(0, 6).map(friend => <li key={friend.id} title={friend.name}>
+            <span className="member-avatar" aria-hidden="true">{Array.from(friend.name.trim())[0]?.toLocaleUpperCase()}</span>
+            <span className="rail-member-name">{friend.name}</span>
+          </li>)}</ul>
+        ) : <p className="prompt-muted">Find friends to shop with.</p>}
+        <a className="rail-link" href="/people" onClick={event => follow(event, 'people')}>Manage people <span aria-hidden="true">→</span></a>
+      </aside>
+      <div className="workspace-content">
+        {!inviteOpen && notice && <p className="status-banner" role="status">{notice}</p>}
+        {!inviteOpen && error && <p className="error-text" role="alert">{error}</p>}
+        {loadError && <p className="error-text" role="alert">{loadError} <button type="button" className="ghost-button" onClick={() => void reloadGroups()}>Try again</button></p>}
+      <section aria-label="Discover" hidden={tab !== 'discover'}>
+        <DiscoveryPanel browseCatalog onDemoCatalog={setDemoCatalog}
+          actionLabel={selected ? `Send to ${selected.name}` : 'Save offer & create group'}
+          onSelectOffer={handleSendOffer} />
+      </section>
+
+      <div hidden={tab !== 'people'}>
+        <SocialPanel active={tab === 'people'} onJoinedGroup={handleJoinedFromSocial} onInviteCountChange={setPeopleBadge} />
+      </div>
+
+      <section aria-label="Groups" hidden={tab !== 'groups'} className="space-y-5">
+          {token && (
+            <div className="prompt-card invite-card space-y-2">
+              {preview?.state === 'loading' && <p>Checking invitation…</p>}
+              {preview?.state === 'valid' && !preview.alreadyMember && (
+                <>
+                  <p className="prompt-label">Group invitation</p>
+                  <p>You have an invitation to join <strong>{preview.groupName}</strong> (created by {preview.ownerName}).</p>
+                  <div className="row-actions">
+                    <button className="ink-button-small" disabled={busy} onClick={accept}>Accept invitation</button>
+                    <button className="text-button" type="button" disabled={busy} onClick={dismissInvite}>Dismiss</button>
+                  </div>
+                </>
+              )}
+              {preview?.state === 'valid' && preview.alreadyMember && (
+                <>
+                  <p>You are already a member of <strong>{preview.groupName}</strong> (created by {preview.ownerName}).</p>
+                  <button className="text-button" type="button" disabled={busy} onClick={dismissInvite}>Dismiss</button>
+                </>
+              )}
+              {preview?.state === 'unavailable' && (
+                <>
+                  <p>This invitation is unavailable, expired, or already used.</p>
+                  <button className="text-button" type="button" disabled={busy} onClick={dismissInvite}>Dismiss</button>
+                </>
+              )}
+              {!preview && (
+                <button className="ink-button-small" disabled={busy} onClick={accept}>Accept invitation</button>
+              )}
+            </div>
+          )}
+
+            {selected && <div className="group-detail space-y-5">
+              <header className="group-overview space-y-3">
+                <h3 className="group-title">{selected.name}</h3>
+              </header>
+
+              {members.length > 0 && (
+                <Purchases
+                  key={selected.id + ':' + groupVisit}
+                  groupId={selected.id}
+                  active={tab === 'groups'}
+                  members={members}
+                  userId={userId}
+                  pendingOffer={pendingOffer?.groupId === selected.id ? pendingOffer : null}
+                  onPendingOfferConsumed={consumePendingOffer}
+                />
+              )}
+
+            </div>}
+            {!selected && <p className="prompt-muted">Create a group to start planning a purchase.</p>}
       </section>
     </div>
-  </div>;
+    <dialog ref={inviteDialog} className="workspace-dialog" aria-labelledby="invite-dialog-title" onClose={() => setInviteOpen(false)}
+      onClick={event => { if (event.target === event.currentTarget) setInviteOpen(false); }}>
+      <div className="workspace-dialog-content">
+        <div className="people-rail-heading">
+          <h2 id="invite-dialog-title">Invite to {selected?.name}</h2>
+          <button type="button" className="ghost-button" onClick={() => setInviteOpen(false)}>Close</button>
+        </div>
+        {inviteOpen && error && <p className="error-text" role="alert">{error}</p>}
+        {inviteOpen && notice && <p className="status-banner" role="status">{notice}</p>}
+        <div className="space-y-4">
+          {invitableFriends.length > 0 && (
+            <div className="space-y-2">
+              <p className="prompt-muted">Invite a friend directly in-app:</p>
+              <ul className="person-list">
+                {invitableFriends.map(friend => (
+                  <li key={friend.id} className="person-row">
+                    <div className="person-identity">
+                      <span className="member-avatar" aria-hidden="true">{Array.from(friend.name.trim())[0]?.toLocaleUpperCase() ?? ''}</span>
+                      <span className="person-name">{friend.name}</span>
+                    </div>
+                    <button type="button" className="ink-button-small" disabled={busy} onClick={() => sendDirectInvite(friend)}>Invite</button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {directInvites.length > 0 && (
+            <div className="space-y-2">
+              <p className="prompt-muted">Pending friend invites:</p>
+              <ul className="person-list">
+                {directInvites.map(invite => (
+                  <li key={invite.id} className="person-row">
+                    <span className="person-name">{invite.inviteeName} · Pending</span>
+                    <button type="button" className="text-button" disabled={busy} onClick={() => cancelDirectInvite(invite.id)}>Cancel</button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <div className="invite-link-block space-y-3">
+            <p className="prompt-muted">Share a one-time link (expires in 7 days) for someone without an account yet.</p>
+            <button className="ghost-button" disabled={busy} onClick={createInvite}>Create invitation link</button>
+            {inviteLink && (
+              <label className="block">
+                Share this link
+                <input className="mt-1 block w-full" readOnly value={inviteLink} onFocus={event => event.currentTarget.select()} />
+              </label>
+            )}
+            {invites.length > 0 && (
+              <ul className="invite-history">
+                {invites.map(invite => {
+                  const expired = Date.parse(invite.expiresAt) <= Date.now();
+                  const state = invite.acceptedAt ? 'Used' : invite.revokedAt ? 'Revoked' : expired ? 'Expired' : 'Active';
+                  return <li key={invite.id} className="invite-history-row">
+                    <span>{state} · expires {new Date(invite.expiresAt).toLocaleString()}</span>
+                    {state === 'Active' && <button className="text-button" disabled={busy} onClick={() => revoke(invite.id)}>Revoke</button>}
+                  </li>;
+                })}
+              </ul>
+            )}
+          </div>
+        </div>
+      </div>
+    </dialog>
+    </main>
+  </>;
 }

@@ -59,7 +59,7 @@ test('completes pilot price reapproval and simulated settlement from the purchas
           duplicateKeys.push(message.text());
         }
       });
-      await page.goto('/');
+      await page.goto('/groups');
       await page.getByRole('button', { name: 'M5 Roommates', exact: true }).click();
       await page.getByRole('button', { name: /^Pilot microwave/ }).click();
     }

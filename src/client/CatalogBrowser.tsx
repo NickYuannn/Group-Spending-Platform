@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useState, type FormEvent, type ReactNode } from 'react';
 import { catalogProductSchema, type CatalogBrowseQuery, type CatalogBrowseResult } from '../shared/discovery.js';
-import { formatDollars, OfferSummary } from './OfferSummary.js';
+import { formatDollars, formatFee, OfferSummary } from './OfferSummary.js';
 import type { SelectedOfferDraft } from './DiscoveryPanel.js';
 
 const categoryLabels: Record<NonNullable<CatalogBrowseQuery['category']>, string> = {
@@ -12,10 +12,11 @@ const categoryLabels: Record<NonNullable<CatalogBrowseQuery['category']>, string
   'outdoor-equipment': 'Outdoor equipment',
 };
 
-export function CatalogBrowser({ fallback, actionLabel, onSelectOffer }: {
+export function CatalogBrowser({ fallback, actionLabel, onSelectOffer, onDemoCatalog }: {
   fallback: ReactNode;
   actionLabel: string;
   onSelectOffer: (offer: SelectedOfferDraft) => void;
+  onDemoCatalog?: (configured: boolean) => void;
 }) {
   const filterId = useId();
   const focusTitle = useCallback((node: HTMLHeadingElement | null) => node?.focus(), []);
@@ -37,14 +38,17 @@ export function CatalogBrowser({ fallback, actionLabel, onSelectOffer }: {
         const result = await fetch(url, { signal: controller.signal });
         if (!result.ok) throw new Error('Could not load catalog');
         const { catalog: data } = await result.json() as { catalog: CatalogBrowseResult | null };
-        if (!controller.signal.aborted) setResponse({ key, data });
+        if (!controller.signal.aborted) {
+          setResponse({ key, data });
+          onDemoCatalog?.(data !== null);
+        }
       } catch {
         if (!controller.signal.aborted) setResponse({ key });
       }
     }
     void load();
     return () => controller.abort();
-  }, [key, url]);
+  }, [key, onDemoCatalog, url]);
 
   function changeFilters(change: Partial<CatalogBrowseQuery>) {
     setSelectedId(null);
@@ -58,11 +62,12 @@ export function CatalogBrowser({ fallback, actionLabel, onSelectOffer }: {
 
   const loaded = response?.key === key;
   const data = loaded ? response.data : undefined;
-  if (data === null) return fallback;
+  if (data === null) return <section aria-label="Product catalog" className="catalog-browser">
+    {fallback}
+  </section>;
   const selected = data?.products.find(entry => entry.product.id === selectedId);
 
-  return <section aria-label="Demo catalog" className="catalog-browser">
-    <p className="offer-provenance">Demo catalog · Simulated prices and availability</p>
+  return <section aria-label="Product catalog" className="catalog-browser">
     {selected ? <>
       <button type="button" className="text-button catalog-back" onClick={() => setSelectedId(null)}>← Back to catalog</button>
       <div className="catalog-detail">
@@ -78,12 +83,12 @@ export function CatalogBrowser({ fallback, actionLabel, onSelectOffer }: {
           </dl>
         </div>
       </div>
-      <section aria-label="Compare simulated offers" className="catalog-browser">
-        <h4 className="discovery-heading">Compare simulated offers</h4>
+      <section aria-label="Available offers" className="catalog-browser">
+        <h4 className="discovery-heading">Available offers</h4>
         <div className="catalog-grid">
-          {selected.offers.map(offer => <article key={offer.id} className="offer-list-item catalog-offer">
-            <OfferSummary offer={offer} />
-            <button type="button" className="ink-button-small" onClick={() => onSelectOffer({
+          {selected.offers.map(offer => <article key={offer.id} className="catalog-offer">
+            <OfferSummary offer={offer} showDemoBadge={false} />
+            <button type="button" className="catalog-primary-button" onClick={() => onSelectOffer({
               selection: { source: 'catalog', offerId: offer.id }, preview: offer,
             })}>{actionLabel}</button>
           </article>)}
@@ -92,11 +97,11 @@ export function CatalogBrowser({ fallback, actionLabel, onSelectOffer }: {
     </> : <>
       <form className="discovery-search-form flex flex-wrap gap-2" onSubmit={search}>
         <input aria-label="Search products" value={query} onChange={event => setQuery(event.target.value)}
-          placeholder="Search demo products" maxLength={200} className="min-w-0 flex-1" />
-        <button type="submit" className="ink-button">Search</button>
+          placeholder="Search products" maxLength={200} className="min-w-0 flex-1" />
+        <button type="submit" className="ink-button catalog-primary-button">Search</button>
       </form>
       <div className="catalog-filters">
-        <div>
+        <div className="catalog-filter">
           <label htmlFor={filterId + '-category'}>Category</label>
           <select id={filterId + '-category'} value={filters.category ?? ''} onChange={event => changeFilters({
             category: event.target.value as CatalogBrowseQuery['category'] || undefined,
@@ -105,8 +110,8 @@ export function CatalogBrowser({ fallback, actionLabel, onSelectOffer }: {
             {catalogProductSchema.shape.category.options.map(category => <option key={category} value={category}>{categoryLabels[category]}</option>)}
           </select>
         </div>
-        <div>
-          <label htmlFor={filterId + '-availability'}>Simulated availability</label>
+        <div className="catalog-filter">
+          <label htmlFor={filterId + '-availability'}>Availability</label>
           <select id={filterId + '-availability'} value={filters.availability ?? ''} onChange={event => changeFilters({
             availability: event.target.value as CatalogBrowseQuery['availability'] || undefined,
           })}>
@@ -116,34 +121,44 @@ export function CatalogBrowser({ fallback, actionLabel, onSelectOffer }: {
             <option value="backorder">Backorder</option>
           </select>
         </div>
-        <div>
+        <div className="catalog-filter">
           <label htmlFor={filterId + '-sort'}>Sort by</label>
           <select id={filterId + '-sort'} value={filters.sort} onChange={event => changeFilters({ sort: event.target.value as CatalogBrowseQuery['sort'] })}>
             <option value="name">Product name</option>
-            <option value="price-low">Lowest demo price</option>
-            <option value="price-high">Highest demo price</option>
+            <option value="price-low">Lowest price</option>
+            <option value="price-high">Highest price</option>
           </select>
         </div>
       </div>
-      {!loaded && <p role="status">Loading demo products…</p>}
-      {loaded && !data && <div role="alert">Could not load the demo catalog. <button type="button" className="text-button" onClick={() => setRetry(value => value + 1)}>Try again</button></div>}
-      {data && (data.total === 0 ? <div>
-        <p role="status">No demo products match these filters.</p>
+      {!loaded && <p className="catalog-loading" role="status">Loading products…</p>}
+      {loaded && !data && <div className="catalog-message" role="alert">
+        <h3>Catalog unavailable</h3>
+        <p>We could not load products. Check your connection and try again.</p>
+        <button type="button" className="ghost-button" onClick={() => setRetry(value => value + 1)}>Try again</button>
+      </div>}
+      {data && (data.total === 0 ? <div className="catalog-message">
+        <p role="status">No products found. Try another search or clear the filters.</p>
         <button type="button" className="text-button" onClick={() => {
           setQuery('');
           changeFilters({ q: '', category: undefined, availability: undefined, sort: 'name' });
         }}>Clear filters</button>
       </div> : <>
-        <p className="prompt-muted" role="status">{data.total} demo products · Page {data.page} of {data.pageCount}</p>
+        <p className="prompt-muted" role="status">{data.total} products · Page {data.page} of {data.pageCount}</p>
         <ul className="catalog-grid">
-          {data.products.map(({ product, title, fromPriceCents }) => <li className="catalog-product" key={product.id}>
-            <img src={product.imagePath} alt="" width={320} height={240} loading="lazy" />
-            <div className="catalog-product-copy">
-              <p className="offer-meta">{categoryLabels[product.category]} · {product.brand}</p>
-              <h3><button type="button" className="catalog-product-title" onClick={() => setSelectedId(product.id)}>{title}</button></h3>
-              <p className="offer-price">Demo from ${formatDollars(fromPriceCents)}</p>
-            </div>
-          </li>)}
+          {data.products.map(({ product, title, fromPriceCents, offers }) => {
+            const lowest = offers.find(offer => offer.priceCents === fromPriceCents);
+            return <li className="catalog-product" key={product.id}>
+              <img src={product.imagePath} alt="" width={320} height={240} loading="lazy" />
+              <div className="catalog-product-copy">
+                <p className="offer-meta">{categoryLabels[product.category]} · {product.brand}</p>
+                <h3><button type="button" className="catalog-product-title" onClick={() => setSelectedId(product.id)}>{title}</button></h3>
+                <div className="catalog-product-price">
+                  <p className="offer-price">From ${formatDollars(fromPriceCents)}</p>
+                  {lowest && <p className="offer-meta">{formatFee('Shipping', lowest.shipping)} · {formatFee('Tax', lowest.tax)}</p>}
+                </div>
+              </div>
+            </li>;
+          })}
         </ul>
         {data.pageCount > 1 && <nav className="row-actions" aria-label="Catalog pages">
           <button type="button" className="ghost-button" disabled={data.page <= 1} onClick={() => changeFilters({ page: data.page - 1 })}>Previous</button>

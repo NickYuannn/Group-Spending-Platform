@@ -112,14 +112,7 @@ export function SocialPanel({
     });
   }
 
-  return <section className="tab-view space-y-5" aria-labelledby="people-heading">
-    <div className="page-heading-row">
-      <div>
-        <p className="eyebrow">PEOPLE</p>
-        <h2 id="people-heading" className="editorial-heading">Your circle</h2>
-      </div>
-    </div>
-
+  return <section className="tab-view people-view" aria-label="People">
     <div className="prompt-card space-y-3">
       <p className="prompt-label">Add someone you know</p>
       <form className="inline-form" onSubmit={sendRequest}>
