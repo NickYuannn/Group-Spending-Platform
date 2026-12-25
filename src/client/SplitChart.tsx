@@ -1,10 +1,12 @@
+import { useState } from 'react';
+
 const SLICE_COLORS = [
-  '#5c2d52', // deep plum
-  '#2a2624', // ink charcoal
-  '#8c6d82', // dusty mauve
-  '#485866', // slate blue-gray
-  '#647368', // muted sage
-  '#a59790', // warm stone
+  '#2458c6', // royal blue
+  '#274472', // navy
+  '#6384c3', // medium blue
+  '#567c98', // blue slate
+  '#7766a8', // muted violet
+  '#438b91', // muted teal
 ];
 
 export type SplitDatum = {
@@ -63,6 +65,7 @@ function donutArcPath(cx: number, cy: number, outerR: number, innerR: number, st
 const formatMoney = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
 export function SplitChart({ totalCents, items }: { totalCents: number | null; items: SplitDatum[] }) {
+  const [activeUserId, setActiveUserId] = useState<string | null>(null);
   if (totalCents === null) {
     return <p className="prompt-muted">Add an estimated total to see how the cut breaks down.</p>;
   }
@@ -78,9 +81,12 @@ export function SplitChart({ totalCents, items }: { totalCents: number | null; i
   const cx = size / 2;
   const cy = size / 2;
   const outerR = 88;
-  const innerR = 54;
+  const innerR = 60;
   const positiveSlices = slices.filter(slice => slice.amountCents > 0);
   const singleFullSlice = positiveSlices.length === 1;
+  const activeSlice = slices.find(slice => slice.userId === activeUserId);
+  const centerName = activeSlice?.label ?? 'total';
+  const centerAmount = activeSlice ? formatMoney(activeSlice.amountCents) : formatMoney(totalCents);
 
   return <div className="split-chart-layout">
     <div className="split-chart-figure">
@@ -88,7 +94,13 @@ export function SplitChart({ totalCents, items }: { totalCents: number | null; i
         <title>Contribution split totaling {formatMoney(totalCents)}</title>
         {singleFullSlice ? (
           <>
-            <circle cx={cx} cy={cy} r={(outerR + innerR) / 2} fill="none" stroke={positiveSlices[0].color} strokeWidth={outerR - innerR}>
+            <circle
+              cx={cx} cy={cy} r={(outerR + innerR) / 2} fill="none"
+              stroke={positiveSlices[0].color} strokeWidth={outerR - innerR}
+              className={`split-chart-slice${activeUserId && activeUserId !== positiveSlices[0].userId ? ' is-muted' : ''}${activeUserId === positiveSlices[0].userId ? ' is-active' : ''}`}
+              onPointerEnter={() => setActiveUserId(positiveSlices[0].userId)}
+              onPointerLeave={() => setActiveUserId(null)}
+            >
               <title>{positiveSlices[0].label}: {formatMoney(positiveSlices[0].amountCents)} (100.0%)</title>
             </circle>
           </>
@@ -100,23 +112,39 @@ export function SplitChart({ totalCents, items }: { totalCents: number | null; i
               fill={slice.color}
               stroke="#ffffff"
               strokeWidth="2"
+              className={`split-chart-slice${activeUserId && activeUserId !== slice.userId ? ' is-muted' : ''}${activeUserId === slice.userId ? ' is-active' : ''}`}
+              onPointerEnter={() => setActiveUserId(slice.userId)}
+              onPointerLeave={() => setActiveUserId(null)}
             >
               <title>{slice.label}: {formatMoney(slice.amountCents)} ({slice.percentLabel})</title>
             </path>
           ))
         )}
-        <text x={cx} y={cy - 4} textAnchor="middle" className="split-chart-total">{formatMoney(totalCents)}</text>
-        <text x={cx} y={cy + 16} textAnchor="middle" className="split-chart-caption">total</text>
+        <text x={cx} y={cy - 4} textAnchor="middle" className="split-chart-total">{centerAmount}</text>
+        <text x={cx} y={cy + 16} textAnchor="middle" className="split-chart-caption">{centerName}</text>
       </svg>
     </div>
 
     <ul className="split-legend" aria-label="Split breakdown">
       {slices.map(slice => (
-        <li key={slice.userId} className="split-legend-row">
-          <span className="split-swatch" style={{ backgroundColor: slice.color }} aria-hidden="true" />
-          <span className="split-legend-name">{slice.label}</span>
-          <span className="split-legend-amount">{formatMoney(slice.amountCents)}</span>
-          <span className="split-legend-percent">{slice.percentLabel}</span>
+        <li key={slice.userId}>
+          <button
+            type="button"
+            className={`split-legend-row${activeUserId === slice.userId ? ' is-active' : ''}`}
+            aria-label={`${slice.label}, ${slice.status === 'approved' ? 'Approved' : slice.status === 'counteroffer' ? 'Counteroffer' : slice.status === 'declined' ? 'Declined' : 'Awaiting approval'}, ${formatMoney(slice.amountCents)}, ${slice.percentLabel}`}
+            onPointerEnter={() => setActiveUserId(slice.userId)}
+            onPointerLeave={() => setActiveUserId(null)}
+            onFocus={() => setActiveUserId(slice.userId)}
+            onBlur={() => setActiveUserId(null)}
+          >
+            <span className="split-swatch" style={{ backgroundColor: slice.color }} aria-hidden="true" />
+            <span className="split-legend-name">{slice.label}</span>
+            <span className={`split-legend-status split-status-${slice.status ?? 'awaiting'}`}>
+              {slice.status === 'approved' ? 'Approved' : slice.status === 'counteroffer' ? 'Counteroffer' : slice.status === 'declined' ? 'Declined' : 'Awaiting'}
+            </span>
+            <span className="split-legend-amount">{formatMoney(slice.amountCents)}</span>
+            <span className="split-legend-percent">{slice.percentLabel}</span>
+          </button>
         </li>
       ))}
     </ul>

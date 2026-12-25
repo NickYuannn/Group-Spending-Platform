@@ -29,9 +29,9 @@
 }
 
 .cp-banner-sandbox {
-  border: 1px solid #d6c3d2;
-  background: var(--plum-soft);
-  color: var(--plum);
+  border: 1px solid #bfd0f2;
+  background: var(--blue-soft);
+  color: var(--blue);
 }
 
 .cp-banner-pilot {
@@ -52,7 +52,7 @@
 }
 
 .cp-badge-sandbox {
-  background: var(--plum);
+  background: var(--blue);
   color: #fff;
 }
 
@@ -71,9 +71,9 @@
 
 .cp-heading {
   margin: 0;
-  font-family: Georgia, 'Times New Roman', serif;
+  font-family: inherit;
   font-size: 20px;
-  font-weight: 400;
+  font-weight: 650;
   color: var(--ink);
 }
 
@@ -138,7 +138,7 @@
   gap: 6px 12px;
   font-size: 13px;
   padding-bottom: 8px;
-  border-bottom: 1px solid #efebe8;
+  border-bottom: 1px solid #d9e2ef;
 }
 
 .cp-list-item:last-child {
@@ -161,8 +161,8 @@
   margin: 0;
   padding: 10px 14px;
   border-radius: 8px;
-  background: var(--plum-soft);
-  color: var(--plum);
+  background: var(--blue-soft);
+  color: var(--blue);
   font-size: 13px;
   font-weight: 500;
 }
