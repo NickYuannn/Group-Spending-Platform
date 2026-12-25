@@ -1,6 +1,6 @@
 ﻿import { describe, expect, it } from 'vitest';
 import { buildManualOfferPayload, describeOfferTotal, formatFee, statusMessage } from './DiscoveryPanel.js';
-import { cents, customShareTotalError, productLinkLabel } from './Purchases.js';
+import { allocateByBasisPoints, cents, customShareTotalError, formatBasisPoints, formatSharePercent, parsePercentBasisPoints, productLinkLabel } from './Purchases.js';
 
 describe('purchase amount entry', () => {
   it('converts decimal dollars to exact cents and permits an unknown optional total', () => {
@@ -22,6 +22,42 @@ describe('purchase amount entry', () => {
   it('formats product link labels with the hostname and falls back safely', () => {
     expect(productLinkLabel('https://www.merchant.example/item/123')).toBe('View product on merchant.example');
     expect(productLinkLabel('not-a-url')).toBe('View product');
+  });
+  it('parses percentage basis points strictly and allocates exact integer cents', () => {
+    expect(parsePercentBasisPoints('')).toBeNull();
+    expect(parsePercentBasisPoints('25')).toBe(2500);
+    expect(parsePercentBasisPoints('33.33')).toBe(3333);
+    expect(parsePercentBasisPoints('100.00')).toBe(10000);
+    for (const bad of ['-1', '100.01', '12.345', '1e2', 'abc']) {
+      expect(() => parsePercentBasisPoints(bad)).toThrow();
+    }
+    expect(formatBasisPoints(2500)).toBe('25');
+    expect(formatBasisPoints(3333)).toBe('33.33');
+    expect(formatBasisPoints(1250)).toBe('12.5');
+    expect(formatSharePercent(3000, 10000)).toBe('30.0%');
+    expect(formatSharePercent(333, 1000)).toBe('33.3%');
+    expect(formatSharePercent(0, 0)).toBe('—');
+    expect(allocateByBasisPoints(1000, [
+      { userId: 'a', bps: 3333 },
+      { userId: 'b', bps: 3333 },
+      { userId: 'c', bps: 3334 },
+    ])).toEqual([
+      { userId: 'a', amountCents: 333 },
+      { userId: 'b', amountCents: 333 },
+      { userId: 'c', amountCents: 334 },
+    ]);
+    // Unbalanced percentages never silently invent cents to reach totalCents.
+    expect(allocateByBasisPoints(10000, [
+      { userId: 'a', bps: 3333 },
+      { userId: 'b', bps: 3333 },
+      { userId: 'c', bps: 3333 },
+    ]).reduce((sum, s) => sum + s.amountCents, 0)).toBe(9999);
+    // Max-cent totals do not overflow safe integer math when multiplying by basis points.
+    const maxTotal = allocateByBasisPoints(2147483647, [
+      { userId: 'a', bps: 5000 },
+      { userId: 'b', bps: 5000 },
+    ]);
+    expect(maxTotal.reduce((sum, s) => sum + s.amountCents, 0)).toBe(2147483647);
   });
 });
 
