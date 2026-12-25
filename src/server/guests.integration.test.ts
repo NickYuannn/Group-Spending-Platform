@@ -120,11 +120,11 @@ describe('scoped guest participant identity and sessions', () => {
         CREATE TABLE "proposal_participant" ("versionId" text NOT NULL, "userId" text NOT NULL REFERENCES "user"(id), "amountCents" integer);
         CREATE TABLE "proposal_decision" ("versionId" text NOT NULL, "userId" text NOT NULL REFERENCES "user"(id), type text NOT NULL, "amountCents" integer, "createdAt" timestamptz NOT NULL DEFAULT now());
       `);
-      await client.query(`INSERT INTO "user" (id, name) VALUES ('u1', 'Alex'), ('u2', 'Sam')`);
+      await client.query(`INSERT INTO "user" (id, name) VALUES ('u1', 'Alex'), ('u2', 'Sam'), ('u3', '   ')`);
       await client.query(`INSERT INTO "proposal" (id, "createdBy") VALUES ('p1', 'u1')`);
       await client.query(`INSERT INTO "proposal_version" (id, "proposalId") VALUES ('v1', 'p1'), ('v2', 'p1')`);
       await client.query(`INSERT INTO "proposal_participant" ("versionId", "userId", "amountCents") VALUES ('v1', 'u1', 2500), ('v1', 'u2', 2500), ('v2', 'u1', 3000), ('v2', 'u2', 2000)`);
-      await client.query(`INSERT INTO "proposal_decision" ("versionId", "userId", type, "amountCents") VALUES ('v1', 'u1', 'approve', NULL), ('v1', 'u2', 'counteroffer', 2000)`);
+      await client.query(`INSERT INTO "proposal_decision" ("versionId", "userId", type, "amountCents") VALUES ('v1', 'u1', 'approve', NULL), ('v1', 'u2', 'counteroffer', 2000), ('v1', 'u3', 'decline', NULL)`);
 
       const migrationSql = await readFile(new URL('../../drizzle/0011_guest_participant_identity.sql', import.meta.url), 'utf8');
       for (const stmt of migrationSql.split('--> statement-breakpoint')) {
@@ -135,8 +135,9 @@ describe('scoped guest participant identity and sessions', () => {
       const tpRows = await client.query<{ id: string; userId: string; kind: string; displayName: string }>(
         'SELECT id, "userId", kind, "displayName" FROM "transaction_participant" ORDER BY "userId"',
       );
-      expect(tpRows.rows).toHaveLength(2);
-      expect(tpRows.rows.map(r => r.userId)).toEqual(['u1', 'u2']);
+      expect(tpRows.rows).toHaveLength(3);
+      expect(tpRows.rows.map(r => r.userId)).toEqual(['u1', 'u2', 'u3']);
+      expect(tpRows.rows.find(r => r.userId === 'u3')!.displayName).toBe('Participant');
       expect(tpRows.rows.every(r => r.kind === 'registered')).toBe(true);
 
       // Stable participantId reused across v1 and v2; exact amounts and approvals preserved.
@@ -151,10 +152,11 @@ describe('scoped guest participant identity and sessions', () => {
       const pdRows = await client.query<{ userId: string; type: string; amountCents: number | null; participantId: string }>(
         'SELECT "userId", type, "amountCents", "participantId" FROM "proposal_decision" ORDER BY "userId"',
       );
-      expect(pdRows.rows).toHaveLength(2);
+      expect(pdRows.rows).toHaveLength(3);
       expect(pdRows.rows[0]).toMatchObject({ userId: 'u1', type: 'approve', amountCents: null });
       expect(pdRows.rows[1]).toMatchObject({ userId: 'u2', type: 'counteroffer', amountCents: 2000 });
-      expect((await client.query('SELECT count(*)::int AS count FROM "user"')).rows[0].count).toBe(2);
+      expect(pdRows.rows[2]).toMatchObject({ userId: 'u3', type: 'decline', amountCents: null });
+      expect((await client.query('SELECT count(*)::int AS count FROM "user"')).rows[0].count).toBe(3);
     } finally {
       await client.query('ROLLBACK');
       client.release();
@@ -434,5 +436,65 @@ describe('scoped guest participant identity and sessions', () => {
     expect(out.statusCode).toBe(204);
     expect(String(out.headers['set-cookie'])).toContain('Max-Age=0');
     expect((await app.inject({ method: 'GET', url: '/api/guest/session', headers: { cookie: logoutCookie.pair } })).statusCode).toBe(401);
+  }, 15000);
+
+  it('rejects repeat-visit resume if session is revoked while redeem waits for lock, and avoids deadlocks against recovery issuance', async () => {
+    const owner = await signup(15);
+    const { proposalId } = await createGroupAndProposal(owner.cookie, [owner.id], 'Espresso');
+
+    // Regression for Finding 1: session revoked while repeat-visit redeem is waiting on lock.
+    const slot = await app.inject({
+      method: 'POST',
+      url: `/api/proposals/${proposalId}/guests`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { displayName: 'Resume Race Guest' },
+    });
+    const pId = slot.json().participant.id as string;
+    const tok = tokenFromGuestLink(slot.json().invitation.link);
+    const firstRedeem = await app.inject({
+      method: 'POST',
+      url: '/api/guest/redeem',
+      headers: { origin: baseURL },
+      payload: { token: tok },
+    });
+    expect(firstRedeem.statusCode).toBe(200);
+    const cookie = extractGuestCookie(firstRedeem.headers);
+
+    const locker = await pool.connect();
+    try {
+      await locker.query('BEGIN');
+      await locker.query('SELECT id FROM "guest_invitation" WHERE id = $1 FOR UPDATE', [slot.json().invitation.id]);
+      const pendingResume = app.inject({
+        method: 'POST',
+        url: '/api/guest/redeem',
+        headers: { cookie: cookie.pair, origin: baseURL },
+        payload: { token: tok },
+      });
+      await new Promise(resolve => setTimeout(resolve, 150));
+      // Revoke the session directly while redeem is blocked on lock.
+      await locker.query('UPDATE "guest_session" SET "revokedAt" = clock_timestamp(), "revokedReason" = \'test_race\' WHERE "participantId" = $1 AND "revokedAt" IS NULL', [pId]);
+      await locker.query('COMMIT');
+      const resumeRes = await pendingResume;
+      expect(resumeRes.statusCode).toBe(409);
+    } finally {
+      await locker.query('ROLLBACK');
+      locker.release();
+    }
+
+    // Concurrent recovery issuance vs. redemption must never deadlock (no 500 responses).
+    const slot2 = await app.inject({
+      method: 'POST',
+      url: `/api/proposals/${proposalId}/guests`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { displayName: 'Lock Order Guest' },
+    });
+    const p2Id = slot2.json().participant.id as string;
+    const tok2 = tokenFromGuestLink(slot2.json().invitation.link);
+    const [redeemRes, recoveryRes] = await Promise.all([
+      app.inject({ method: 'POST', url: '/api/guest/redeem', headers: { origin: baseURL }, payload: { token: tok2 } }),
+      app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/guests/${p2Id}/invitations`, headers: { cookie: owner.cookie, origin: baseURL }, payload: {} }),
+    ]);
+    expect([200, 409]).toContain(redeemRes.statusCode);
+    expect(recoveryRes.statusCode).toBe(201);
   }, 15000);
 });

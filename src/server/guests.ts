@@ -247,7 +247,7 @@ function buildGuestInviteLink(baseURL: string, token: string): string {
 }
 
 export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, baseURL: string) {
-  const secureCookie = baseURL.startsWith('https:');
+  const secureCookie = new URL(baseURL).protocol === 'https:';
 
   async function actor(request: FastifyRequest): Promise<string | null> {
     return (await auth.api.getSession({ headers: fromNodeHeaders(request.headers) }))?.user.id ?? null;
@@ -479,8 +479,10 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const candidate = await client.query<{ id: string; tokenHash: string }>(
-        'SELECT id, "tokenHash" FROM "guest_invitation" WHERE "tokenHash" = $1 FOR UPDATE',
+      // Look up candidate invitation without locking first so we always acquire
+      // locks in canonical order: transaction_participant -> guest_invitation -> guest_session.
+      const candidate = await client.query<{ id: string; participantId: string; tokenHash: string }>(
+        'SELECT id, "participantId", "tokenHash" FROM "guest_invitation" WHERE "tokenHash" = $1',
         [presentedHash],
       );
       if (candidate.rowCount !== 1 || !tokenHashesEqual(candidate.rows[0].tokenHash, presentedHash)) {
@@ -488,6 +490,18 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
         return reply.code(409).send({ error: 'Invitation unavailable' });
       }
 
+      const partRes = await client.query<{ id: string; kind: string; status: string; displayName: string }>(
+        'SELECT id, kind, status, "displayName" FROM "transaction_participant" WHERE id = $1 FOR UPDATE',
+        [candidate.rows[0].participantId],
+      );
+      const participant = partRes.rows[0];
+      if (!participant || participant.kind !== 'guest' || !['invited', 'active'].includes(participant.status)) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Invitation unavailable' });
+      }
+
+      // Lock invitation row after participant, then re-read current state in a separate statement.
+      await client.query('SELECT id FROM "guest_invitation" WHERE id = $1 FOR UPDATE', [candidate.rows[0].id]);
       const invRes = await client.query<{
         id: string;
         participantId: string;
@@ -509,30 +523,32 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
         return reply.code(409).send({ error: 'Invitation unavailable' });
       }
 
-      const partRes = await client.query<{ id: string; kind: string; status: string; displayName: string }>(
-        'SELECT id, kind, status, "displayName" FROM "transaction_participant" WHERE id = $1 FOR UPDATE',
-        [inv.participantId],
-      );
-      const participant = partRes.rows[0];
-      if (!participant || participant.kind !== 'guest' || !['invited', 'active'].includes(participant.status)) {
-        await client.query('ROLLBACK');
-        return reply.code(409).send({ error: 'Invitation unavailable' });
-      }
-
-      // Repeat visit from the SAME active guest session resumes cleanly without issuing duplicates.
+      // Repeat visit from the SAME active guest session resumes cleanly only if
+      // the session is still unrevoked and unexpired inside this locked transaction.
       if (inv.redeemedAt !== null) {
         if (existingGuest && existingGuest.participantId === inv.participantId && !inv.expired) {
-          await client.query('UPDATE "guest_session" SET "lastSeenAt" = clock_timestamp() WHERE id = $1 AND "revokedAt" IS NULL', [existingGuest.sessionId]);
-          await client.query('COMMIT');
-          return {
-            participantId: existingGuest.participantId,
-            subjectType: existingGuest.subjectType,
-            subjectId: existingGuest.subjectId,
-            displayName: existingGuest.displayName,
-            expiresAt: existingGuest.expiresAt,
-            resumed: true,
-            conflictWithSignedInUser,
-          };
+          const refreshed = await client.query<{ expiresAt: Date | string }>(
+            `UPDATE "guest_session"
+             SET "lastSeenAt" = clock_timestamp()
+             WHERE id = $1 AND "participantId" = $2 AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp()
+             RETURNING "expiresAt"`,
+            [existingGuest.sessionId, inv.participantId],
+          );
+          if (refreshed.rowCount === 1) {
+            const refreshedExpires = refreshed.rows[0].expiresAt instanceof Date
+              ? refreshed.rows[0].expiresAt.toISOString()
+              : new Date(refreshed.rows[0].expiresAt).toISOString();
+            await client.query('COMMIT');
+            return {
+              participantId: existingGuest.participantId,
+              subjectType: existingGuest.subjectType,
+              subjectId: existingGuest.subjectId,
+              displayName: participant.displayName,
+              expiresAt: refreshedExpires,
+              resumed: true,
+              conflictWithSignedInUser,
+            };
+          }
         }
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Invitation has already been redeemed; ask the organizer for a recovery link' });
