@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { formatDollars } from './DiscoveryPanel.js';
+import { GuestActionControls } from './GuestActionControls.js';
 
 export type GuestPageMode =
   | { kind: 'guest-invite'; token: string }
@@ -284,6 +285,16 @@ export function GuestInvitePage({
           <p className="prompt-muted">
             Guest access is scoped exclusively to this purchase. No group history or other purchases are visible.
           </p>
+          <GuestActionControls
+            onSessionLost={() => { setTransaction(null); onDone(); }}
+            onProposalChanged={() => {
+              void fetch('/api/guest/transaction')
+                .then(async res => {
+                  if (res.ok) setTransaction(await res.json() as ScopedTransaction);
+                })
+                .catch(() => {});
+            }}
+          />
           <div className="guest-actions">
             <button type="button" className="ghost-button" disabled={busy} onClick={() => void leaveGuestSession()}>
               Leave guest session

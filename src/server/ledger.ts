@@ -364,7 +364,8 @@ export async function recordFundingEventAndLedger(
 export type RecordAuditEventInput = {
   proposalId: string;
   versionId?: string | null;
-  actorId: string;
+  actorId?: string | null;
+  actorParticipantId?: string | null;
   action: string;
   environment?: 'sandbox' | 'pilot';
   isSimulated?: boolean;
@@ -387,12 +388,15 @@ export async function recordAuditEvent(
   if (action.length === 0) {
     throw new Error('Audit event action must not be empty');
   }
+  if (!input.actorId && !input.actorParticipantId) {
+    throw new Error('Audit event requires actorId or actorParticipantId');
+  }
   await client.query(
     `INSERT INTO "audit_event" (
-      id, "proposalId", "versionId", "actorId", action, environment, "isSimulated", details
+      id, "proposalId", "versionId", "actorId", "actorParticipantId", action, environment, "isSimulated", details
     )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [randomUUID(), input.proposalId, input.versionId ?? null, input.actorId, action, environment, isSimulated, input.details ?? null],
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    [randomUUID(), input.proposalId, input.versionId ?? null, input.actorId ?? null, input.actorParticipantId ?? null, action, environment, isSimulated, input.details ?? null],
   );
 }
 

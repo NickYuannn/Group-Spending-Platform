@@ -322,7 +322,8 @@ export const auditEvent = pgTable('audit_event', {
   id: text('id').primaryKey(),
   proposalId: text('proposalId').notNull().references(() => proposal.id),
   versionId: text('versionId').references(() => proposalVersion.id),
-  actorId: text('actorId').notNull().references(() => user.id),
+  actorId: text('actorId').references(() => user.id),
+  actorParticipantId: text('actorParticipantId').references(() => transactionParticipant.id),
   action: text('action').notNull(),
   environment: text('environment').notNull().default('sandbox'),
   isSimulated: boolean('isSimulated').notNull().default(true),
@@ -334,6 +335,7 @@ export const auditEvent = pgTable('audit_event', {
   check('audit_event_environment_chk', sql`${table.environment} IN ('sandbox', 'pilot')`),
   check('audit_event_simulated_chk', sql`(${table.environment} = 'sandbox' AND ${table.isSimulated} = true) OR (${table.environment} = 'pilot' AND ${table.isSimulated} = false)`),
   check('audit_event_action_chk', sql`char_length(btrim(${table.action})) > 0`),
+  check('audit_event_actor_chk', sql`${table.actorId} IS NOT NULL OR ${table.actorParticipantId} IS NOT NULL`),
 ]);
 
 export const purchaseRecord = pgTable('purchase_record', {
@@ -376,6 +378,7 @@ export const settlement = pgTable('settlement', {
   mode: text('mode').notNull(),
   recipientId: text('recipientId').notNull().references(() => user.id),
   payerId: text('payerId').references(() => user.id),
+  payerParticipantId: text('payerParticipantId').references(() => transactionParticipant.id),
   idempotencyKey: text('idempotencyKey').notNull().unique(),
   requestHash: text('requestHash').notNull(),
   amountCents: integer('amountCents').notNull(),
@@ -384,7 +387,8 @@ export const settlement = pgTable('settlement', {
   isSimulated: boolean('isSimulated').notNull(),
   verified: boolean('verified').notNull(),
   reference: text('reference'),
-  createdBy: text('createdBy').notNull().references(() => user.id),
+  createdBy: text('createdBy').references(() => user.id),
+  createdByParticipantId: text('createdByParticipantId').references(() => transactionParticipant.id),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [
   uniqueIndex('settlement_sandbox_once_idx').on(table.proposalId, table.versionId).where(sql`${table.mode} = 'sandbox'`),
@@ -393,6 +397,7 @@ export const settlement = pgTable('settlement', {
   check('settlement_currency_chk', sql`${table.currency} = 'USD'`),
   check('settlement_amount_chk', sql`${table.amountCents} > 0 OR (${table.mode} = 'sandbox' AND ${table.amountCents} = 0)`),
   check('settlement_mode_flags_chk', sql`(${table.mode} = 'sandbox' AND ${table.status} = 'settled' AND ${table.isSimulated} = true AND ${table.verified} = true) OR (${table.mode} = 'pilot' AND ${table.status} = 'self_reported_unverified' AND ${table.isSimulated} = false AND ${table.verified} = false)`),
+  check('settlement_creator_chk', sql`${table.createdBy} IS NOT NULL OR ${table.createdByParticipantId} IS NOT NULL`),
 ]);
 
 export const analyticsEvent = pgTable('analytics_event', {
