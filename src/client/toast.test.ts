@@ -9,7 +9,7 @@ it('restarts dismissal when the same toast is sent again', () => {
   let timer = restartToastTimer(null, dismiss);
 
   vi.advanceTimersByTime(3000);
-  timer = restartToastTimer(timer, dismiss);
+  restartToastTimer(timer, dismiss);
   vi.advanceTimersByTime(2000);
   expect(dismiss).not.toHaveBeenCalled();
   vi.advanceTimersByTime(2500);
