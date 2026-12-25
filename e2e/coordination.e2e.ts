@@ -73,6 +73,7 @@ test('four group members join, approve, and report a pilot purchase and reimburs
     await alice.getByRole('combobox', { name: /^Split/ }).selectOption('equal');
     await alice.getByRole('button', { name: 'Save', exact: true }).click();
     await alice.getByRole('button', { name: 'Submit', exact: true }).click();
+    await expect(alice.locator('.proposal-overview [data-proposal-status]').filter({ hasText: /^Negotiating$/ })).toBeVisible();
     await openPurchase(bob);
     await bob.getByLabel('Counteroffer ($)').fill('15.00');
     await bob.getByRole('button', { name: 'Offer my share' }).click();

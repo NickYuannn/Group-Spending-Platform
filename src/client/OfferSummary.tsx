@@ -1,4 +1,5 @@
 import { isDemoOffer, knownOfferSubtotalCents, type Fee, type ManualOffer, type ProductOffer } from '../shared/discovery.js';
+import { ProductPageLink } from './ProductPageLink.js';
 
 export function formatDollars(value: number | null | undefined): string {
   return value == null ? '' : (value / 100).toFixed(2);
@@ -23,7 +24,7 @@ export function OfferSummary({ offer, compact = false, showDemoBadge = true }: {
   const kindLabel = offer.provenance.kind === 'catalog' ? 'Catalog' : 'User-entered estimate';
   return <div className={compact ? 'offer-card offer-card-compact' : 'offer-card'}>
     <div className="offer-card-header">
-      <div className="offer-title-wrap"><p className="offer-title">{offer.title}</p>{demo && showDemoBadge && <span className="demo-offer-badge">Demo</span>}</div>
+      <div className="offer-title-wrap"><p className="offer-title">{offer.title}</p>{!demo && <ProductPageLink url={offer.url} />}{demo && showDemoBadge && <span className="demo-offer-badge">Demo</span>}</div>
       <p className="offer-price">${formatDollars(offer.priceCents)}</p>
     </div>
     <p className="offer-meta">{offer.merchant} · {formatFee('Shipping', offer.shipping)} · {formatFee('Tax', offer.tax)}</p>
@@ -40,6 +41,5 @@ export function OfferSummary({ offer, compact = false, showDemoBadge = true }: {
         </p>
       </div>
     </details>
-    {!demo && <a className="offer-link" href={offer.url} target="_blank" rel="noreferrer">Merchant <span aria-hidden="true">↗</span></a>}
   </div>;
 }

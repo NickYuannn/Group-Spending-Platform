@@ -1,6 +1,7 @@
 ﻿import { describe, expect, it } from 'vitest';
 import { buildManualOfferPayload, describeOfferTotal, formatFee, statusMessage } from './DiscoveryPanel.js';
-import { allocateByBasisPoints, cents, customShareTotalError, formatBasisPoints, formatSharePercent, parsePercentBasisPoints, productLinkLabel } from './Purchases.js';
+import { allocateByBasisPoints, cents, customShareTotalError, formatBasisPoints, formatSharePercent, parsePercentBasisPoints } from './Purchases.js';
+import { productPageTooltip } from './ProductPageLink.js';
 
 describe('purchase amount entry', () => {
   it('converts decimal dollars to exact cents and permits an unknown optional total', () => {
@@ -19,9 +20,9 @@ describe('purchase amount entry', () => {
     expect(customShareTotalError('', ['', ''])).toBeNull();
     expect(() => customShareTotalError('10.00', ['5.00', ''])).toThrow();
   });
-  it('formats product link labels with the hostname and falls back safely', () => {
-    expect(productLinkLabel('https://www.merchant.example/item/123')).toBe('View product on merchant.example');
-    expect(productLinkLabel('not-a-url')).toBe('View product');
+  it('formats product page tooltips with the hostname and falls back safely', () => {
+    expect(productPageTooltip('https://www.merchant.example/item/123')).toBe('View on merchant.example');
+    expect(productPageTooltip('not-a-url')).toBe('View on merchant');
   });
   it('parses percentage basis points strictly and allocates exact integer cents', () => {
     expect(parsePercentBasisPoints('')).toBeNull();

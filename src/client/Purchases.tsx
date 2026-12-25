@@ -10,6 +10,7 @@ import { useRevalidate } from './revalidate.js';
 import { SandboxFunding } from './SandboxFunding.js';
 import { CheckoutAndSettlementPanel } from './CheckoutAndSettlementPanel.js';
 import { SplitChart, type SplitDatum } from './SplitChart.js';
+import { ProductPageLink } from './ProductPageLink.js';
 
 type Member = { id: string; name: string };
 type Share = { userId: string; amountCents: number };
@@ -170,14 +171,6 @@ function buildShareValuesFromPercents(totalStr: string, participantIds: string[]
 }
 
 const dollars = formatDollars;
-
-export function productLinkLabel(url: string) {
-  try {
-    return `View product on ${new URL(url).hostname.replace(/^www\./i, '')}`;
-  } catch {
-    return 'View product';
-  }
-}
 
 class ProposalConflict extends Error {}
 
@@ -420,7 +413,10 @@ export function Purchases({
             <ProposalStatus status={detail.proposal.status} />
             {list.find(proposal => proposal.id === detail.proposal.id)?.isSimulated && <span className="sandbox-badge">Simulation</span>}
           </div>
-          <h4 ref={viewHeading} tabIndex={-1} className="split-title">{version.item}</h4>
+          <div className="proposal-product-heading">
+            <h4 ref={viewHeading} tabIndex={-1} className="split-title">{version.item}</h4>
+            {!version.offer && version.productUrl && !isDemoMerchantUrl(version.productUrl) && <ProductPageLink url={version.productUrl} />}
+          </div>
           <dl className="proposal-card-meta">
             <div><dt>Total</dt><dd>{version.totalCents === null ? 'Pending' : '$' + dollars(version.totalCents)}</dd></div>
             {currentShare != null && <div><dt>Your share</dt><dd>{'$' + dollars(currentShare)}</dd></div>}
@@ -515,10 +511,10 @@ export function Purchases({
           {!version.buyerId && detail.proposal.status !== 'DRAFT' && <p className="prompt-muted">Revise this proposal to select a buyer before approving.</p>}
         </div>
 
-        {(version.offer || version.productUrl) && (
+        {(version.offer || isDemoMerchantUrl(version.productUrl)) && (
           <div className="proposal-section space-y-3">
             <p className="prompt-label">Product</p>
-            {version.offer ? <OfferSummary offer={version.offer} /> : isDemoMerchantUrl(version.productUrl) ? <p className="offer-provenance">Simulated offer</p> : <a className="product-external-link" href={version.productUrl!} target="_blank" rel="noreferrer">{productLinkLabel(version.productUrl!)} <span aria-hidden="true">↗</span></a>}
+            {version.offer ? <OfferSummary offer={version.offer} /> : <p className="offer-provenance">Simulated offer</p>}
           </div>
         )}
 
