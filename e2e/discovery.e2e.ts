@@ -165,7 +165,7 @@ test('browses the demo catalog and sends a compared offer into a group proposal'
 
     await comparison.getByRole('button', { name: 'Send to group' }).first().click();
     await expect(page.getByLabel('Item', { exact: true })).toHaveValue(title);
-    await expect(page.getByText(/Simulated offer/).first()).toBeVisible();
+    await expect(page.getByRole('tabpanel', { name: 'Groups' }).getByText(/Simulated offer/)).toBeVisible();
   } finally {
     await context.close();
   }
