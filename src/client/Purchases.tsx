@@ -1,4 +1,5 @@
 ﻿import { useEffect, useState, useRef, type FormEvent } from 'react';
+import { allocate, MAX_CENTS } from '../shared/allocation.js';
 import { isDemoMerchantUrl, knownOfferSubtotalCents, type ManualOffer, type OfferSelection, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
 import { isProposalLockedStatus } from '../shared/checkout.js';
 import { isFundingLockedStatus } from '../shared/sandbox.js';
@@ -26,6 +27,148 @@ export function customShareTotalError(totalInput: FormDataEntryValue | null, sha
     ? null
     : `Custom shares total $${formatDollars(sharesCents)}; estimated total is $${formatDollars(totalCents)}.`;
 }
+
+function compareCodepoints(a: string, b: string): number {
+  const left = Array.from(a, char => char.codePointAt(0)!);
+  const right = Array.from(b, char => char.codePointAt(0)!);
+  for (let index = 0; index < Math.min(left.length, right.length); index++) {
+    if (left[index] !== right[index]) return left[index] - right[index];
+  }
+  return left.length - right.length;
+}
+
+export function parsePercentBasisPoints(value: FormDataEntryValue | null): number | null {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  if (!/^\d+(\.\d{1,2})?$/.test(text)) {
+    throw new Error('Enter a nonnegative percentage with at most two decimal places.');
+  }
+  const [whole, fraction = ''] = text.split('.');
+  const bps = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+  if (!Number.isSafeInteger(bps) || bps > 10000) {
+    throw new Error('Percentages must be between 0% and 100%.');
+  }
+  return bps;
+}
+
+export function formatBasisPoints(bps: number): string {
+  return (bps / 100).toFixed(2).replace(/\.?0+$/, '');
+}
+
+export function shareBasisPoints(shareCents: number, totalCents: number): number | null {
+  if (!Number.isSafeInteger(shareCents) || shareCents < 0 || !Number.isSafeInteger(totalCents) || totalCents <= 0) {
+    return null;
+  }
+  return Number((BigInt(shareCents) * 10000n + BigInt(totalCents) / 2n) / BigInt(totalCents));
+}
+
+export function formatSharePercent(shareCents: number, totalCents: number): string {
+  if (!Number.isSafeInteger(shareCents) || shareCents < 0 || !Number.isSafeInteger(totalCents) || totalCents <= 0) {
+    return '—';
+  }
+  const tenths = Number((BigInt(shareCents) * 1000n + BigInt(totalCents) / 2n) / BigInt(totalCents));
+  const whole = Math.floor(tenths / 10);
+  const frac = tenths % 10;
+  return `${whole}.${frac}%`;
+}
+
+export function allocateByBasisPoints(totalCents: number, entries: { userId: string; bps: number }[]): Share[] {
+  if (!Number.isSafeInteger(totalCents) || totalCents < 0 || totalCents > MAX_CENTS) {
+    throw new Error('Enter a valid total amount.');
+  }
+  for (const entry of entries) {
+    if (!Number.isSafeInteger(entry.bps) || entry.bps < 0 || entry.bps > 10000) {
+      throw new Error('Percentages must be between 0% and 100%.');
+    }
+  }
+  const totalBps = entries.reduce((sum, entry) => sum + entry.bps, 0);
+  const bigTotal = BigInt(totalCents);
+  if (totalBps !== 10000) {
+    return entries.map(({ userId, bps }) => ({
+      userId,
+      amountCents: Number((bigTotal * BigInt(bps) + 5000n) / 10000n),
+    }));
+  }
+  const rows = entries.map(({ userId, bps }) => {
+    const numerator = bigTotal * BigInt(bps);
+    return {
+      userId,
+      amountCents: Number(numerator / 10000n),
+      remainder: numerator % 10000n,
+    };
+  });
+  let leftover = totalCents - rows.reduce((sum, row) => sum + row.amountCents, 0);
+  const order = rows.slice().sort((a, b) => {
+    if (a.remainder !== b.remainder) return b.remainder > a.remainder ? 1 : -1;
+    return compareCodepoints(a.userId, b.userId);
+  });
+  for (let i = 0; i < order.length && leftover > 0; i++, leftover--) {
+    order[i].amountCents += 1;
+  }
+  return rows.map(({ userId, amountCents }) => ({ userId, amountCents }));
+}
+
+function tryParseCents(value: string): number | null {
+  try {
+    return cents(value, true);
+  } catch {
+    return null;
+  }
+}
+
+function tryParseBps(value: string): number | null {
+  try {
+    return parsePercentBasisPoints(value);
+  } catch {
+    return null;
+  }
+}
+
+function buildEqualShareValues(totalStr: string, participantIds: string[]): Record<string, string> {
+  const totalCents = tryParseCents(totalStr);
+  if (totalCents === null || participantIds.length === 0) return {};
+  return Object.fromEntries(
+    allocate(totalCents, participantIds, { mode: 'equal' }).map(share => [share.userId, dollars(share.amountCents)]),
+  );
+}
+
+function buildEqualPercentValues(participantIds: string[]): Record<string, string> {
+  if (participantIds.length === 0) return {};
+  return Object.fromEntries(
+    allocate(10000, participantIds, { mode: 'equal' }).map(share => [share.userId, formatBasisPoints(share.amountCents)]),
+  );
+}
+
+function buildPercentValuesFromShares(totalStr: string, participantIds: string[], shares: Record<string, string>): Record<string, string> {
+  const totalCents = tryParseCents(totalStr);
+  if (totalCents === null || totalCents <= 0 || participantIds.length === 0) {
+    return buildEqualPercentValues(participantIds);
+  }
+  const hasAny = participantIds.some(id => (shares[id] ?? '').trim() !== '');
+  if (!hasAny) return buildEqualPercentValues(participantIds);
+  const next: Record<string, string> = {};
+  for (const id of participantIds) {
+    const shareCents = tryParseCents(shares[id] ?? '');
+    const bps = shareCents === null ? null : shareBasisPoints(shareCents, totalCents);
+    next[id] = bps === null ? '' : formatBasisPoints(bps);
+  }
+  return next;
+}
+
+function buildShareValuesFromPercents(totalStr: string, participantIds: string[], percents: Record<string, string>): Record<string, string> | null {
+  const totalCents = tryParseCents(totalStr);
+  if (totalCents === null || participantIds.length === 0) return null;
+  const entries: { userId: string; bps: number }[] = [];
+  for (const id of participantIds) {
+    const bps = tryParseBps(percents[id] ?? '');
+    if (bps === null) return null;
+    entries.push({ userId: id, bps });
+  }
+  return Object.fromEntries(
+    allocateByBasisPoints(totalCents, entries).map(share => [share.userId, dollars(share.amountCents)]),
+  );
+}
+
 const dollars = formatDollars;
 
 export function productLinkLabel(url: string) {
@@ -464,6 +607,55 @@ function ProposalForm({
     return known !== null ? dollars(known) : '';
   });
   const [splitError, setSplitError] = useState('');
+  const [customUnit, setCustomUnit] = useState<'amount' | 'percent'>('amount');
+  const [shareValues, setShareValues] = useState<Record<string, string>>(() => {
+    if (initial?.allocation?.mode !== 'custom') return {};
+    return Object.fromEntries(initial.allocation.shares.map(share => [share.userId, dollars(share.amountCents)]));
+  });
+  const [percentValues, setPercentValues] = useState<Record<string, string>>({});
+
+  const activeMembers = members.filter(member => participants.includes(member.id));
+  const parsedTotalCents = tryParseCents(totalText);
+
+  function changeSplitMode(nextMode: 'equal' | 'custom') {
+    setMode(nextMode);
+    setSplitError('');
+    if (nextMode === 'custom') {
+      const nextShares = buildEqualShareValues(totalText, participants);
+      setShareValues(nextShares);
+      setPercentValues(buildPercentValuesFromShares(totalText, participants, nextShares));
+      setCustomUnit('amount');
+    }
+  }
+
+  function changeCustomUnit(nextUnit: 'amount' | 'percent') {
+    if (nextUnit === customUnit) return;
+    setSplitError('');
+    if (nextUnit === 'percent') {
+      setPercentValues(buildPercentValuesFromShares(totalText, participants, shareValues));
+    }
+    setCustomUnit(nextUnit);
+  }
+
+  function handleTotalChange(nextTotal: string) {
+    setTotalText(nextTotal);
+    setSplitError('');
+    if (mode === 'custom' && customUnit === 'percent') {
+      setShareValues(buildShareValuesFromPercents(nextTotal, participants, percentValues) ?? {});
+    }
+  }
+
+  function handleShareChange(userId: string, nextValue: string) {
+    setSplitError('');
+    setShareValues(current => ({ ...current, [userId]: nextValue }));
+  }
+
+  function handlePercentChange(userId: string, nextValue: string) {
+    setSplitError('');
+    const nextPercents = { ...percentValues, [userId]: nextValue };
+    setPercentValues(nextPercents);
+    setShareValues(buildShareValuesFromPercents(totalText, participants, nextPercents) ?? {});
+  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -473,6 +665,18 @@ function ProposalForm({
         const totalCents = cents(form.get('total'), true);
         if (totalCents !== null) {
           const ids = form.getAll('participant').map(String);
+          if (customUnit === 'percent') {
+            const entries = ids.map(id => {
+              const bps = parsePercentBasisPoints(percentValues[id] ?? '');
+              if (bps === null) throw new Error('Enter a percentage for every participant.');
+              return { userId: id, bps };
+            });
+            const totalBps = entries.reduce((sum, entry) => sum + entry.bps, 0);
+            if (totalBps !== 10000) {
+              setSplitError(`Percentages total ${formatBasisPoints(totalBps)}%; must equal 100%.`);
+              return;
+            }
+          }
           const message = customShareTotalError(form.get('total'), ids.map(id => form.get(`share-${id}`)));
           if (message) {
             setSplitError(message);
@@ -496,10 +700,15 @@ function ProposalForm({
     setUrlText(chosen.preview.url);
     const { allInCents } = knownOfferSubtotalCents(chosen.preview);
     if (allInCents !== null) {
-      setTotalText(dollars(allInCents));
-      setBudgetText(current => current.trim() ? current : dollars(allInCents));
+      const nextTotal = dollars(allInCents);
+      setTotalText(nextTotal);
+      setBudgetText(current => current.trim() ? current : nextTotal);
+      if (mode === 'custom' && customUnit === 'percent') {
+        setShareValues(buildShareValuesFromPercents(nextTotal, participants, percentValues) ?? {});
+      }
     } else {
       setTotalText('');
+      if (mode === 'custom' && customUnit === 'percent') setShareValues({});
     }
   }
 
@@ -557,13 +766,71 @@ function ProposalForm({
       {offerDraft && offerMatchesUrl
         ? <input type="hidden" name="url" value={urlText} />
         : <label className="block">Product link<input name="url" type="url" value={urlText} onChange={event => setUrlText(event.target.value)} /></label>}
-      <label className="block">Estimated total ($)<input name="total" inputMode="decimal" value={totalText} onChange={event => { setTotalText(event.target.value); setSplitError(''); }} required={revision} /></label>
+      <label className="block">Estimated total ($)<input name="total" inputMode="decimal" value={totalText} onChange={event => handleTotalChange(event.target.value)} required={revision} /></label>
       {subtotalInfo?.hasUnknownFees && (
         <p className="prompt-muted">This offer has unknown shipping or tax — enter your own estimated all-in total above before submitting.</p>
       )}
-      <fieldset><legend className="prompt-label">Participants</legend>{members.map(member => <label className="participant-option" key={member.id}><input type="checkbox" name="participant" value={member.id} checked={participants.includes(member.id)} onChange={event => { setParticipants(ids => event.target.checked ? [...ids, member.id] : ids.filter(id => id !== member.id)); setSplitError(''); }} /><span>{member.name}</span></label>)}</fieldset>
-      {revision && <label className="block">Buyer<select name="buyer" defaultValue={initial?.buyerId ?? ''} required><option value="">Select a buyer</option>{members.filter(member => participants.includes(member.id)).map(member => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>}
-      <label className="block">Split<select name="mode" value={mode} onChange={event => { setMode(event.target.value as 'equal' | 'custom'); setSplitError(''); }}><option value="equal">Equal</option><option value="custom">Custom</option></select></label>{mode === 'custom' && members.filter(member => participants.includes(member.id)).map(member => <label className="block" key={member.id}>{member.name} share ($)<input name={`share-${member.id}`} inputMode="decimal" defaultValue={dollars(initial?.allocation?.shares.find(s => s.userId === member.id)?.amountCents)} required={!!totalText.trim()} onChange={() => setSplitError('')} /></label>)}
+      <fieldset><legend className="prompt-label">Participants</legend>{members.map(member => <label className="participant-option" key={member.id}><input type="checkbox" name="participant" value={member.id} checked={participants.includes(member.id)} onChange={event => {
+        const nextIds = event.target.checked ? [...participants, member.id] : participants.filter(id => id !== member.id);
+        setParticipants(nextIds);
+        setSplitError('');
+        if (mode === 'custom' && customUnit === 'percent') {
+          setShareValues(buildShareValuesFromPercents(totalText, nextIds, percentValues) ?? {});
+        }
+      }} /><span>{member.name}</span></label>)}</fieldset>
+      {revision && <label className="block">Buyer<select name="buyer" defaultValue={initial?.buyerId ?? ''} required><option value="">Select a buyer</option>{activeMembers.map(member => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>}
+      <label className="block">Split<select name="mode" value={mode} onChange={event => changeSplitMode(event.target.value as 'equal' | 'custom')}><option value="equal">Equal</option><option value="custom">Custom</option></select></label>
+      {mode === 'custom' && (
+        <div className="custom-split-panel space-y-2">
+          <div className="discovery-mode-switch" role="group" aria-label="Custom split input mode">
+            <button type="button" aria-pressed={customUnit === 'amount'} className={customUnit === 'amount' ? 'mode-tab is-active' : 'mode-tab'} onClick={() => changeCustomUnit('amount')}>Amount ($)</button>
+            <button type="button" aria-pressed={customUnit === 'percent'} className={customUnit === 'percent' ? 'mode-tab is-active' : 'mode-tab'} onClick={() => changeCustomUnit('percent')}>Percent (%)</button>
+          </div>
+          {activeMembers.map(member => {
+            const shareValue = shareValues[member.id] ?? '';
+            const shareCents = tryParseCents(shareValue);
+            const pctValue = percentValues[member.id] ?? '';
+            const pctLabel = shareCents !== null && parsedTotalCents !== null ? formatSharePercent(shareCents, parsedTotalCents) : '—';
+            return <div key={member.id} className="custom-split-row">
+              {customUnit === 'amount' ? (
+                <>
+                  <label className="block">{member.name} share ($)<input name={`share-${member.id}`} inputMode="decimal" value={shareValue} required={!!totalText.trim()} onChange={event => handleShareChange(member.id, event.target.value)} /></label>
+                  <output className="custom-split-indicator" aria-label={`${member.name} percentage`}>{pctLabel}</output>
+                </>
+              ) : (
+                <>
+                  <label className="block">{member.name} share (%)<input inputMode="decimal" value={pctValue} required={!!totalText.trim()} onChange={event => handlePercentChange(member.id, event.target.value)} /></label>
+                  <input type="hidden" name={`share-${member.id}`} value={shareValue} />
+                  <output className="custom-split-indicator" aria-label={`${member.name} amount`}>{shareCents !== null ? `$${dollars(shareCents)}` : '—'}</output>
+                </>
+              )}
+            </div>;
+          })}
+          {parsedTotalCents !== null && activeMembers.length > 0 && (() => {
+            const allSharesValid = activeMembers.every(member => tryParseCents(shareValues[member.id] ?? '') !== null);
+            const allPercentsValid = customUnit !== 'percent' || activeMembers.every(member => tryParseBps(percentValues[member.id] ?? '') !== null);
+            const allocatedCents = activeMembers.reduce((sum, member) => sum + (tryParseCents(shareValues[member.id] ?? '') ?? 0), 0);
+            const diffCents = parsedTotalCents - allocatedCents;
+            const summaryPct = formatSharePercent(allocatedCents, parsedTotalCents);
+            const percentSum = customUnit === 'percent'
+              ? activeMembers.reduce((sum, member) => sum + (tryParseBps(percentValues[member.id] ?? '') ?? 0), 0)
+              : null;
+            const balanced = allSharesValid && allPercentsValid && diffCents === 0 && (percentSum === null || percentSum === 10000);
+            const statusText = !allPercentsValid
+              ? 'Enter a valid percentage for every participant.'
+              : percentSum !== null && percentSum !== 10000
+                ? `Total: ${formatBasisPoints(percentSum)}% (need 100%)`
+                : !allSharesValid
+                  ? 'Enter a valid amount for every participant.'
+                  : diffCents === 0
+                    ? `Allocated: $${dollars(allocatedCents)} / $${dollars(parsedTotalCents)} (${summaryPct})`
+                    : diffCents > 0
+                      ? `Allocated: $${dollars(allocatedCents)} / $${dollars(parsedTotalCents)} (${summaryPct}) · $${dollars(diffCents)} remaining`
+                      : `Allocated: $${dollars(allocatedCents)} / $${dollars(parsedTotalCents)} (${summaryPct}) · $${dollars(-diffCents)} over`;
+            return <p className={balanced ? 'status-approved' : 'prompt-muted'} aria-live="polite">{statusText}</p>;
+          })()}
+        </div>
+      )}
       {splitError && <p role="alert" className="error-text">{splitError}</p>}
       <div className="row-actions"><button className="ink-button" disabled={busy || saveDisabled}>Save</button><button type="button" className="text-button" disabled={busy} onClick={onCancel}>Cancel</button></div>
     </form>
