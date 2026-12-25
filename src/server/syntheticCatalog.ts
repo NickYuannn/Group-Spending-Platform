@@ -94,7 +94,7 @@ export function buildSyntheticCatalog() {
         id,
         category: category.id,
         brand,
-        description: `${name} for everyday ${category.label.toLocaleLowerCase()} use. Fictional product and illustrative specifications for local demonstrations only.`,
+        description: `${name} for everyday ${category.label.toLowerCase()} use. Fictional product and illustrative specifications for local demonstrations only.`,
         specifications: specifications(category.id, index),
         imagePath: `/catalog/synthetic/products/${id}.svg`,
       };
@@ -183,7 +183,7 @@ export async function writeSyntheticCatalog(directory: string) {
     await mkdir(resolve(path, '..'), { recursive: true });
     await writeFile(path, content, 'utf8');
   }
-  const manifest: SeedManifest = { format: 1, files: Object.fromEntries([...files].sort(([a], [b]) => a.localeCompare(b)).map(([file, content]) => [file, sha256(content)])) };
+  const manifest: SeedManifest = { format: 1, files: Object.fromEntries([...files].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([file, content]) => [file, sha256(content)])) };
   await writeFile(join(output, MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
   return { productCount: products.length, offerCount: catalog.offers.length, imageCount: images.size, directory: output };
 }

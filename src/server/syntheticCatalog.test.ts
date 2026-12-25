@@ -24,6 +24,7 @@ describe('deterministic synthetic catalog seed', () => {
     expect([...first.images]).toEqual([...second.images]);
     expect(catalogSchema.safeParse(first.catalog).success).toBe(true);
     expect(first.products).toHaveLength(300);
+    expect(first.products[0]?.description).toBe('Luma Circuit compact headphones for everyday electronics use. Fictional product and illustrative specifications for local demonstrations only.');
     expect(new Set(first.products.map(product => product.id)).size).toBe(300);
     expect(first.images.size).toBe(300);
     expect(new Set(first.catalog.offers.map(offer => offer.id)).size).toBe(first.catalog.offers.length);
@@ -72,6 +73,9 @@ describe('deterministic synthetic catalog seed', () => {
     try {
       const first = await writeSyntheticCatalog(directory);
       const catalogBefore = await readFile(join(directory, 'catalog.json'), 'utf8');
+      const manifest = JSON.parse(await readFile(join(directory, '.synthetic-catalog-manifest.json'), 'utf8')) as { files: Record<string, string> };
+      const manifestPaths = Object.keys(manifest.files);
+      expect(manifestPaths).toEqual([...manifestPaths].sort((a, b) => a < b ? -1 : a > b ? 1 : 0));
       await writeFile(join(directory, 'catalog.json'), catalogBefore.replace(/\n/g, '\r\n'));
       const second = await writeSyntheticCatalog(directory);
       expect(second).toEqual(first);
