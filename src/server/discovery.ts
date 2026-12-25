@@ -84,7 +84,7 @@ export class DiscoveryService {
       const sourceName = catalogSchema.shape.sourceName.parse(provider.sourceName);
       const retrievedAt = this.now().toISOString();
       if (Date.parse(parsed.observedAt) > Date.parse(retrievedAt)) throw new Error('Future observation');
-      const { sourceUrl, id: externalId, observedAt, product, listPriceCents, availability, ...offerFields } = parsed;
+      const { sourceUrl, id: externalId, observedAt, product, listPriceCents, discountPercent, availability, ...offerFields } = parsed;
       const persisted = persistedManualOfferSchema.safeParse(offerFields);
       if (!persisted.success) return { status: 'invalid_amount' };
       return {
@@ -94,6 +94,7 @@ export class DiscoveryService {
           provenance: { kind: 'catalog', sourceName, sourceUrl, verified: false },
           ...(product ? { product } : {}),
           ...(listPriceCents !== undefined ? { listPriceCents } : {}),
+          ...(discountPercent !== undefined ? { discountPercent } : {}),
           ...(availability ? { availability } : {}),
         },
       };

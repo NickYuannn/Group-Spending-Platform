@@ -38,6 +38,9 @@ describe('deterministic synthetic catalog seed', () => {
       offersPerProduct.set(product.id, (offersPerProduct.get(product.id) ?? 0) + 1);
       expect(Number.isSafeInteger(offer.priceCents) && offer.priceCents > 0).toBe(true);
       expect(Number.isSafeInteger(offer.listPriceCents) && offer.listPriceCents! >= offer.priceCents).toBe(true);
+      expect(offer.discountPercent).toBeGreaterThanOrEqual(5);
+      expect(offer.discountPercent).toBeLessThanOrEqual(28);
+      expect(Math.round(offer.listPriceCents! * (100 - offer.discountPercent!) / 100)).toBe(offer.priceCents);
       expect(offer.availability).toMatch(/^(in-stock|limited|backorder)$/);
       expect(offer.shipping.status === 'unknown' || (Number.isSafeInteger(offer.shipping.cents) && offer.shipping.cents >= 0)).toBe(true);
       expect(offer.tax.status === 'unknown' || (Number.isSafeInteger(offer.tax.cents) && offer.tax.cents >= 0)).toBe(true);
@@ -48,12 +51,13 @@ describe('deterministic synthetic catalog seed', () => {
 
     const firstOffer = first.catalog.offers[0]!;
     expect(catalogSchema.safeParse({ ...first.catalog, offers: [{ ...firstOffer, listPriceCents: firstOffer.priceCents - 1 }] }).success).toBe(false);
+    expect(catalogSchema.safeParse({ ...first.catalog, offers: [{ ...firstOffer, discountPercent: 50 }] }).success).toBe(false);
     const service = new DiscoveryService(catalogProvider(first.catalog), 3000, () => new Date('2026-12-24T12:00:00.000Z'));
     const search = await service.search(first.products[0]!.brand);
     expect(search.status).toBe('ok');
     expect(search.offers[0]?.product?.imagePath).toBe(first.products[0]!.imagePath);
     const resolved = await service.resolveCatalogOffer(firstOffer.id);
-    expect(resolved).toMatchObject({ status: 'ok', offer: { product: firstOffer.product, listPriceCents: firstOffer.listPriceCents, availability: firstOffer.availability } });
+    expect(resolved).toMatchObject({ status: 'ok', offer: { product: firstOffer.product, listPriceCents: firstOffer.listPriceCents, discountPercent: firstOffer.discountPercent, availability: firstOffer.availability } });
   });
 
   it('requires an explicit local target and always rejects production', () => {

@@ -120,6 +120,7 @@ export function buildSyntheticCatalog() {
           observedAt: OBSERVED_AT,
           priceCents,
           listPriceCents,
+          discountPercent,
           currency: 'USD',
           availability: availabilityHash < 7 ? 'in-stock' : availabilityHash < 9 ? 'limited' : 'backorder',
           shipping: shippingUnknown ? { status: 'unknown' } : { status: 'known', cents: hash(`${offerId}:shipping-cents`) % 1400 },

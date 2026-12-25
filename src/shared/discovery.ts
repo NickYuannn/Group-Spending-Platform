@@ -45,10 +45,18 @@ export const catalogEntrySchema = manualOfferSchema.extend({
   sourceUrl: merchantUrlSchema,
   product: catalogProductSchema.optional(),
   listPriceCents: centsSchema.optional(),
+  discountPercent: z.number().int().min(0).max(100).optional(),
   availability: catalogAvailabilitySchema.optional(),
 }).strict().superRefine((offer, ctx) => {
   if (offer.listPriceCents !== undefined && offer.listPriceCents < offer.priceCents) {
     ctx.addIssue({ code: 'custom', path: ['listPriceCents'], message: 'List price must be at least the offer price' });
+  }
+  if (offer.discountPercent !== undefined) {
+    if (offer.listPriceCents === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['discountPercent'], message: 'A discount requires a list price' });
+    } else if (Math.round(offer.listPriceCents * (100 - offer.discountPercent) / 100) !== offer.priceCents) {
+      ctx.addIssue({ code: 'custom', path: ['discountPercent'], message: 'Discount must match the list and offer prices' });
+    }
   }
 });
 export const catalogSchema = z.object({
@@ -73,7 +81,7 @@ export type CatalogProduct = z.infer<typeof catalogProductSchema>;
 export type ProductOffer = z.infer<typeof manualOfferSchema> & {
   id: string; observedAt: string; retrievedAt: string;
   provenance: { kind: 'catalog' | 'manual'; sourceName: string; sourceUrl: string; verified: false };
-  product?: CatalogProduct; listPriceCents?: number; availability?: z.infer<typeof catalogAvailabilitySchema>;
+  product?: CatalogProduct; listPriceCents?: number; discountPercent?: number; availability?: z.infer<typeof catalogAvailabilitySchema>;
 };
 export type ProductOfferSnapshot = ProductOffer & { externalId?: string | null };
 
