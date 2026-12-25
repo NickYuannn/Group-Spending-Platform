@@ -26,6 +26,15 @@ export const persistedManualOfferSchema = z.object({
   url: merchantUrlSchema, priceCents: persistedCentsSchema, currency: z.literal('USD'),
   shipping: persistedFeeSchema, tax: persistedFeeSchema,
 }).strict();
+export const catalogProductSchema = z.object({
+  id: z.string().trim().min(1).max(100).regex(/^[a-z0-9-]+$/),
+  category: z.enum(['electronics', 'kitchen-appliances', 'furniture', 'household-essentials', 'gaming', 'outdoor-equipment']),
+  brand: z.string().trim().min(1).max(80),
+  description: z.string().trim().min(1).max(500),
+  specifications: z.record(z.string().trim().min(1).max(40), z.string().trim().min(1).max(100)).refine(value => Object.keys(value).length <= 12),
+  imagePath: z.string().regex(/^\/catalog\/synthetic\/products\/[a-z0-9-]+\.svg$/),
+}).strict();
+export const catalogAvailabilitySchema = z.enum(['in-stock', 'limited', 'backorder']);
 export const offerSelectionSchema = z.discriminatedUnion('source', [
   z.object({ source: z.literal('catalog'), offerId: z.string().trim().min(1).max(100) }).strict(),
   z.object({ source: z.literal('manual'), offer: persistedManualOfferSchema }).strict(),
@@ -34,7 +43,14 @@ export const offerSelectionSchema = z.discriminatedUnion('source', [
 export const catalogEntrySchema = manualOfferSchema.extend({
   id: z.string().trim().min(1).max(100), observedAt: z.iso.datetime(),
   sourceUrl: merchantUrlSchema,
-}).strict();
+  product: catalogProductSchema.optional(),
+  listPriceCents: centsSchema.optional(),
+  availability: catalogAvailabilitySchema.optional(),
+}).strict().superRefine((offer, ctx) => {
+  if (offer.listPriceCents !== undefined && offer.listPriceCents < offer.priceCents) {
+    ctx.addIssue({ code: 'custom', path: ['listPriceCents'], message: 'List price must be at least the offer price' });
+  }
+});
 export const catalogSchema = z.object({
   sourceName: z.string().trim().min(1).max(200),
   permission: z.object({
@@ -53,9 +69,11 @@ export type ManualOffer = z.infer<typeof manualOfferSchema>;
 export type OfferSelection = z.infer<typeof offerSelectionSchema>;
 export type Catalog = z.infer<typeof catalogSchema>;
 export type CatalogEntry = z.infer<typeof catalogEntrySchema>;
+export type CatalogProduct = z.infer<typeof catalogProductSchema>;
 export type ProductOffer = z.infer<typeof manualOfferSchema> & {
   id: string; observedAt: string; retrievedAt: string;
   provenance: { kind: 'catalog' | 'manual'; sourceName: string; sourceUrl: string; verified: false };
+  product?: CatalogProduct; listPriceCents?: number; availability?: z.infer<typeof catalogAvailabilitySchema>;
 };
 export type ProductOfferSnapshot = ProductOffer & { externalId?: string | null };
 
