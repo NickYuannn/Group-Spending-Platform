@@ -51,6 +51,15 @@ class VerifyChecksTests(unittest.TestCase):
         self.assertIn("diag-out", stdout.getvalue())
         self.assertIn("diag-err", stderr.getvalue())
 
+    def test_failed_migration_stops_dependent_steps(self) -> None:
+        failure = subprocess.CompletedProcess([], 1, stdout="", stderr="migration failed")
+        with mock.patch.object(verify_checks.subprocess, "run", return_value=failure) as run, \
+             redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = verify_checks.run_steps([("db:migrate", ["migrate"]), ("test:e2e", ["browser"])])
+        self.assertEqual(code, 1)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], ["migrate"])
+
     def test_run_steps_passes_env_override(self) -> None:
         check_cmd = [
             sys.executable,

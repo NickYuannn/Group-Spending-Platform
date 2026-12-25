@@ -152,6 +152,8 @@ def run_steps(
         })
         if not ok:
             failed += 1
+            if name == "db:migrate":
+                break
 
     total_duration = round(time.monotonic() - started, 2)
     summary = {

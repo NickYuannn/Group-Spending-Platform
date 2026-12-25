@@ -570,6 +570,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .proposal-overview .split-title { font-size: clamp(28px, 5vw, 42px); overflow-wrap: anywhere; }
 .proposal-status-eyebrow { min-height: 18px; }
 .proposal-product-heading { display: flex; align-items: center; gap: 8px; }
+.proposal-product-heading .split-title { min-width: 0; }
 .product-page-link { display: inline-flex; flex: 0 0 30px; width: 30px; height: 30px; align-items: center; justify-content: center; border: 1px solid var(--line); border-radius: 9px; color: var(--blue); background: var(--surface); text-decoration: none; line-height: 1; }
 .product-page-link:hover { border-color: #b7aea0; background: var(--blue-soft); }
 .proposal-section { padding-block: 16px; border-block-start: 1px solid var(--line); }

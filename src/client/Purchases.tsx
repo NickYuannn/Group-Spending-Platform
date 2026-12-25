@@ -413,7 +413,10 @@ export function Purchases({
             <ProposalStatus status={detail.proposal.status} />
             {list.find(proposal => proposal.id === detail.proposal.id)?.isSimulated && <span className="sandbox-badge">Simulation</span>}
           </div>
-          <h4 ref={viewHeading} tabIndex={-1} className="split-title">{version.item}</h4>
+          <div className="proposal-product-heading">
+            <h4 ref={viewHeading} tabIndex={-1} className="split-title">{version.item}</h4>
+            {!version.offer && version.productUrl && !isDemoMerchantUrl(version.productUrl) && <ProductPageLink url={version.productUrl} />}
+          </div>
           <dl className="proposal-card-meta">
             <div><dt>Total</dt><dd>{version.totalCents === null ? 'Pending' : '$' + dollars(version.totalCents)}</dd></div>
             {currentShare != null && <div><dt>Your share</dt><dd>{'$' + dollars(currentShare)}</dd></div>}
@@ -508,13 +511,10 @@ export function Purchases({
           {!version.buyerId && detail.proposal.status !== 'DRAFT' && <p className="prompt-muted">Revise this proposal to select a buyer before approving.</p>}
         </div>
 
-        {(version.offer || version.productUrl) && (
+        {(version.offer || isDemoMerchantUrl(version.productUrl)) && (
           <div className="proposal-section space-y-3">
-            <div className="proposal-product-heading">
-              <p className="prompt-label">Product</p>
-              {!version.offer && version.productUrl && !isDemoMerchantUrl(version.productUrl) && <ProductPageLink url={version.productUrl} />}
-            </div>
-            {version.offer ? <OfferSummary offer={version.offer} /> : isDemoMerchantUrl(version.productUrl) ? <p className="offer-provenance">Simulated offer</p> : null}
+            <p className="prompt-label">Product</p>
+            {version.offer ? <OfferSummary offer={version.offer} /> : <p className="offer-provenance">Simulated offer</p>}
           </div>
         )}
 
