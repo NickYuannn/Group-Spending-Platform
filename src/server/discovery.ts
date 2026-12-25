@@ -4,19 +4,62 @@ import { fromNodeHeaders } from 'better-auth/node';
 import type { FastifyInstance } from 'fastify';
 import { catalogSchema, catalogEntrySchema, manualOfferSchema, persistedManualOfferSchema, searchSchema, type CatalogEntry, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
 import type { Auth } from './auth.js';
+import { catalogBrowseSchema, isDemoMerchantUrl, type CatalogBrowseQuery, type CatalogBrowseResult } from '../shared/discovery.js';
 
 export interface ShoppingProvider {
   sourceName: string;
   search(query: string, signal: AbortSignal): Promise<CatalogEntry[]>;
   findById?(id: string, signal: AbortSignal): Promise<CatalogEntry | undefined>;
+  browse?(query: CatalogBrowseQuery, retrievedAt: string): CatalogBrowseResult | null;
 }
 export class ProviderRateLimitError extends Error {
   constructor(public retryAfterSeconds = 60) { super('Provider rate limited'); }
 }
 export function catalogProvider(input: unknown): ShoppingProvider {
   const catalog = catalogSchema.parse(input);
+  const products = new Map<string, { product: NonNullable<CatalogEntry['product']>; offers: CatalogEntry[] }>();
+  for (const offer of catalog.offers) {
+    if (!offer.product || !isDemoMerchantUrl(offer.url)) continue;
+    const existing = products.get(offer.product.id);
+    if (existing) existing.offers.push(offer);
+    else products.set(offer.product.id, { product: offer.product, offers: [offer] });
+  }
   return {
     sourceName: catalog.sourceName,
+    browse({ q, category, availability, sort, page }, retrievedAt) {
+      const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+      const matches = [];
+      for (const { product, offers } of products.values()) {
+        if (category && product.category !== category) continue;
+        const title = offers[0].title;
+        const searchable = [title, product.category.replaceAll('-', ' '), product.brand, product.description,
+          ...Object.entries(product.specifications).flat(), ...offers.map(offer => offer.merchant)].join(' ').toLowerCase();
+        if (!words.every(word => searchable.includes(word))) continue;
+        const visible = offers.filter(offer => Date.parse(offer.observedAt) <= Date.parse(retrievedAt));
+        const eligible = visible.filter(offer => !availability || offer.availability === availability);
+        if (!eligible.length) continue;
+        const fromPriceCents = Math.min(...eligible.map(offer => offer.priceCents));
+        matches.push({ product, title, fromPriceCents, offers: visible });
+      }
+      matches.sort((a, b) => {
+        const price = a.fromPriceCents - b.fromPriceCents;
+        return (sort === 'price-low' ? price : sort === 'price-high' ? -price : 0)
+          || a.title.localeCompare(b.title, 'en') || a.product.id.localeCompare(b.product.id, 'en');
+      });
+      if (!products.size) return null;
+      const pageSize = 12;
+      const pageCount = Math.ceil(matches.length / pageSize);
+      const currentPage = Math.min(page, pageCount || 1);
+      return {
+        total: matches.length, page: currentPage, pageCount,
+        products: matches.slice((currentPage - 1) * pageSize, currentPage * pageSize).map(item => ({
+          ...item,
+          offers: [...item.offers].sort((a, b) => a.priceCents - b.priceCents).map(({ sourceUrl, ...offer }) => ({
+            ...offer, retrievedAt, provenance: { kind: 'catalog', sourceName: catalog.sourceName, sourceUrl, verified: false },
+          })),
+        })),
+      };
+    },
     async search(query, signal) {
       signal.throwIfAborted();
       const words = query.toLocaleLowerCase().split(/\s+/);
@@ -42,6 +85,9 @@ type ResolveResult =
   | { status: 'unconfigured' | 'not_found' | 'timeout' | 'rate_limited' | 'unavailable' | 'invalid_amount'; retryAfterSeconds?: number };
 export class DiscoveryService {
   constructor(private provider?: ShoppingProvider, private timeoutMs = 3000, private now = () => new Date()) {}
+  browse(query: CatalogBrowseQuery): CatalogBrowseResult | null {
+    return this.provider?.browse?.(query, this.now().toISOString()) ?? null;
+  }
   async search(query: string): Promise<SearchResult> {
     if (!this.provider) return { status: 'unconfigured', offers: [], manualFallback: true };
     const provider = this.provider;
@@ -122,6 +168,11 @@ export function registerDiscovery(app: FastifyInstance, auth: Auth, baseURL: str
     const result = await service.search(input.data.q);
     if (result.status === 'rate_limited') reply.header('retry-after', result.retryAfterSeconds!);
     return result;
+  });
+  app.get('/api/discovery/catalog', async (request, reply) => {
+    const input = catalogBrowseSchema.safeParse(request.query);
+    if (!input.success) return reply.code(400).send({ error: 'Invalid catalog filters' });
+    return { catalog: service.browse(input.data) };
   });
   app.post('/api/discovery/manual', async (request, reply) => {
     const input = manualOfferSchema.safeParse(request.body);

@@ -1,5 +1,5 @@
 ﻿import { useEffect, useState, useRef, type FormEvent } from 'react';
-import { knownOfferSubtotalCents, type ManualOffer, type OfferSelection, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
+import { isDemoOffer, knownOfferSubtotalCents, type ManualOffer, type OfferSelection, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
 import { isProposalLockedStatus } from '../shared/checkout.js';
 import { isFundingLockedStatus } from '../shared/sandbox.js';
 import { DiscoveryPanel, OfferSummary, formatDollars, parseDollarCents, type SelectedOfferDraft } from './DiscoveryPanel.js';
@@ -318,6 +318,7 @@ export function Purchases({
           members={members}
           userId={userId}
           isParticipant={version.participantIds.includes(userId)}
+          demoOffer={!!version.offer && isDemoOffer(version.offer)}
           active={active}
           onStatusChange={() => refresh(detail.proposal.id)}
         />

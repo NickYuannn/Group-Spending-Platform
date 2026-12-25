@@ -381,7 +381,8 @@ export function Groups({ userId }: { userId: string }) {
         </div>
         <div className="prompt-card">
           <DiscoveryPanel
-            heading="Search or add manually"
+            heading="Find products"
+            browseCatalog
             headingLevel={3}
             actionLabel="Send to group"
             groups={groups}
