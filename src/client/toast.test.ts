@@ -6,7 +6,7 @@ afterEach(() => vi.useRealTimers());
 it('restarts dismissal when the same toast is sent again', () => {
   vi.useFakeTimers();
   const dismiss = vi.fn();
-  let timer = restartToastTimer(null, dismiss);
+  const timer = restartToastTimer(null, dismiss);
 
   vi.advanceTimersByTime(3000);
   restartToastTimer(timer, dismiss);
