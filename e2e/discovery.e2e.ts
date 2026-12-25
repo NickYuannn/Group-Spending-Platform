@@ -174,11 +174,21 @@ test('browses the demo catalog and sends a compared offer into a group proposal'
     await page.getByRole('button', { name: 'Create group' }).click();
     await expect(page.getByRole('heading', { name: 'Catalog group' })).toBeVisible();
     await page.getByRole('button', { name: 'New group', exact: true }).click();
-    await page.getByLabel('Group name').fill('Other group');
+    const longGroup = 'A'.repeat(80);
+    await page.getByLabel('Group name').fill(longGroup);
     await page.getByRole('button', { name: 'Create group' }).click();
-    await expect(page.getByRole('heading', { name: 'Other group' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: longGroup })).toBeVisible();
     await nav.getByRole('link', { name: 'Discover' }).click();
 
+    await page.getByRole('button', { name: 'Add manually' }).click();
+    const longAction = page.getByRole('button', { name: 'Send to ' + longGroup, exact: true });
+    for (const width of [1024, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await expect(longAction).toBeVisible();
+      expect(await longAction.evaluate(button => button.scrollWidth <= button.clientWidth)).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    }
+    await page.getByRole('button', { name: 'Browse products' }).click();
     await page.setViewportSize({ width: 1440, height: 900 });
     const rail = page.getByRole('complementary', { name: 'Your groups' });
     const people = page.getByRole('complementary', { name: 'Members (1)' });

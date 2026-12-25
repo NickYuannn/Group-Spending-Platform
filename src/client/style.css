@@ -689,7 +689,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .catalog-offer .offer-card-header, .catalog-offer > .offer-meta, .catalog-offer > .offer-estimate, .catalog-offer > .offer-details { grid-column: 1 / -1; }
 .catalog-offer > .offer-link { grid-column: 1; grid-row: 5; }
 .catalog-offer > button { grid-column: 2; grid-row: 5; justify-self: end; }
-.catalog-primary-button { min-height: 40px; padding: 8px 15px; border: 0; border-radius: 999px; background: #292722; color: #fff; font-size: 13px; font-weight: 650; white-space: nowrap; }
+.catalog-primary-button { min-height: 40px; padding: 8px 15px; border: 0; border-radius: 999px; background: #292722; color: #fff; font-size: 13px; font-weight: 650; min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .catalog-primary-button:hover { background: #464239; }
 .catalog-filter { border-color: #dedbd4; background: #fffefa; }
 .catalog-filter select { color: #292722; }
