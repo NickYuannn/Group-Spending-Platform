@@ -20,7 +20,6 @@ import { deriveFundingSummary } from '../shared/sandbox.js';
 import { recordAnalyticsEvent } from './analytics.js';
 import { resolveAffiliateLink, type AffiliateProgramConfig } from '../shared/affiliate.js';
 import type { Auth } from './auth.js';
-import { ensureRegisteredParticipants } from './guests.js';
 import { hashIdempotencyPayload, readProposalLedger, recordAuditEvent } from './ledger.js';
 
 type ProposalRow = {
@@ -50,7 +49,7 @@ type VersionRow = {
   buyerId: string | null;
   offerId: string | null;
   demoMerchant: boolean;
-  shares: { userId: string; amountCents: number }[];
+  shares: { userId: string | null; participantId: string; amountCents: number }[];
 };
 
 type PurchaseRecordDbRow = {
@@ -145,8 +144,8 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
     );
     if (!res.rowCount) return null;
     const row = res.rows[0];
-    const participants = await client.query<{ userId: string; amountCents: number | null }>(
-      'SELECT "userId", "amountCents" FROM "proposal_participant" WHERE "versionId" = $1 ORDER BY "userId" COLLATE "C"',
+    const participants = await client.query<{ participantId: string; userId: string | null; amountCents: number | null }>(
+      'SELECT "participantId", "userId", "amountCents" FROM "proposal_participant" WHERE "versionId" = $1 ORDER BY "participantId" COLLATE "C"',
       [row.id],
     );
     return {
@@ -160,7 +159,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
       buyerId: row.buyerId as string | null,
       offerId: row.offerId as string | null,
       demoMerchant: isDemoMerchantUrl(row.productUrl, row.provenanceKind),
-      shares: participants.rows.map(p => ({ userId: p.userId, amountCents: p.amountCents ?? -1 })),
+      shares: participants.rows.map(p => ({ participantId: p.participantId, userId: p.userId, amountCents: p.amountCents ?? -1 })),
     };
   }
 
@@ -190,6 +189,8 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
     }
     if (!proposal.fundingVersionId || proposal.fundingVersionId !== version.id) return false;
     if (version.totalCents === null || !version.buyerId) return false;
+    // Sandbox prefunding only supports registered-member proposals.
+    if (version.shares.some(s => s.userId === null)) return false;
     if (proposal.fundingExpiresAt) {
       const exp = await client.query<{ expired: boolean }>(
         'SELECT ("fundingExpiresAt" <= clock_timestamp()) AS expired FROM "proposal" WHERE id = $1',
@@ -205,7 +206,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
       status: 'READY_FOR_CHECKOUT',
       totalCents: version.totalCents,
       buyerId: version.buyerId,
-      shares: version.shares,
+      shares: version.shares.map(s => ({ userId: s.userId!, amountCents: s.amountCents })),
       fundingStartedAt: toIso(proposal.fundingStartedAt),
       fundingExpiresAt: toIso(proposal.fundingExpiresAt),
       cancelledAt: toIso(proposal.cancelledAt),
@@ -715,7 +716,8 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         return reply.code(400).send({ error: 'New total must differ from the current approved total' });
       }
 
-      const participantIds = version.shares.map(s => s.userId);
+      const participantIds = version.shares.map(s => s.participantId);
+      const userIdByPid = new Map(version.shares.map(s => [s.participantId, s.userId]));
       const nextShares = allocate(input.data.newTotalCents, participantIds, { mode: 'equal' });
       const nextVersion = proposal.currentVersion + 1;
       const nextVersionId = randomUUID();
@@ -737,11 +739,15 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
           userId,
         ],
       );
-      const participantMap = await ensureRegisteredParticipants(client, 'proposal', proposal.id, nextShares.map(s => s.userId), userId);
       await client.query(
         `INSERT INTO "proposal_participant" ("versionId", "participantId", "userId", "amountCents")
          SELECT $1, s.pid, s.uid, s.amount FROM unnest($2::text[], $3::text[], $4::integer[]) AS s(pid, uid, amount)`,
-        [nextVersionId, nextShares.map(s => participantMap.get(s.userId)!), nextShares.map(s => s.userId), nextShares.map(s => s.amountCents)],
+        [
+          nextVersionId,
+          nextShares.map(s => s.userId),
+          nextShares.map(s => userIdByPid.get(s.userId) ?? null),
+          nextShares.map(s => s.amountCents),
+        ],
       );
       await client.query(
         `UPDATE "proposal"

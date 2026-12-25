@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { formatDollars, parseDollarCents } from './DiscoveryPanel.js';
+import { createLatestOnly } from './latest.js';
 
 type GuestProposalView = {
   subjectType: 'proposal';
@@ -49,7 +50,13 @@ type GuestProposalView = {
   };
 };
 
-export function GuestActionControls({ onSessionLost }: { onSessionLost: () => void }) {
+export function GuestActionControls({
+  onSessionLost,
+  onProposalChanged,
+}: {
+  onSessionLost: () => void;
+  onProposalChanged?: () => void;
+}) {
   const [view, setView] = useState<GuestProposalView | null>(null);
   const [counterInput, setCounterInput] = useState('');
   const [reportAmount, setReportAmount] = useState('');
@@ -57,29 +64,40 @@ export function GuestActionControls({ onSessionLost }: { onSessionLost: () => vo
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
+  const latest = useRef(createLatestOnly());
+  const reportDraftKey = useRef<{ signature: string; key: string } | null>(null);
+  const prefilledAmountRef = useRef(false);
 
   const load = useCallback(async () => {
-    const res = await fetch('/api/guest/proposal');
-    if (res.status === 401) {
+    const outcome = await latest.current(async () => {
+      const res = await fetch('/api/guest/proposal');
+      if (res.status === 401) return { kind: 'unauth' as const };
+      if (!res.ok) return { kind: 'error' as const };
+      return { kind: 'ok' as const, data: await res.json() as GuestProposalView };
+    });
+    if (!outcome) return;
+    if (outcome.kind === 'unauth') {
       onSessionLost();
       return;
     }
-    if (!res.ok) {
+    if (outcome.kind === 'error') {
       setError('Unable to load proposal actions.');
       return;
     }
-    const next = await res.json() as GuestProposalView;
-    setView(next);
-    if (next.settlement.yourRemainingCents > 0) {
-      setReportAmount(formatDollars(next.settlement.yourRemainingCents));
+    setView(outcome.data);
+    if (!prefilledAmountRef.current && outcome.data.settlement.yourRemainingCents > 0) {
+      prefilledAmountRef.current = true;
+      setReportAmount(formatDollars(outcome.data.settlement.yourRemainingCents));
     }
   }, [onSessionLost]);
 
   useEffect(() => {
+    const runner = latest.current;
     void load().catch(() => setError('Unable to connect. Please try again.'));
+    return () => { runner.invalidate(); };
   }, [load]);
 
-  async function postAction(url: string, body: unknown, successMessage: string) {
+  async function postAction(url: string, body: unknown, successMessage: string): Promise<boolean> {
     setBusy(true);
     setError('');
     setFeedback('');
@@ -91,23 +109,26 @@ export function GuestActionControls({ onSessionLost }: { onSessionLost: () => vo
       });
       if (res.status === 401) {
         onSessionLost();
-        return;
+        return false;
       }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(typeof data.error === 'string' ? data.error : 'Action failed. Please refresh and try again.');
-        return;
+        return false;
       }
       setFeedback(successMessage);
       await load();
+      onProposalChanged?.();
+      return true;
     } catch {
       setError('Unable to connect. Please try again.');
+      return false;
     } finally {
       setBusy(false);
     }
   }
 
-  function handleCounteroffer(event: FormEvent<HTMLFormElement>) {
+  async function handleCounteroffer(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!view) return;
     try {
@@ -116,18 +137,18 @@ export function GuestActionControls({ onSessionLost }: { onSessionLost: () => vo
         setError('Enter a valid dollar amount.');
         return;
       }
-      void postAction(
+      const ok = await postAction(
         '/api/guest/respond',
         { expectedVersion: view.currentVersion, type: 'counteroffer', amountCents },
         `Counteroffer of $${formatDollars(amountCents)} submitted.`,
       );
-      setCounterInput('');
+      if (ok) setCounterInput('');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Enter a valid dollar amount.');
     }
   }
 
-  function handleExternalReport(event: FormEvent<HTMLFormElement>) {
+  async function handleExternalReport(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!view) return;
     try {
@@ -141,13 +162,20 @@ export function GuestActionControls({ onSessionLost }: { onSessionLost: () => vo
         setError('Enter a payment reference or note.');
         return;
       }
-      const idempotencyKey = crypto.randomUUID();
-      void postAction(
+      const signature = `${view.currentVersion}|${amountCents}|${ref}`;
+      if (!reportDraftKey.current || reportDraftKey.current.signature !== signature) {
+        reportDraftKey.current = { signature, key: crypto.randomUUID() };
+      }
+      const ok = await postAction(
         '/api/guest/settlement/external',
-        { expectedVersion: view.currentVersion, amountCents, reference: ref, idempotencyKey },
+        { expectedVersion: view.currentVersion, amountCents, reference: ref, idempotencyKey: reportDraftKey.current.key },
         `Reported $${formatDollars(amountCents)} as self-reported (unverified).`,
       );
-      setReportRef('');
+      if (ok) {
+        reportDraftKey.current = null;
+        prefilledAmountRef.current = false;
+        setReportRef('');
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Enter a valid dollar amount.');
     }
@@ -212,7 +240,7 @@ export function GuestActionControls({ onSessionLost }: { onSessionLost: () => vo
               </button>
             )}
           </div>
-          <form className="inline-form guest-create-form" onSubmit={handleCounteroffer}>
+          <form className="inline-form guest-create-form" onSubmit={e => void handleCounteroffer(e)}>
             <label className="counter-label">
               Counteroffer ($)
               <input
@@ -229,7 +257,7 @@ export function GuestActionControls({ onSessionLost }: { onSessionLost: () => vo
       )}
 
       {view.permissions.canReportExternal && (
-        <form className="guest-settlement-form" onSubmit={handleExternalReport}>
+        <form className="guest-settlement-form" onSubmit={e => void handleExternalReport(e)}>
           <div className="guest-meta-row">
             <h2>Report external payment</h2>
             <span className="guest-kind-tag">Unverified · Self-reported</span>

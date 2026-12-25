@@ -1088,7 +1088,8 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
 .guest-requirements { margin: 0; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .guest-participants h2 { margin: 0 0 6px; font-size: 14px; }
 .guest-participants ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.guest-participants li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; }
+.guest-participants li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; min-width: 0; }
+.guest-participants li span:first-child { min-width: 0; overflow-wrap: anywhere; }
 .guest-kind-tag {
   flex-shrink: 0;
   padding: 2px 8px;

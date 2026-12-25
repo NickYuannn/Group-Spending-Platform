@@ -27,13 +27,15 @@ export type SettlementRecordView = {
   mode: 'sandbox' | 'pilot';
   recipientId: string;
   payerId: string | null;
+  payerParticipantId: string | null;
   amountCents: number;
   currency: 'USD';
   status: 'settled' | 'self_reported_unverified';
   isSimulated: boolean;
   verified: boolean;
   reference: string | null;
-  createdBy: string;
+  createdBy: string | null;
+  createdByParticipantId: string | null;
   createdAt: string;
 };
 

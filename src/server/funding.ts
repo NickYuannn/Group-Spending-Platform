@@ -138,16 +138,18 @@ export function registerFunding(
         );
     if (!versionResult.rowCount) return null;
     const row = versionResult.rows[0];
-    const participants = await client.query<{ userId: string; amountCents: number | null }>(
-      'SELECT "userId", "amountCents" FROM "proposal_participant" WHERE "versionId" = $1 ORDER BY "userId" COLLATE "C"',
+    const participants = await client.query<{ userId: string | null; amountCents: number | null }>(
+      'SELECT "userId", "amountCents" FROM "proposal_participant" WHERE "versionId" = $1 ORDER BY "participantId" COLLATE "C"',
       [row.id],
     );
+    // Sandbox prefunding only supports registered accounts; fail closed cleanly on mixed guest proposals.
+    if (participants.rows.some(p => p.userId === null)) return null;
     return {
       id: row.id as string,
       version: row.version as number,
       totalCents: row.totalCents as number | null,
       buyerId: row.buyerId as string | null,
-      shares: participants.rows.map(p => ({ userId: p.userId, amountCents: p.amountCents ?? -1 })),
+      shares: participants.rows.map(p => ({ userId: p.userId!, amountCents: p.amountCents ?? -1 })),
     };
   }
 
@@ -496,7 +498,15 @@ export function registerFunding(
       proposal = await ensureFreshExpiry(client, proposal, userId);
 
       const currentVersion = await loadVersionContext(client, proposal.id, { version: proposal.currentVersion });
-      if (!currentVersion || !currentVersion.shares.some(s => s.userId === userId)) {
+      if (!currentVersion) {
+        const guestCheck = await client.query('SELECT 1 FROM "proposal_participant" pp JOIN "proposal_version" v ON v.id = pp."versionId" WHERE v."proposalId" = $1 AND v.version = $2 AND pp."userId" IS NULL LIMIT 1', [proposal.id, proposal.currentVersion]);
+        await client.query('ROLLBACK');
+        if (guestCheck.rowCount) {
+          return reply.code(409).send({ error: 'Simulated sandbox funding is only available for registered-member proposals; use pilot checkout for mixed guest proposals.' });
+        }
+        return reply.code(403).send({ error: 'Participant required' });
+      }
+      if (!currentVersion.shares.some(s => s.userId === userId)) {
         await client.query('ROLLBACK');
         return reply.code(403).send({ error: 'Participant required' });
       }
@@ -607,7 +617,15 @@ export function registerFunding(
       proposal = await ensureFreshExpiry(client, proposal, userId);
 
       const currentVersion = await loadVersionContext(client, proposal.id, { version: proposal.currentVersion });
-      if (!currentVersion || !currentVersion.shares.some(s => s.userId === userId)) {
+      if (!currentVersion) {
+        const guestCheck = await client.query('SELECT 1 FROM "proposal_participant" pp JOIN "proposal_version" v ON v.id = pp."versionId" WHERE v."proposalId" = $1 AND v.version = $2 AND pp."userId" IS NULL LIMIT 1', [proposal.id, proposal.currentVersion]);
+        await client.query('ROLLBACK');
+        if (guestCheck.rowCount) {
+          return reply.code(409).send({ error: 'Simulated sandbox funding is only available for registered-member proposals; use pilot checkout for mixed guest proposals.' });
+        }
+        return reply.code(403).send({ error: 'Participant required' });
+      }
+      if (!currentVersion.shares.some(s => s.userId === userId)) {
         await client.query('ROLLBACK');
         return reply.code(403).send({ error: 'Participant required' });
       }
@@ -725,7 +743,15 @@ export function registerFunding(
       proposal = await ensureFreshExpiry(client, proposal, userId);
 
       const currentVersion = await loadVersionContext(client, proposal.id, { version: proposal.currentVersion });
-      if (!currentVersion || !currentVersion.shares.some(s => s.userId === userId)) {
+      if (!currentVersion) {
+        const guestCheck = await client.query('SELECT 1 FROM "proposal_participant" pp JOIN "proposal_version" v ON v.id = pp."versionId" WHERE v."proposalId" = $1 AND v.version = $2 AND pp."userId" IS NULL LIMIT 1', [proposal.id, proposal.currentVersion]);
+        await client.query('ROLLBACK');
+        if (guestCheck.rowCount) {
+          return reply.code(409).send({ error: 'Simulated sandbox funding is only available for registered-member proposals; use pilot checkout for mixed guest proposals.' });
+        }
+        return reply.code(403).send({ error: 'Participant required' });
+      }
+      if (!currentVersion.shares.some(s => s.userId === userId)) {
         await client.query('ROLLBACK');
         return reply.code(403).send({ error: 'Participant required' });
       }
@@ -833,7 +859,15 @@ export function registerFunding(
       proposal = await ensureFreshExpiry(client, proposal, userId);
 
       const currentVersion = await loadVersionContext(client, proposal.id, { version: proposal.currentVersion });
-      if (!currentVersion || !currentVersion.shares.some(s => s.userId === userId)) {
+      if (!currentVersion) {
+        const guestCheck = await client.query('SELECT 1 FROM "proposal_participant" pp JOIN "proposal_version" v ON v.id = pp."versionId" WHERE v."proposalId" = $1 AND v.version = $2 AND pp."userId" IS NULL LIMIT 1', [proposal.id, proposal.currentVersion]);
+        await client.query('ROLLBACK');
+        if (guestCheck.rowCount) {
+          return reply.code(409).send({ error: 'Simulated sandbox funding is only available for registered-member proposals; use pilot checkout for mixed guest proposals.' });
+        }
+        return reply.code(403).send({ error: 'Participant required' });
+      }
+      if (!currentVersion.shares.some(s => s.userId === userId)) {
         await client.query('ROLLBACK');
         return reply.code(403).send({ error: 'Participant required' });
       }
@@ -914,7 +948,15 @@ export function registerFunding(
       if (!proposal) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
 
       const currentVersion = await loadVersionContext(client, proposal.id, { version: proposal.currentVersion });
-      if (!currentVersion || !currentVersion.shares.some(s => s.userId === userId)) {
+      if (!currentVersion) {
+        const guestCheck = await client.query('SELECT 1 FROM "proposal_participant" pp JOIN "proposal_version" v ON v.id = pp."versionId" WHERE v."proposalId" = $1 AND v.version = $2 AND pp."userId" IS NULL LIMIT 1', [proposal.id, proposal.currentVersion]);
+        await client.query('ROLLBACK');
+        if (guestCheck.rowCount) {
+          return reply.code(409).send({ error: 'Simulated sandbox funding is only available for registered-member proposals; use pilot checkout for mixed guest proposals.' });
+        }
+        return reply.code(403).send({ error: 'Participant required' });
+      }
+      if (!currentVersion.shares.some(s => s.userId === userId)) {
         await client.query('ROLLBACK');
         return reply.code(403).send({ error: 'Participant required' });
       }

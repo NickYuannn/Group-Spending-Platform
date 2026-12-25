@@ -449,7 +449,7 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
           [guest.participantId],
         );
         const sessRes = await client.query(
-          'SELECT id FROM "guest_session" WHERE id = $1 AND "participantId" = $2 AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp()',
+          'SELECT id FROM "guest_session" WHERE id = $1 AND "participantId" = $2 AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp() FOR SHARE',
           [guest.sessionId, guest.participantId],
         );
         if (tpRes.rowCount !== 1 || !['invited', 'active'].includes(tpRes.rows[0].status) || sessRes.rowCount !== 1) {
@@ -562,7 +562,7 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
         [guest.participantId],
       );
       const sessRes = await client.query(
-        'SELECT id FROM "guest_session" WHERE id = $1 AND "participantId" = $2 AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp()',
+        'SELECT id FROM "guest_session" WHERE id = $1 AND "participantId" = $2 AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp() FOR SHARE',
         [guest.sessionId, guest.participantId],
       );
       if (tpRes.rowCount !== 1 || !['invited', 'active'].includes(tpRes.rows[0].status) || sessRes.rowCount !== 1) {
@@ -682,7 +682,7 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
         [guest.participantId],
       );
       const sessRes = await client.query(
-        'SELECT id FROM "guest_session" WHERE id = $1 AND "participantId" = $2 AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp()',
+        'SELECT id FROM "guest_session" WHERE id = $1 AND "participantId" = $2 AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp() FOR SHARE',
         [guest.sessionId, guest.participantId],
       );
       if (tpRes.rowCount !== 1 || !['invited', 'active'].includes(tpRes.rows[0].status) || sessRes.rowCount !== 1) {

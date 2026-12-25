@@ -37,6 +37,7 @@ type SettlementDbRow = {
   mode: 'sandbox' | 'pilot';
   recipientId: string;
   payerId: string | null;
+  payerParticipantId: string | null;
   requestHash: string;
   amountCents: number;
   currency: 'USD';
@@ -44,7 +45,8 @@ type SettlementDbRow = {
   isSimulated: boolean;
   verified: boolean;
   reference: string | null;
-  createdBy: string;
+  createdBy: string | null;
+  createdByParticipantId: string | null;
   createdAt: Date | string;
 };
 
@@ -62,6 +64,7 @@ function mapSettlement(row: SettlementDbRow): SettlementRecordView {
     mode: row.mode,
     recipientId: row.recipientId,
     payerId: row.payerId,
+    payerParticipantId: row.payerParticipantId,
     amountCents: row.amountCents,
     currency: 'USD',
     status: row.status,
@@ -69,6 +72,7 @@ function mapSettlement(row: SettlementDbRow): SettlementRecordView {
     verified: row.verified,
     reference: row.reference,
     createdBy: row.createdBy,
+    createdByParticipantId: row.createdByParticipantId,
     createdAt: toIso(row.createdAt)!,
   };
 }
@@ -136,8 +140,8 @@ export function registerSettlement(app: FastifyInstance, auth: Auth, pool: Pool,
     const ctx = await loadVersionAndRecord(client, proposal.id, proposal.currentVersion);
     if (!ctx) return null;
     const rows = await client.query<SettlementDbRow>(
-      `SELECT id, "proposalId", "versionId", "purchaseRecordId", mode, "recipientId", "payerId",
-              "requestHash", "amountCents", currency, status, "isSimulated", verified, reference, "createdBy", "createdAt"
+      `SELECT id, "proposalId", "versionId", "purchaseRecordId", mode, "recipientId", "payerId", "payerParticipantId",
+              "requestHash", "amountCents", currency, status, "isSimulated", verified, reference, "createdBy", "createdByParticipantId", "createdAt"
        FROM "settlement"
        WHERE "proposalId" = $1 AND "versionId" = $2
        ORDER BY seq ASC`,

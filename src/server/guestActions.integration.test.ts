@@ -259,8 +259,112 @@ describe('guest negotiation, approval, claim and external payment reporting (#93
       verified: false,
     });
 
+    // Registered GET /api/proposals/:id/settlement surfaces guest report attribution cleanly (no null string mismatch).
+    const regSettlement = await app.inject({ method: 'GET', url: `/api/proposals/${proposalId}/settlement`, headers: { cookie: owner.cookie } });
+    expect(regSettlement.statusCode).toBe(200);
+    expect(regSettlement.json().settlements).toHaveLength(1);
+    expect(regSettlement.json().settlements[0]).toMatchObject({
+      payerId: null,
+      payerParticipantId: guestParticipantId,
+      createdBy: null,
+      createdByParticipantId: guestParticipantId,
+      status: 'self_reported_unverified',
+      verified: false,
+    });
+
     // Organizer revokes guest session -> subsequent guest actions immediately return 401.
     expect((await app.inject({ method: 'DELETE', url: `/api/proposals/${proposalId}/guests/${guestParticipantId}/sessions`, headers: { cookie: owner.cookie, origin: baseURL } })).statusCode).toBe(204);
     expect((await app.inject({ method: 'GET', url: '/api/guest/proposal', headers: { cookie: guestCookie } })).statusCode).toBe(401);
+  }, 20000);
+
+  it('handles mixed registered + guest proposals safely across submit, revision, accept-counteroffer, claim, reopen-price-change and sandbox funding', async () => {
+    const owner = await signup(10);
+    const member = await signup(11);
+    const groupRes = await app.inject({ method: 'POST', url: '/api/groups', headers: { cookie: owner.cookie, origin: baseURL }, payload: { name: 'Mixed Edge Crew' } });
+    const groupId = groupRes.json().id as string;
+    const grpInv = await app.inject({ method: 'POST', url: `/api/groups/${groupId}/invitations`, headers: { cookie: owner.cookie, origin: baseURL } });
+    const grpTok = new URLSearchParams(new URL(grpInv.json().link).hash.slice(1)).get('invite')!;
+    expect((await app.inject({ method: 'POST', url: '/api/invitations/accept', headers: { cookie: member.cookie, origin: baseURL }, payload: { token: grpTok } })).statusCode).toBe(200);
+
+    // Draft proposal with guest assigned BEFORE submit.
+    const propRes = await app.inject({
+      method: 'POST',
+      url: `/api/groups/${groupId}/proposals`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: {
+        item: 'Camp Stove',
+        budgetCents: 12000,
+        requirements: 'Shared stove',
+        productUrl: 'https://merchant.example/stove',
+        totalCents: 9000,
+        participantIds: [owner.id, member.id],
+      },
+    });
+    const proposalId = propRes.json().id as string;
+    const slot = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/guests`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { displayName: 'Alex' } });
+    const guestPid = slot.json().participant.id as string;
+    const guestRedeem = await app.inject({ method: 'POST', url: '/api/guest/redeem', headers: { origin: baseURL }, payload: { token: tokenFromLink(slot.json().invitation.link) } });
+    const guestCookie = guestCookiePair(guestRedeem.headers);
+
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/guests/${guestPid}/assign`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 1 } })).statusCode).toBe(200);
+
+    // Submit draft containing a guest -> succeeds and preserves all 3 participants (v3)!
+    const subRes = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/submit`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 2 } });
+    expect(subRes.statusCode).toBe(200);
+    expect(subRes.json()).toMatchObject({ version: 3, status: 'NEGOTIATING' });
+    const v3Parts = await pool.query('SELECT count(*)::int AS count FROM "proposal_participant" pp JOIN "proposal_version" v ON v.id = pp."versionId" WHERE v."proposalId" = $1 AND v.version = 3', [proposalId]);
+    expect(v3Parts.rows[0].count).toBe(3);
+
+    // Registered-only PUT /revision rejects cleanly (409) instead of silently dropping guest.
+    expect((await app.inject({
+      method: 'PUT',
+      url: `/api/proposals/${proposalId}/revision`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: {
+        expectedVersion: 3,
+        item: 'Camp Stove',
+        budgetCents: 12000,
+        requirements: 'Shared stove',
+        productUrl: 'https://merchant.example/stove',
+        totalCents: 9000,
+        participantIds: [owner.id, member.id],
+        buyerId: owner.id,
+        allocation: { mode: 'equal' },
+      },
+    })).statusCode).toBe(409);
+
+    // Member counteroffers lower -> owner accepts counteroffer -> creates v4 with unallocated cents, NO 500!
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/respond`, headers: { cookie: member.cookie, origin: baseURL }, payload: { expectedVersion: 3, type: 'counteroffer', amountCents: 2000 } })).statusCode).toBe(200);
+    const acceptRes = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/accept-counteroffer`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 3, userId: member.id } });
+    expect(acceptRes.statusCode).toBe(200);
+    expect(acceptRes.json()).toMatchObject({ version: 4, unallocatedCents: 1000 });
+
+    // Owner claims remaining 1000 cents on mixed proposal -> v5, NO 500!
+    const claimRes = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/claim`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 4 } });
+    expect(claimRes.statusCode).toBe(200);
+    expect(claimRes.json()).toMatchObject({ version: 5, unallocatedCents: 0 });
+
+    // Sandbox funding fails closed with 409 (no 500!) on mixed guest proposals.
+    const fundStart = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/funding/start`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 5, idempotencyKey: `fund-${randomUUID()}` } });
+    expect(fundStart.statusCode).toBe(409);
+
+    // Designate buyer for v5 (direct DB fixture for reopen test), approve all, open pilot checkout, reopen-price-change -> preserves guest!
+    await pool.query('UPDATE "proposal_version" SET "buyerId" = $2 WHERE "proposalId" = $1 AND version = 5', [proposalId, owner.id]);
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/approve`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 5 } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/approve`, headers: { cookie: member.cookie, origin: baseURL }, payload: { expectedVersion: 5 } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: '/api/guest/approve', headers: { cookie: guestCookie, origin: baseURL }, payload: { expectedVersion: 5 } })).json().status).toBe('APPROVED');
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/checkout/open`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 5, mode: 'pilot', idempotencyKey: `open-${randomUUID()}` } })).statusCode).toBe(200);
+
+    const reopenRes = await app.inject({
+      method: 'POST',
+      url: `/api/proposals/${proposalId}/checkout/reopen-price-change`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { expectedVersion: 5, newTotalCents: 9900, reason: 'Price increase', idempotencyKey: `reopen-${randomUUID()}` },
+    });
+    expect(reopenRes.statusCode).toBe(200);
+    expect(reopenRes.json().version).toBe(6);
+    const v6Parts = await pool.query<{ amountCents: number }>('SELECT pp."amountCents" FROM "proposal_participant" pp JOIN "proposal_version" v ON v.id = pp."versionId" WHERE v."proposalId" = $1 AND v.version = 6', [proposalId]);
+    expect(v6Parts.rows).toHaveLength(3);
+    expect(v6Parts.rows.reduce((sum, r) => sum + Number(r.amountCents), 0)).toBe(9900);
   }, 20000);
 });
