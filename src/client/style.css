@@ -722,7 +722,7 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
 .manual-offer-form { display: grid; gap: 12px; max-width: 720px; padding: 18px 0 0; border-top: 1px solid var(--line); }
 .manual-offer-form h3, .manual-offer-form p { margin: 0; }
 .manual-offer-form .fee-row { gap: 10px; }
-.demo-mode-badge { display: inline-flex; align-items: center; min-height: 22px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .02em; }
+.demo-mode-badge { display: inline-flex; align-items: center; min-height: 22px; padding: 2px 8px; border: 1px solid #e3c98f; border-radius: 999px; background: #fbf1da; color: #8a6514; font-size: 11px; font-weight: 700; letter-spacing: .02em; }
 .catalog-search { position: relative; display: flex; align-items: center; min-width: 0; }
 .catalog-search .catalog-search-input {
   width: 100%;
@@ -930,7 +930,7 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
 .workspace-content .catalog-offer button { white-space: normal; overflow-wrap: anywhere; }
 .workspace-content .catalog-product-price { text-align: start; }
 .workspace-dialog .invite-history-row { overflow-wrap: anywhere; }
-.account-page { width: min(640px, 100%); }
+.account-page { width: min(640px, 100%); margin-inline: auto; }
 .account-overview {
   display: flex;
   align-items: center;
@@ -963,27 +963,32 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   border-radius: 12px;
   background: var(--surface);
 }
-.account-links, .account-settings { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.account-links, .account-settings { margin: 0; padding: 0; list-style: none; display: grid; }
+/* Flat rows separated by hairline dividers, not nested bordered boxes. */
+.account-links > li + li, .account-settings > li + li { border-top: 1px solid var(--line); }
 .account-link {
-  display: grid;
-  gap: 2px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 10px;
   text-decoration: none;
   color: var(--ink);
+  border-radius: 8px;
 }
 .account-link:hover { background: var(--blue-soft); }
+.account-link-text { display: grid; gap: 2px; min-width: 0; flex: 1; }
 .account-link-title { font-weight: 650; font-size: 14px; }
 .account-link-note { color: var(--muted); font-size: 13px; }
+.account-link-chevron { flex-shrink: 0; color: var(--muted); font-size: 20px; line-height: 1; }
+/* Settings previews read as inactive roadmap rows, not broken buttons. */
+.account-section-muted { background: color-mix(in srgb, var(--surface) 55%, var(--bg)); border-style: dashed; }
 .account-setting {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  padding: 12px 10px;
+  opacity: .62;
 }
 .account-setting-title { margin: 0; font-weight: 650; font-size: 14px; }
 .account-setting-soon {
