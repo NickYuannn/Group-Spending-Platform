@@ -10,7 +10,7 @@ import { allocate } from '../shared/allocation.js';
 import { isFundingLockedStatus } from '../shared/sandbox.js';
 import { isProposalLockedStatus } from '../shared/checkout.js';
 import { DiscoveryService } from './discovery.js';
-import type { OfferSelection, ProductOfferSnapshot } from '../shared/discovery.js';
+import { resolveLocalOfferImagePath, type OfferSelection, type ProductOfferSnapshot } from '../shared/discovery.js';
 
 type Draft = z.infer<typeof proposalDraftSchema>;
 type ResolvedNewOffer = { kind: 'insert'; offer: ProductOfferSnapshot } | { kind: 'existing'; id: string } | { kind: 'none' };
@@ -88,13 +88,20 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     const result = await pool.query(`
       SELECT p.id, p.status, p."currentVersion", v.item, v."budgetCents", v."totalCents", v.currency,
         viewer."amountCents" AS "yourShareCents",
-        COALESCE(p.mode = 'sandbox' OR (p.mode IS NULL AND p."fundingVersionId" = v.id), false) AS "isSimulated"
+        COALESCE(p.mode = 'sandbox' OR (p.mode IS NULL AND p."fundingVersionId" = v.id), false) AS "isSimulated",
+        po."externalId" AS "offerExternalId"
       FROM "proposal" p
       JOIN "proposal_version" v ON v."proposalId" = p.id AND v.version = p."currentVersion"
       LEFT JOIN "proposal_participant" viewer ON viewer."versionId" = v.id AND viewer."userId" = $2
+      LEFT JOIN "product_offer" po ON po.id = v."offerId"
       WHERE p."groupId" = $1 ORDER BY p."createdAt", p.id
     `, [params.data.id, userId]);
-    return { proposals: result.rows };
+    return {
+      proposals: result.rows.map(({ offerExternalId, ...row }) => ({
+        ...row,
+        imagePath: resolveLocalOfferImagePath(offerExternalId as string | null),
+      })),
+    };
   });
   app.get('/api/proposals/:id', async (request, reply) => {
     const userId = await actor(request);

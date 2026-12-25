@@ -387,14 +387,37 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 }
 .proposal-card {
   position: relative;
-  display: grid;
-  gap: 12px;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
-  padding: 18px;
+  overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--surface);
   overflow-wrap: anywhere;
+}
+.proposal-card-media {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  width: 100%;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+}
+.proposal-card-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  padding: 8px;
+}
+.proposal-card-placeholder { color: #9a9184; }
+.proposal-card-body {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  flex: 1;
+  padding: 14px 16px 16px;
 }
 .proposal-card:focus-within, .proposal-card:hover {
   border-color: #8d8579;
@@ -409,7 +432,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   background: transparent;
   cursor: pointer;
 }
-.proposal-card-open:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.proposal-card-open:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 .proposal-card-open:disabled { cursor: wait; }
 .proposal-card-title {
   margin: 0;
