@@ -147,8 +147,8 @@ export function SocialPanel({
           </div>
 
           {showGroups && (
-            <div className="network-section" aria-label="Group invitations">
-              <h4 className="network-section-heading">Group invitations{groupInvites.length > 0 ? ` (${groupInvites.length})` : ''}</h4>
+            <section className="network-section" aria-labelledby="group-invitations-heading">
+              <h4 id="group-invitations-heading" className="network-section-heading">Group invitations{groupInvites.length > 0 ? ` (${groupInvites.length})` : ''}</h4>
               {groupInvites.length === 0 ? (
                 <p className="network-empty">No pending group invitations.</p>
               ) : (
@@ -170,12 +170,12 @@ export function SocialPanel({
                   ))}
                 </ul>
               )}
-            </div>
+            </section>
           )}
 
           {showFriends && (
-            <div className="network-section" aria-label="Friend requests">
-              <h4 className="network-section-heading">Friend requests{incoming.length > 0 ? ` (${incoming.length})` : ''}</h4>
+            <section className="network-section" aria-labelledby="friend-requests-heading">
+              <h4 id="friend-requests-heading" className="network-section-heading">Friend requests{incoming.length > 0 ? ` (${incoming.length})` : ''}</h4>
               {incoming.length === 0 ? (
                 <p className="network-empty">No pending friend requests.</p>
               ) : (
@@ -197,7 +197,7 @@ export function SocialPanel({
                   ))}
                 </ul>
               )}
-            </div>
+            </section>
           )}
         </section>;
       })()}
