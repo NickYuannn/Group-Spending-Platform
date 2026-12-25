@@ -5,6 +5,7 @@ import { createLatestOnly } from './latest.js';
 import { useRevalidate } from './revalidate.js';
 import { Purchases, type PendingOffer } from './Purchases.js';
 import { SocialPanel, type FriendEntry } from './SocialPanel.js';
+import { restartToastTimer } from './toast.js';
 
 type Group = { id: string; name: string; ownerId: string };
 type Member = { id: string; name: string };
@@ -73,6 +74,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   ));
   const [notice, setNotice] = useState('');
   const [toast, setToast] = useState('');
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
   const [createError, setCreateError] = useState('');
@@ -83,11 +85,17 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   const latestPreview = useRef(createLatestOnly());
   const selectedId = useRef<string | null>(null);
 
-  useEffect(() => {
-    if (!toast) return;
-    const timeout = window.setTimeout(() => setToast(''), 4500);
-    return () => window.clearTimeout(timeout);
-  }, [toast]);
+  useEffect(() => () => {
+    if (toastTimer.current !== null) clearTimeout(toastTimer.current);
+  }, []);
+
+  function showToast(message: string) {
+    setToast(message);
+    toastTimer.current = restartToastTimer(toastTimer.current, () => {
+      setToast('');
+      toastTimer.current = null;
+    });
+  }
 
   const listGroups = useCallback(async (): Promise<Group[]> => {
     let responseGroups: Group[] = [];
@@ -355,7 +363,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
       return;
     }
     setPendingOffer({ ...staged, groupId: target.id });
-    setToast(`Sent "${chosen.preview.title}" to ${target.name}. Review and save the proposal below.`);
+    showToast(`Sent "${chosen.preview.title}" to ${target.name}. Review and save the proposal below.`);
     navigate('groups');
     if (selected?.id !== target.id || members.length === 0) void select(target, false);
   }
