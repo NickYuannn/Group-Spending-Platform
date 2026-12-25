@@ -409,7 +409,7 @@ export function CheckoutAndSettlementPanel({
               <div className="cp-meta-item">
                 <dt>{settlement.mode === 'sandbox' ? 'Simulated settled' : 'Self-reported'}</dt>
                 <dd>
-                  ${formatDollars(settlement.mode === 'sandbox' ? settlement.sandboxSettledCents : settlement.externalReportedCents)}
+                  {`$${formatDollars(settlement.mode === 'sandbox' ? settlement.sandboxSettledCents : settlement.externalReportedCents)}`}
                 </dd>
               </div>
             </dl>

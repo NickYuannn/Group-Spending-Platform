@@ -95,14 +95,19 @@ export function CatalogBrowser({ fallback, actionLabel, onSelectOffer, onDemoCat
         </div>
       </section>
     </> : <>
-      <form className="discovery-search-form flex flex-wrap gap-2" onSubmit={search}>
+      <form className="discovery-search-form catalog-search" onSubmit={search}>
         <input aria-label="Search products" value={query} onChange={event => setQuery(event.target.value)}
-          placeholder="Search products" maxLength={200} className="min-w-0 flex-1" />
-        <button type="submit" className="ink-button catalog-primary-button">Search</button>
+          placeholder="Search products" maxLength={200} className="catalog-search-input" />
+        <button type="submit" className="catalog-search-submit" aria-label="Search">
+          <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="9" cy="9" r="5.5" />
+            <path d="m13.5 13.5 3.5 3.5" />
+          </svg>
+        </button>
       </form>
       <div className="catalog-filters">
         <div className="catalog-filter">
-          <label htmlFor={filterId + '-category'}>Category</label>
+          <label className="sr-only" htmlFor={filterId + '-category'}>Category</label>
           <select id={filterId + '-category'} value={filters.category ?? ''} onChange={event => changeFilters({
             category: event.target.value as CatalogBrowseQuery['category'] || undefined,
           })}>
@@ -111,7 +116,7 @@ export function CatalogBrowser({ fallback, actionLabel, onSelectOffer, onDemoCat
           </select>
         </div>
         <div className="catalog-filter">
-          <label htmlFor={filterId + '-availability'}>Availability</label>
+          <label className="sr-only" htmlFor={filterId + '-availability'}>Availability</label>
           <select id={filterId + '-availability'} value={filters.availability ?? ''} onChange={event => changeFilters({
             availability: event.target.value as CatalogBrowseQuery['availability'] || undefined,
           })}>
@@ -119,14 +124,6 @@ export function CatalogBrowser({ fallback, actionLabel, onSelectOffer, onDemoCat
             <option value="in-stock">In stock</option>
             <option value="limited">Limited stock</option>
             <option value="backorder">Backorder</option>
-          </select>
-        </div>
-        <div className="catalog-filter">
-          <label htmlFor={filterId + '-sort'}>Sort by</label>
-          <select id={filterId + '-sort'} value={filters.sort} onChange={event => changeFilters({ sort: event.target.value as CatalogBrowseQuery['sort'] })}>
-            <option value="name">Product name</option>
-            <option value="price-low">Lowest price</option>
-            <option value="price-high">Highest price</option>
           </select>
         </div>
       </div>
@@ -143,18 +140,31 @@ export function CatalogBrowser({ fallback, actionLabel, onSelectOffer, onDemoCat
           changeFilters({ q: '', category: undefined, availability: undefined, sort: 'name' });
         }}>Clear filters</button>
       </div> : <>
-        <p className="prompt-muted" role="status">{data.total} products · Page {data.page} of {data.pageCount}</p>
+        <div className="catalog-results-bar">
+          <p className="prompt-muted" role="status">{data.total} products · Page {data.page} of {data.pageCount}</p>
+          <div className="catalog-sort">
+            <label className="sr-only" htmlFor={filterId + '-sort'}>Sort by</label>
+            <select id={filterId + '-sort'} value={filters.sort} onChange={event => changeFilters({ sort: event.target.value as CatalogBrowseQuery['sort'] })}>
+              <option value="name">Sort: Product name</option>
+              <option value="price-low">Sort: Lowest price</option>
+              <option value="price-high">Sort: Highest price</option>
+            </select>
+          </div>
+        </div>
         <ul className="catalog-grid">
           {data.products.map(({ product, title, fromPriceCents, offers }) => {
             const lowest = offers.find(offer => offer.priceCents === fromPriceCents);
+            const showBrand = !title.toLowerCase().startsWith(product.brand.toLowerCase());
             return <li className="catalog-product" key={product.id}>
               <img src={product.imagePath} alt="" width={320} height={240} loading="lazy" />
               <div className="catalog-product-copy">
-                <p className="offer-meta">{categoryLabels[product.category]} · {product.brand}</p>
+                <p className="offer-meta catalog-product-eyebrow">
+                  {showBrand ? `${categoryLabels[product.category]} · ${product.brand}` : categoryLabels[product.category]}
+                </p>
                 <h3><button type="button" className="catalog-product-title" onClick={() => setSelectedId(product.id)}>{title}</button></h3>
                 <div className="catalog-product-price">
                   <p className="offer-price">From ${formatDollars(fromPriceCents)}</p>
-                  {lowest && <p className="offer-meta">{formatFee('Shipping', lowest.shipping)} · {formatFee('Tax', lowest.tax)}</p>}
+                  {lowest && <p className="catalog-product-fees">{formatFee('Shipping', lowest.shipping)} · {formatFee('Tax', lowest.tax)}</p>}
                 </div>
               </div>
             </li>;

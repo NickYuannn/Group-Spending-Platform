@@ -198,10 +198,37 @@ test('browses the demo catalog and sends a compared offer into a group proposal'
     await expect(people.getByText('CatalogTester')).toBeVisible();
     const left = (await rail.boundingBox())!;
     const center = (await page.getByRole('region', { name: 'Discover', exact: true }).boundingBox())!;
-    const right = (await people.boundingBox())!;
+    const peopleBox = (await people.boundingBox())!;
     expect(left.x + left.width).toBeLessThan(center.x);
-    expect(center.x + center.width).toBeLessThan(right.x);
-    expect(center.width).toBeGreaterThan(left.width + right.width);
+    expect(peopleBox.x + peopleBox.width).toBeLessThan(center.x);
+    expect(left.y + left.height).toBeLessThanOrEqual(peopleBox.y);
+    expect(center.width).toBeGreaterThan(left.width);
+    for (const railElement of [rail, people]) {
+      const railStyle = await railElement.evaluate(element => getComputedStyle(element));
+      expect(railStyle.borderTopStyle).toBe('solid');
+      expect(railStyle.backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
+    }
+    const catalog = page.getByRole('region', { name: 'Product catalog' });
+    await expect(catalog.getByRole('status')).toContainText('300 products');
+    const searchInput = catalog.getByLabel('Search products');
+    const category = catalog.getByLabel('Category', { exact: true });
+    const sortSelect = catalog.getByLabel('Sort by');
+    const resultsStatus = catalog.getByRole('status');
+    const searchBounds = (await searchInput.boundingBox())!;
+    const categorySelectBounds = (await category.boundingBox())!;
+    const statusBounds = (await resultsStatus.boundingBox())!;
+    const sortBounds = (await sortSelect.boundingBox())!;
+    expect(Math.abs(categorySelectBounds.height - searchBounds.height)).toBeLessThanOrEqual(1);
+    expect(Math.abs(sortBounds.y + sortBounds.height / 2 - (statusBounds.y + statusBounds.height / 2))).toBeLessThanOrEqual(16);
+    expect(sortBounds.x).toBeGreaterThanOrEqual(statusBounds.x + statusBounds.width);
+    await expect(category).toHaveCSS('border-top-style', 'solid');
+    await expect(category).toHaveCSS('border-top-width', '1px');
+    await expect(category).toHaveCSS('border-radius', await searchInput.evaluate(el => getComputedStyle(el).borderRadius));
+    await expect(catalog.locator('.catalog-filter').first()).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(catalog.locator('.catalog-product-price').first()).toHaveCSS('text-align', 'start');
+    const firstCard = catalog.locator('.catalog-product').first();
+    const firstEyebrow = (await firstCard.locator('.catalog-product-eyebrow').textContent())?.trim() ?? '';
+    expect(firstEyebrow).not.toContain('·');
     await people.getByRole('button', { name: '+ Invite' }).click();
     await expect(page.getByRole('dialog', { name: 'Invite to Catalog group' })).toBeVisible();
     await page.keyboard.press('Escape');
@@ -224,9 +251,10 @@ test('browses the demo catalog and sends a compared offer into a group proposal'
     const mobileCatalog = (await page.getByRole('region', { name: 'Discover', exact: true }).boundingBox())!;
     expect(mobilePeople.y + mobilePeople.height).toBeLessThan(mobileCatalog.y);
 
-    const catalog = page.getByRole('region', { name: 'Product catalog' });
     await expect(catalog.getByRole('status')).toContainText('300 products');
-    await catalog.getByLabel('Category', { exact: true }).selectOption('electronics');
+    await expect(category).toHaveCSS('border-top-style', 'solid');
+    await expect(category).toHaveCSS('border-top-width', '1px');
+    await category.selectOption('electronics');
     await expect(catalog.getByRole('status')).toContainText('50 products');
     await catalog.getByRole('button', { name: 'Next' }).click();
     await expect(catalog.getByRole('status')).toContainText('Page 2 of 5');
@@ -247,6 +275,12 @@ test('browses the demo catalog and sends a compared offer into a group proposal'
     await expect(catalog.getByRole('heading', { name: title, exact: true })).toBeFocused();
     const comparison = catalog.getByRole('region', { name: 'Available offers' });
     await expect(comparison.getByRole('button', { name: 'Send to Catalog group' }).nth(1)).toBeVisible();
+    const firstOffer = comparison.locator('.catalog-offer').first();
+    const firstOfferBox = (await firstOffer.boundingBox())!;
+    const firstOfferMetaBox = (await firstOffer.locator('.offer-meta').first().boundingBox())!;
+    const firstOfferEstimateBox = (await firstOffer.locator('.offer-estimate').first().boundingBox())!;
+    expect(firstOfferMetaBox.width).toBeGreaterThan(firstOfferBox.width * 0.7);
+    expect(firstOfferEstimateBox.width).toBeGreaterThan(firstOfferBox.width * 0.7);
     await expect(comparison.getByRole('link')).toHaveCount(0);
     await comparison.getByText('Offer details').first().click();
     await expect(comparison.getByText(/Availability:/).first()).toBeVisible();

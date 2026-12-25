@@ -59,6 +59,10 @@ test('four group members join, approve, and report a pilot purchase and reimburs
     await bob.getByLabel('Counteroffer ($)').fill('15.00');
     await bob.getByRole('button', { name: 'Offer my share' }).click();
     await expect(bob.getByText(/counteroffer \$15.00/)).toBeVisible();
+    const approval = bob.getByRole('button', { name: 'Approve this version and buyer' });
+    await approval.evaluate(button => { (button as HTMLButtonElement).disabled = true; });
+    await expect(approval).toHaveCSS('cursor', 'default');
+    await approval.evaluate(button => { (button as HTMLButtonElement).disabled = false; });
     await bob.getByRole('button', { name: 'Revise proposal' }).click();
     await bob.getByLabel('Item', { exact: true }).fill('My unsaved edit');
     await alice.evaluate(() => window.dispatchEvent(new Event('focus')));

@@ -423,25 +423,27 @@ export function Groups({ userId, renderHeader }: {
   return <>
     {renderHeader(navigation, demoCatalog, event => follow(event, 'discover'))}
     <main ref={activeMain} tabIndex={-1} className="workspace workspace-layout">
-      {groupRail}
-      <aside className="workspace-people" aria-labelledby="people-heading">
-        <div className="people-rail-heading">
-          <h2 id="people-heading">{selected ? `Members (${members.length})` : 'People'}</h2>
-          {selected?.ownerId === userId && <button type="button" className="rail-button" onClick={() => setInviteOpen(true)}>+ Invite</button>}
-        </div>
-        {selected ? <ul className="rail-members">{members.map(member => (
-                    <li key={member.id} title={member.name}>
-                      <span className="member-avatar" aria-hidden="true">{Array.from(member.name.trim())[0]?.toLocaleUpperCase() ?? ''}</span>
-                      <span className="rail-member-name">{member.name}</span>
-                    </li>
-                  ))}</ul> : friends.length > 0 ? (
-          <ul className="rail-members">{friends.slice(0, 6).map(friend => <li key={friend.id} title={friend.name}>
-            <span className="member-avatar" aria-hidden="true">{Array.from(friend.name.trim())[0]?.toLocaleUpperCase()}</span>
-            <span className="rail-member-name">{friend.name}</span>
-          </li>)}</ul>
-        ) : <p className="prompt-muted">Find friends to shop with.</p>}
-        <a className="rail-link" href="/people" onClick={event => follow(event, 'people')}>Manage people <span aria-hidden="true">→</span></a>
-      </aside>
+      <div className="workspace-rail">
+        {groupRail}
+        <aside className="workspace-people" aria-labelledby="people-heading">
+          <div className="people-rail-heading">
+            <h2 id="people-heading">{selected ? `Members (${members.length})` : 'People'}</h2>
+            {selected?.ownerId === userId && <button type="button" className="rail-button" onClick={() => setInviteOpen(true)}>+ Invite</button>}
+          </div>
+          {selected ? <ul className="rail-members">{members.map(member => (
+                      <li key={member.id} title={member.name}>
+                        <span className="member-avatar" aria-hidden="true">{Array.from(member.name.trim())[0]?.toLocaleUpperCase() ?? ''}</span>
+                        <span className="rail-member-name">{member.name}</span>
+                      </li>
+                    ))}</ul> : friends.length > 0 ? (
+            <ul className="rail-members">{friends.slice(0, 6).map(friend => <li key={friend.id} title={friend.name}>
+              <span className="member-avatar" aria-hidden="true">{Array.from(friend.name.trim())[0]?.toLocaleUpperCase()}</span>
+              <span className="rail-member-name">{friend.name}</span>
+            </li>)}</ul>
+          ) : <p className="prompt-muted">Find friends to shop with.</p>}
+          <a className="rail-link" href="/people" onClick={event => follow(event, 'people')}>Manage people <span aria-hidden="true">→</span></a>
+        </aside>
+      </div>
       <div className="workspace-content">
         {!inviteOpen && notice && <p className="status-banner" role="status">{notice}</p>}
         {!inviteOpen && error && <p className="error-text" role="alert">{error}</p>}

@@ -17,7 +17,24 @@ type Detail = { proposal: PurchaseListItem; versions: Version[] };
 export type PendingOffer = SelectedOfferDraft & { nonce: string };
 
 export const cents = parseDollarCents;
+
+export function customShareTotalError(totalInput: FormDataEntryValue | null, shareInputs: (FormDataEntryValue | null)[]): string | null {
+  const totalCents = cents(totalInput, true);
+  if (totalCents === null) return null;
+  const sharesCents = shareInputs.reduce((sum, input) => sum + (cents(input) ?? 0), 0);
+  return sharesCents === totalCents
+    ? null
+    : `Custom shares total $${formatDollars(sharesCents)}; estimated total is $${formatDollars(totalCents)}.`;
+}
 const dollars = formatDollars;
+
+export function productLinkLabel(url: string) {
+  try {
+    return `View product on ${new URL(url).hostname.replace(/^www\./i, '')}`;
+  } catch {
+    return 'View product';
+  }
+}
 
 class ProposalConflict extends Error {}
 
@@ -191,11 +208,22 @@ export function Purchases({
 
   const currentShare = version?.allocation?.shares.find(share => share.userId === userId)?.amountCents;
   const chartItems: SplitDatum[] = version
-    ? version.participantIds.map(id => ({
-        userId: id,
-        label: members.find(m => m.id === id)?.name ?? id,
-        amountCents: version.allocation?.shares.find(s => s.userId === id)?.amountCents ?? 0,
-      }))
+    ? version.participantIds.map(id => {
+        const userResponses = version.responses?.filter(r => r.userId === id) ?? [];
+        const latestResponse = userResponses[userResponses.length - 1];
+        return {
+          userId: id,
+          label: members.find(m => m.id === id)?.name ?? id,
+          amountCents: version.allocation?.shares.find(s => s.userId === id)?.amountCents ?? 0,
+          status: version.approvals?.some(a => a.userId === id)
+            ? 'approved' as const
+            : latestResponse?.type === 'decline'
+              ? 'declined' as const
+              : latestResponse?.type === 'counteroffer'
+                ? 'counteroffer' as const
+                : 'awaiting' as const,
+        };
+      })
     : [];
 
   return <section className="purchase-workspace space-y-4" aria-label="Purchases">
@@ -245,13 +273,11 @@ export function Purchases({
     {detail && version && !formVisible && (
       <div className="split-view space-y-4">
         <header className="proposal-overview space-y-3">
-          <div className="split-title-row">
-            <h4 ref={viewHeading} tabIndex={-1} className="split-title">{version.item}</h4>
-            <div className="proposal-card-badges">
-              <ProposalStatus status={detail.proposal.status} />
-              {list.find(proposal => proposal.id === detail.proposal.id)?.isSimulated && <span className="sandbox-badge">Simulation</span>}
-            </div>
+          <div className="proposal-card-badges proposal-status-eyebrow">
+            <ProposalStatus status={detail.proposal.status} />
+            {list.find(proposal => proposal.id === detail.proposal.id)?.isSimulated && <span className="sandbox-badge">Simulation</span>}
           </div>
+          <h4 ref={viewHeading} tabIndex={-1} className="split-title">{version.item}</h4>
           <dl className="proposal-card-meta">
             <div><dt>Total</dt><dd>{version.totalCents === null ? 'Pending' : '$' + dollars(version.totalCents)}</dd></div>
             {currentShare != null && <div><dt>Your share</dt><dd>{'$' + dollars(currentShare)}</dd></div>}
@@ -261,7 +287,7 @@ export function Purchases({
           <p className="split-buyer">Buyer: {members.find(m => m.id === version.buyerId)?.name ?? 'Not selected'}</p>
         </header>
 
-        <div className="proposal-section space-y-3">
+        <div className="proposal-section split-legend-section">
           <p className="prompt-label">Split breakdown</p>
           <SplitChart totalCents={version.totalCents} items={chartItems} />
         </div>
@@ -294,7 +320,7 @@ export function Purchases({
         {(version.offer || version.productUrl) && (
           <div className="proposal-section space-y-3">
             <p className="prompt-label">Product</p>
-            {version.offer ? <OfferSummary offer={version.offer} /> : isDemoMerchantUrl(version.productUrl) ? <p className="offer-provenance">Simulated offer</p> : <a className="offer-link underline" href={version.productUrl!} target="_blank" rel="noreferrer">Product link</a>}
+            {version.offer ? <OfferSummary offer={version.offer} /> : isDemoMerchantUrl(version.productUrl) ? <p className="offer-provenance">Simulated offer</p> : <a className="product-external-link" href={version.productUrl!} target="_blank" rel="noreferrer">{productLinkLabel(version.productUrl!)} <span aria-hidden="true">↗</span></a>}
           </div>
         )}
 
@@ -437,6 +463,30 @@ function ProposalForm({
     const known = initialOffer ? knownOfferSubtotalCents(initialOffer.preview).allInCents : null;
     return known !== null ? dollars(known) : '';
   });
+  const [splitError, setSplitError] = useState('');
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (mode === 'custom') {
+      try {
+        const form = new FormData(event.currentTarget);
+        const totalCents = cents(form.get('total'), true);
+        if (totalCents !== null) {
+          const ids = form.getAll('participant').map(String);
+          const message = customShareTotalError(form.get('total'), ids.map(id => form.get(`share-${id}`)));
+          if (message) {
+            setSplitError(message);
+            return;
+          }
+        }
+      } catch (error) {
+        setSplitError(error instanceof Error ? error.message : 'Enter a valid amount for every participant.');
+        return;
+      }
+    }
+    setSplitError('');
+    onSubmit(event, effectiveSelection);
+  }
 
   function applyOffer(chosen: SelectedOfferDraft) {
     setOfferDraft(chosen);
@@ -500,18 +550,21 @@ function ProposalForm({
       />
     )}
 
-    <form onSubmit={event => onSubmit(event, effectiveSelection)} className="space-y-3">
+    <form onSubmit={submit} className="space-y-3">
       <label className="block">Item<input name="item" value={itemText} onChange={event => setItemText(event.target.value)} maxLength={200} required /></label>
       <label className="block">Budget ($)<input name="budget" inputMode="decimal" value={budgetText} onChange={event => setBudgetText(event.target.value)} required /></label>
       <label className="block">Requirements<textarea name="requirements" defaultValue={initial?.requirements} maxLength={4000} /></label>
-      <label className="block">Product link<input name="url" type="url" value={urlText} onChange={event => setUrlText(event.target.value)} /></label>
-      <label className="block">Estimated total ($)<input name="total" inputMode="decimal" value={totalText} onChange={event => setTotalText(event.target.value)} required={revision} /></label>
+      {offerDraft && offerMatchesUrl
+        ? <input type="hidden" name="url" value={urlText} />
+        : <label className="block">Product link<input name="url" type="url" value={urlText} onChange={event => setUrlText(event.target.value)} /></label>}
+      <label className="block">Estimated total ($)<input name="total" inputMode="decimal" value={totalText} onChange={event => { setTotalText(event.target.value); setSplitError(''); }} required={revision} /></label>
       {subtotalInfo?.hasUnknownFees && (
         <p className="prompt-muted">This offer has unknown shipping or tax — enter your own estimated all-in total above before submitting.</p>
       )}
-      <fieldset><legend className="prompt-label">Participants</legend>{members.map(member => <label className="participant-option" key={member.id}><input type="checkbox" name="participant" value={member.id} checked={participants.includes(member.id)} onChange={event => setParticipants(ids => event.target.checked ? [...ids, member.id] : ids.filter(id => id !== member.id))} /><span>{member.name}</span></label>)}</fieldset>
+      <fieldset><legend className="prompt-label">Participants</legend>{members.map(member => <label className="participant-option" key={member.id}><input type="checkbox" name="participant" value={member.id} checked={participants.includes(member.id)} onChange={event => { setParticipants(ids => event.target.checked ? [...ids, member.id] : ids.filter(id => id !== member.id)); setSplitError(''); }} /><span>{member.name}</span></label>)}</fieldset>
       {revision && <label className="block">Buyer<select name="buyer" defaultValue={initial?.buyerId ?? ''} required><option value="">Select a buyer</option>{members.filter(member => participants.includes(member.id)).map(member => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>}
-      <label className="block">Split<select name="mode" value={mode} onChange={event => setMode(event.target.value as 'equal' | 'custom')}><option value="equal">Equal</option><option value="custom">Custom</option></select></label>{mode === 'custom' && members.filter(member => participants.includes(member.id)).map(member => <label className="block" key={member.id}>{member.name} share ($)<input name={`share-${member.id}`} inputMode="decimal" defaultValue={dollars(initial?.allocation?.shares.find(s => s.userId === member.id)?.amountCents)} /></label>)}
+      <label className="block">Split<select name="mode" value={mode} onChange={event => { setMode(event.target.value as 'equal' | 'custom'); setSplitError(''); }}><option value="equal">Equal</option><option value="custom">Custom</option></select></label>{mode === 'custom' && members.filter(member => participants.includes(member.id)).map(member => <label className="block" key={member.id}>{member.name} share ($)<input name={`share-${member.id}`} inputMode="decimal" defaultValue={dollars(initial?.allocation?.shares.find(s => s.userId === member.id)?.amountCents)} required={!!totalText.trim()} onChange={() => setSplitError('')} /></label>)}
+      {splitError && <p role="alert" className="error-text">{splitError}</p>}
       <div className="row-actions"><button className="ink-button" disabled={busy || saveDisabled}>Save</button><button type="button" className="text-button" disabled={busy} onClick={onCancel}>Cancel</button></div>
     </form>
   </div>;
