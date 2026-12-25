@@ -104,6 +104,10 @@ test('purchases tabs filter proposals, support keyboard navigation, and avoid mo
     await expect(vacuum).toBeHidden();
     await toaster.click();
     await expect(alice.getByRole('heading', { name: 'Toaster \u2014 four-slice', exact: true })).toBeFocused();
+    const productPageLink = alice.getByRole('link', { name: 'View on merchant.example' });
+    await expect(productPageLink).toHaveAttribute('title', 'View on merchant.example');
+    await expect(productPageLink).toHaveCSS('width', '30px');
+    await expect(productPageLink).toHaveCSS('height', '30px');
     await expect(tablist).toBeHidden();
     await alice.getByRole('button', { name: 'Proposals', exact: true }).click();
     await expect(toaster).toBeFocused();

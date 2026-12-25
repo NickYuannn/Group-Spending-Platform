@@ -266,6 +266,8 @@ test('browses the demo catalog and sends a compared offer into a group proposal'
     const pager = catalog.getByRole('navigation', { name: 'Catalog pages' });
     await expect(pager.getByRole('button', { name: 'First' })).toBeDisabled();
     await expect(pager.getByRole('button', { name: 'Previous' })).toBeDisabled();
+    await expect(pager.getByRole('button', { name: 'First' })).toHaveCSS('cursor', 'default');
+    await expect(pager.getByRole('button', { name: 'Previous' })).toHaveCSS('cursor', 'default');
     await pager.getByRole('button', { name: 'Next' }).click();
     await expect(catalog.getByRole('status')).toContainText('Page 2 of 5');
     await pager.getByRole('button', { name: 'Last' }).click();

@@ -84,7 +84,7 @@ def disposable_postgres(
             print(f"WARNING: failed to stop disposable container {name}: {detail}", file=sys.stderr)
 
 
-def build_commands(steps: Sequence[str]) -> list[tuple[str, list[str]]]:
+def build_commands(steps: Sequence[str], *, e2e_args: Sequence[str] = ()) -> list[tuple[str, list[str]]]:
     npm = _npm_bin()
     py = _python_bin()
     catalog: dict[str, list[str]] = {
@@ -93,7 +93,7 @@ def build_commands(steps: Sequence[str]) -> list[tuple[str, list[str]]]:
         "db:migrate": [npm, "run", "db:migrate"],
         "test": [npm, "test"],
         "test:integration": [npm, "run", "test:integration"],
-        "test:e2e": [npm, "run", "test:e2e"],
+        "test:e2e": [npm, "run", "test:e2e:browser", *(["--", *e2e_args] if e2e_args else [])],
         "build": [npm, "run", "build"],
         "audit": [npm, "audit", "--audit-level=moderate"],
         "workflow": [py, "scripts/verify_workflow.py"],
@@ -193,16 +193,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Start a disposable loopback postgres:17 Docker container, prepend db:migrate, and remove it on exit.",
     )
+    parser.add_argument("--with-db-if-unset", action="store_true",
+                        help="Start a disposable test database only when DATABASE_URL is unset.")
     parser.add_argument("--verbose", action="store_true", help="Print full output even for passing steps.")
+    parser.add_argument("--e2e-args", nargs=argparse.REMAINDER, default=[], help="Arguments forwarded to Playwright when test:e2e is selected.")
     parser.add_argument("--metrics-file", type=Path, help="Optional JSON path for non-sensitive run metrics.")
     parser.add_argument("--skills-loaded", nargs="*", default=[], help="Optional skill names loaded for metrics.")
     args = parser.parse_args(argv)
 
+    use_disposable_db = args.with_db or (args.with_db_if_unset and not os.environ.get("DATABASE_URL", "").strip())
     steps = list(args.steps)
-    if args.with_db:
+    if use_disposable_db:
         steps = ["db:migrate", *(step for step in steps if step != "db:migrate")]
-    commands = build_commands(steps)
-    if args.with_db:
+    commands = build_commands(steps, e2e_args=args.e2e_args)
+    if use_disposable_db:
         with disposable_postgres() as database_url:
             return run_steps(
                 commands,

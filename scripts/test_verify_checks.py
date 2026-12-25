@@ -113,6 +113,30 @@ class VerifyChecksTests(unittest.TestCase):
         self.assertEqual(recorded["steps"], ["db:migrate", "test", "test:integration"])
         self.assertEqual(recorded["database_url"], "postgresql://test:test@127.0.0.1:55445/group_purchasing_test")
 
+    def test_e2e_uses_browser_runner_and_forwards_spec_args(self) -> None:
+        command = verify_checks.build_commands(["test:e2e"], e2e_args=["e2e/discovery.e2e.ts"])[0][1]
+        self.assertEqual(command[1:], ["run", "test:e2e:browser", "--", "e2e/discovery.e2e.ts"])
+
+    def test_optional_database_reuses_configured_url(self) -> None:
+        with mock.patch.dict(os.environ, {"DATABASE_URL": "postgresql://existing/test"}), \
+             mock.patch.object(verify_checks, "disposable_postgres") as database, \
+             mock.patch.object(verify_checks, "run_steps", return_value=0) as runner:
+            self.assertEqual(verify_checks.main(["--with-db-if-unset", "--steps", "test:e2e"]), 0)
+        database.assert_not_called()
+        self.assertEqual([name for name, _ in runner.call_args.args[0]], ["test:e2e"])
+
+    def test_optional_database_provisions_and_migrates_when_unset(self) -> None:
+        @contextmanager
+        def fake_db():
+            yield "postgresql://disposable/test"
+
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(verify_checks, "disposable_postgres", fake_db), \
+             mock.patch.object(verify_checks, "run_steps", return_value=0) as runner:
+            self.assertEqual(verify_checks.main(["--with-db-if-unset", "--steps", "test:e2e"]), 0)
+        self.assertEqual([name for name, _ in runner.call_args.args[0]], ["db:migrate", "test:e2e"])
+        self.assertEqual(runner.call_args.kwargs["env"]["DATABASE_URL"], "postgresql://disposable/test")
+
     def test_unknown_step_rejected(self) -> None:
         with self.assertRaises(ValueError):
             verify_checks.build_commands(["not-a-step"])

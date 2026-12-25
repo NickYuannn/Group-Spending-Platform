@@ -170,7 +170,7 @@ export function CatalogBrowser({ fallback, actionLabel, onSelectOffer, onDemoCat
             </li>;
           })}
         </ul>
-        {data.pageCount > 1 && <nav className="row-actions" aria-label="Catalog pages">
+        {data.pageCount > 1 && <nav className="row-actions catalog-pages" aria-label="Catalog pages">
           <button type="button" className="ghost-button" disabled={data.page <= 1} onClick={() => changeFilters({ page: 1 })}>First</button>
           <button type="button" className="ghost-button" disabled={data.page <= 1} onClick={() => changeFilters({ page: data.page - 1 })}>Previous</button>
           <button type="button" className="ghost-button" disabled={data.page >= data.pageCount} onClick={() => changeFilters({ page: data.page + 1 })}>Next</button>

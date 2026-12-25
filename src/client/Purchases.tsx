@@ -10,6 +10,7 @@ import { useRevalidate } from './revalidate.js';
 import { SandboxFunding } from './SandboxFunding.js';
 import { CheckoutAndSettlementPanel } from './CheckoutAndSettlementPanel.js';
 import { SplitChart, type SplitDatum } from './SplitChart.js';
+import { ProductPageLink } from './ProductPageLink.js';
 
 type Member = { id: string; name: string };
 type Share = { userId: string; amountCents: number };
@@ -170,14 +171,6 @@ function buildShareValuesFromPercents(totalStr: string, participantIds: string[]
 }
 
 const dollars = formatDollars;
-
-export function productLinkLabel(url: string) {
-  try {
-    return `View product on ${new URL(url).hostname.replace(/^www\./i, '')}`;
-  } catch {
-    return 'View product';
-  }
-}
 
 class ProposalConflict extends Error {}
 
@@ -517,8 +510,11 @@ export function Purchases({
 
         {(version.offer || version.productUrl) && (
           <div className="proposal-section space-y-3">
-            <p className="prompt-label">Product</p>
-            {version.offer ? <OfferSummary offer={version.offer} /> : isDemoMerchantUrl(version.productUrl) ? <p className="offer-provenance">Simulated offer</p> : <a className="product-external-link" href={version.productUrl!} target="_blank" rel="noreferrer">{productLinkLabel(version.productUrl!)} <span aria-hidden="true">↗</span></a>}
+            <div className="proposal-product-heading">
+              <p className="prompt-label">Product</p>
+              {!version.offer && version.productUrl && !isDemoMerchantUrl(version.productUrl) && <ProductPageLink url={version.productUrl} />}
+            </div>
+            {version.offer ? <OfferSummary offer={version.offer} /> : isDemoMerchantUrl(version.productUrl) ? <p className="offer-provenance">Simulated offer</p> : null}
           </div>
         )}
 
