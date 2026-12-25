@@ -53,6 +53,13 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
     await alice.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expect(alice.getByText('Members (2)')).toBeVisible();
     await expect(alice.getByText('Bob', { exact: true })).toBeVisible();
+    const alicePeople = alice.getByRole('complementary', { name: 'Members (2)' });
+    await expect(alicePeople.getByRole('img', { name: 'Owner' })).toHaveCount(1);
+    await expect(alicePeople.locator('li', { hasText: 'Alice' }).getByRole('img', { name: 'Owner' })).toBeVisible();
+    await expect(alicePeople.locator('li', { hasText: 'Bob' }).getByRole('img', { name: 'Owner' })).toHaveCount(0);
+    const bobPeople = bob.getByRole('complementary', { name: 'Members (2)' });
+    await expect(bobPeople.locator('li', { hasText: 'Alice' }).getByRole('img', { name: 'Owner' })).toBeVisible();
+    await expect(bobPeople.locator('li', { hasText: 'Bob' }).getByRole('img', { name: 'Owner' })).toHaveCount(0);
 
     // Both tabs begin with their task content rather than another layer of page headings.
     await alice.getByRole('link', { name: 'People', exact: true }).click();

@@ -430,12 +430,20 @@ export function Groups({ userId, renderHeader }: {
             <h2 id="people-heading">{selected ? `Members (${members.length})` : 'People'}</h2>
             {selected?.ownerId === userId && <button type="button" className="rail-button" onClick={() => setInviteOpen(true)}>+ Invite</button>}
           </div>
-          {selected ? <ul className="rail-members">{members.map(member => (
-                      <li key={member.id} title={member.name}>
+          {selected ? <ul className="rail-members">{members.map(member => {
+                      const isOwner = member.id === selected.ownerId;
+                      return <li key={member.id} title={isOwner ? `${member.name} (Owner)` : member.name}>
                         <span className="member-avatar" aria-hidden="true">{Array.from(member.name.trim())[0]?.toLocaleUpperCase() ?? ''}</span>
                         <span className="rail-member-name">{member.name}</span>
-                      </li>
-                    ))}</ul> : friends.length > 0 ? (
+                        {isOwner && (
+                          <span className="member-owner-crown" role="img" aria-label="Owner" title="Owner">
+                            <svg viewBox="0 0 20 20" width="14" height="14" fill="currentColor" aria-hidden="true">
+                              <path d="M2.5 14.5 1.5 6l4.75 3.75L10 3.5l3.75 6.25L18.5 6l-1 8.5a1 1 0 0 1-1 .88h-13a1 1 0 0 1-1-.88Zm1 2.25h13a.75.75 0 0 1 0 1.5h-13a.75.75 0 0 1 0-1.5Z" />
+                            </svg>
+                          </span>
+                        )}
+                      </li>;
+                    })}</ul> : friends.length > 0 ? (
             <ul className="rail-members">{friends.slice(0, 6).map(friend => <li key={friend.id} title={friend.name}>
               <span className="member-avatar" aria-hidden="true">{Array.from(friend.name.trim())[0]?.toLocaleUpperCase()}</span>
               <span className="rail-member-name">{friend.name}</span>
