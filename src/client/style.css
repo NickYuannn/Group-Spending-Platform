@@ -819,6 +819,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .rail-members { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
 .rail-members li { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
 .rail-members .member-avatar { flex-shrink: 0; }
+.member-owner-crown { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: #9a6b16; }
 .workspace-dialog { inset: 0; margin: auto; width: min(470px, calc(100% - 28px)); max-height: min(80vh, 650px); overflow: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); padding: 0; }
 .workspace-dialog::backdrop { background: rgb(32 28 23 / 32%); }
 .workspace-dialog-content { display: grid; gap: 14px; padding: 18px; }
@@ -832,8 +833,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .workspace-groups { grid-area: groups; }
   .workspace-people { grid-area: people; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
   .people-rail-heading { justify-content: start; }
-  .rail-members { display: flex; flex-wrap: wrap; gap: 3px; }
+  .rail-members { display: flex; flex-wrap: wrap; gap: 8px; }
+  .rail-members li { position: relative; }
   .rail-members .member-avatar { width: 26px; height: 26px; }
+  .rail-members .member-owner-crown { position: absolute; inset-block-start: -5px; inset-inline-end: -5px; width: 14px; height: 14px; border-radius: 999px; background: var(--surface); }
+  .rail-members .member-owner-crown svg { width: 11px; height: 11px; }
   .rail-member-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 @media (max-width: 680px) {
