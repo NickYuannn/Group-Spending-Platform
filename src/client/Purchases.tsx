@@ -306,6 +306,7 @@ export function Purchases({
           members={members}
           userId={userId}
           isParticipant={version.participantIds.includes(userId)}
+          demoOffer={isDemoMerchantUrl(version.productUrl, version.offer?.provenance.kind)}
           active={active}
           onStatusChange={() => refresh(detail.proposal.id)}
         />
@@ -318,7 +319,6 @@ export function Purchases({
           members={members}
           userId={userId}
           isParticipant={version.participantIds.includes(userId)}
-          demoOffer={isDemoMerchantUrl(version.productUrl, version.offer?.provenance.kind)}
           active={active}
           onStatusChange={() => refresh(detail.proposal.id)}
         />
