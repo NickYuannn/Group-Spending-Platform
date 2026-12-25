@@ -4,6 +4,20 @@ export const GUEST_SESSION_COOKIE_NAME = 'octo_guest_session';
 export const GUEST_SESSION_COOKIE_PATH = '/api/guest';
 export const GUEST_INVITE_TTL_HOURS = 24 * 7;
 export const GUEST_SESSION_TTL_HOURS = 24 * 14;
+export const GUEST_PREVIEW_TTL_HOURS = 24 * 7;
+
+const GUEST_CLOSED_PROPOSAL_STATUSES = new Set([
+  'CANCELLED',
+  'EXPIRED',
+  'PURCHASE_RECORDED',
+  'PURCHASE_REPORTED',
+  'EXTERNAL_SETTLEMENT_REPORTED',
+  'SETTLED',
+]);
+
+export function isProposalOpenForGuestInvites(status: string): boolean {
+  return !GUEST_CLOSED_PROPOSAL_STATUSES.has(status);
+}
 
 export const subjectTypeSchema = z.enum(['proposal', 'receipt']);
 export type SubjectType = z.infer<typeof subjectTypeSchema>;
@@ -33,6 +47,21 @@ export const guestRedeemSchema = z.object({
   token: guestTokenSchema,
   displayName: guestDisplayNameSchema.optional(),
 }).strict();
+
+export const guestTokenBodySchema = z.object({
+  token: guestTokenSchema,
+}).strict();
+
+export const createPreviewLinkSchema = z.object({
+  ttlHours: z.number().int().min(1).max(24 * 30).optional(),
+}).strict();
+
+export function extractHashParam(hash: string, key: 'guest' | 'preview' | 'invite'): string | null {
+  if (!hash || !hash.startsWith('#')) return null;
+  const params = new URLSearchParams(hash.slice(1));
+  const value = params.get(key);
+  return value && /^[A-Za-z0-9_-]{43}$/.test(value) ? value : null;
+}
 
 export const guestTransactionParamsSchema = z.object({
   subjectType: subjectTypeSchema,

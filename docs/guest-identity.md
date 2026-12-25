@@ -46,3 +46,11 @@ All existing registered-user IDs, `proposal_version` rows, `amountCents`, and `p
 - **Lost-device recovery**: The organizer issues a `recovery` invitation via `POST /api/proposals/:id/guests/:participantId/invitations`, which immediately revokes any unredeemed invite and any active `guest_session` (`revokedReason = 'superseded_by_recovery_invite'`). Redeeming the recovery link creates a single new active session.
 - **Signed-in user / guest conflict**: A browser holding both a Better Auth session cookie and a guest cookie receives `conflictWithSignedInUser: true` on `/api/guest/redeem` and `/api/guest/session`. Identities are never silently merged, linked, or escalated; explicit conversion is deferred to `#92`.
 - **Account-only group invitations**: Existing `/api/groups/:id/invitations` and `/api/invitations/*` flows are untouched.
+
+## Shareable invitation and preview links (`#91`)
+- Migration `0012_guest_preview_links.sql` adds `transaction_preview_link` for optional minimal read-only previews (`/#preview=<token>`). Preview tokens are token-hashed, expiring, revocable, and strictly separate from `guest_invitation` (they can never redeem or authorize a participant slot).
+- `POST /api/proposals/:id/guests` rejects terminal/settled proposal statuses (`CANCELLED`, `EXPIRED`, `PURCHASE_RECORDED`, `PURCHASE_REPORTED`, `EXTERNAL_SETTLEMENT_REPORTED`, `SETTLED`) with `409`.
+- `GET /api/proposals/:id/guests` returns organizer-only guest slot metadata (no raw tokens or hashes).
+- `POST /api/guest/invite-preview` returns pre-redemption state (`valid`, `resumable`, `already_redeemed`, `revoked`, `expired`, `invalid`) without exposing group IDs, emails, registered user IDs, or merchant/payment references.
+- `index.html` sets `<meta name="referrer" content="no-referrer" />`, and `src/client/GuestInvitePage.tsx` scrubs `#guest=<token>` / `#preview=<token>` from `window.location.hash` immediately after exchange/load.
+- `src/client/GuestInvitesPanel.tsx` gives organizers create/copy/revoke/recovery controls inside proposal detail.

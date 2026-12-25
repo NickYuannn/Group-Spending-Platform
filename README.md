@@ -147,3 +147,9 @@ Available routes (planned-purchase scope until receipt issues `#32–#36` land):
 - `DELETE /api/proposals/:id/guests/:participantId/invitations/:inviteId` (organizer revokes an unredeemed invite)
 - `DELETE /api/proposals/:id/guests/:participantId/sessions` (organizer revokes active guest sessions)
 - `POST /api/guest/redeem`, `GET /api/guest/session`, `POST /api/guest/logout`, `GET /api/guest/transaction`, `GET /api/guest/transactions/:subjectType/:id`
+
+## Shareable guest invitation and preview links (M7, #91)
+
+Organizers can create, copy, revoke, and rotate participant-scoped guest links (`/#guest=<token>`) and optional read-only preview links (`/#preview=<token>`) from the proposal detail view (`src/client/GuestInvitesPanel.tsx`, migration `0012_guest_preview_links.sql`). Signed-out recipients land on a mobile-friendly page (`src/client/GuestInvitePage.tsx`) with clear transaction scope, editable display name, no signup wall, `no-referrer` policy, and automatic URL hash scrubbing after exchange. Preview links expose minimal non-sensitive info only and cannot redeem or authorize a guest slot.
+
+Verify locally with `npm run test:e2e -- e2e/guest-invites.e2e.ts`.

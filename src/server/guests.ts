@@ -5,16 +5,20 @@ import type { Pool, PoolClient } from 'pg';
 import { idParamsSchema } from '../shared/contracts.js';
 import {
   GUEST_INVITE_TTL_HOURS,
+  GUEST_PREVIEW_TTL_HOURS,
   GUEST_SESSION_COOKIE_NAME,
   GUEST_SESSION_TTL_HOURS,
   buildClearedGuestSessionCookie,
   buildGuestSessionCookie,
   createGuestParticipantSchema,
+  createPreviewLinkSchema,
   createRecoveryInviteSchema,
   guestInviteParamsSchema,
   guestParticipantParamsSchema,
   guestRedeemSchema,
+  guestTokenBodySchema,
   guestTransactionParamsSchema,
+  isProposalOpenForGuestInvites,
   parseCookieHeader,
   type InvitationPurpose,
   type SubjectType,
@@ -246,6 +250,12 @@ function buildGuestInviteLink(baseURL: string, token: string): string {
   return url.toString();
 }
 
+function buildPreviewLink(baseURL: string, token: string): string {
+  const url = new URL('/', baseURL);
+  url.hash = `preview=${token}`;
+  return url.toString();
+}
+
 export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, baseURL: string) {
   const secureCookie = new URL(baseURL).protocol === 'https:';
 
@@ -290,12 +300,172 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
   }
 
   app.addHook('onRequest', async (request, reply) => {
-    if (request.url.startsWith('/api/guest') || /^\/api\/proposals\/[^/]+\/guests(\/|$|\?)/.test(request.url)) {
+    if (request.url.startsWith('/api/guest') || /^\/api\/proposals\/[^/]+\/(guests|preview-link)(\/|$|\?)/.test(request.url)) {
       reply.header('cache-control', 'no-store');
       reply.header('referrer-policy', 'no-referrer');
       if (invalidOrigin(request)) {
         return reply.code(403).send({ error: 'Forbidden origin' });
       }
+    }
+  });
+
+  // Organizer lists guest slots, invitation metadata (no tokens/hashes), and active preview link.
+  app.get('/api/proposals/:id/guests', async (request, reply) => {
+    const userId = await actor(request);
+    if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
+    const params = idParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: 'Not found' });
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const authz = await loadProposalOrganizer(client, params.data.id, userId);
+      if (!authz) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      if (!authz.allowed) { await client.query('ROLLBACK'); return reply.code(403).send({ error: 'Only the proposal organizer can view guest invitations' }); }
+
+      const rows = await client.query<{
+        participantId: string;
+        displayName: string;
+        status: string;
+        createdAt: Date | string;
+        invitationId: string | null;
+        purpose: string | null;
+        expiresAt: Date | string | null;
+        redeemedAt: Date | string | null;
+        revokedAt: Date | string | null;
+        expired: boolean | null;
+        hasActiveSession: boolean;
+      }>(
+        `SELECT tp.id AS "participantId", tp."displayName", tp.status, tp."createdAt",
+                latest.id AS "invitationId", latest.purpose, latest."expiresAt", latest."redeemedAt", latest."revokedAt",
+                (latest."expiresAt" <= clock_timestamp()) AS expired,
+                EXISTS (
+                  SELECT 1 FROM "guest_session" s
+                  WHERE s."participantId" = tp.id AND s."revokedAt" IS NULL AND s."expiresAt" > clock_timestamp()
+                ) AS "hasActiveSession"
+         FROM "transaction_participant" tp
+         LEFT JOIN LATERAL (
+           SELECT id, purpose, "expiresAt", "redeemedAt", "revokedAt"
+           FROM "guest_invitation" gi
+           WHERE gi."participantId" = tp.id
+           ORDER BY gi."createdAt" DESC, gi.id DESC
+           LIMIT 1
+         ) latest ON true
+         WHERE tp."subjectType" = 'proposal' AND tp."subjectId" = $1 AND tp.kind = 'guest'
+         ORDER BY tp."createdAt" ASC, tp.id ASC`,
+        [params.data.id],
+      );
+
+      const previewRes = await client.query<{ id: string; expiresAt: Date | string }>(
+        `SELECT id, "expiresAt" FROM "transaction_preview_link"
+         WHERE "subjectType" = 'proposal' AND "subjectId" = $1
+           AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp()
+         LIMIT 1`,
+        [params.data.id],
+      );
+      await client.query('COMMIT');
+      const toIso = (v: Date | string | null) => v === null ? null : (v instanceof Date ? v.toISOString() : new Date(v).toISOString());
+      return {
+        canInvite: isProposalOpenForGuestInvites(authz.status),
+        guests: rows.rows.map(r => ({
+          participantId: r.participantId,
+          displayName: r.displayName,
+          status: r.status,
+          hasActiveSession: r.hasActiveSession,
+          invitation: r.invitationId ? {
+            id: r.invitationId,
+            purpose: r.purpose,
+            expiresAt: toIso(r.expiresAt),
+            redeemedAt: toIso(r.redeemedAt),
+            revokedAt: toIso(r.revokedAt),
+            expired: r.expired === true,
+          } : null,
+        })),
+        previewLink: previewRes.rowCount === 1 ? {
+          id: previewRes.rows[0].id,
+          expiresAt: toIso(previewRes.rows[0].expiresAt),
+        } : null,
+      };
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
+  // Organizer creates or rotates a separate read-only minimal preview link (not a guest authorization secret).
+  app.post('/api/proposals/:id/preview-link', async (request, reply) => {
+    const userId = await actor(request);
+    if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
+    const params = idParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: 'Not found' });
+    const input = createPreviewLinkSchema.safeParse(request.body ?? {});
+    if (!input.success) return reply.code(400).send({ error: 'Invalid preview link request' });
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const authz = await loadProposalOrganizer(client, params.data.id, userId);
+      if (!authz) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      if (!authz.allowed) { await client.query('ROLLBACK'); return reply.code(403).send({ error: 'Only the proposal organizer can manage preview links' }); }
+
+      await client.query(
+        `UPDATE "transaction_preview_link"
+         SET "revokedAt" = clock_timestamp(), "revokedBy" = $2
+         WHERE "subjectType" = 'proposal' AND "subjectId" = $1 AND "revokedAt" IS NULL`,
+        [params.data.id, userId],
+      );
+      const token = generateGuestToken();
+      const id = randomUUID();
+      const ttlHours = input.data.ttlHours ?? GUEST_PREVIEW_TTL_HOURS;
+      const inserted = await client.query<{ id: string; expiresAt: Date | string }>(
+        `INSERT INTO "transaction_preview_link" (id, "subjectType", "subjectId", "tokenHash", "createdBy", "expiresAt")
+         VALUES ($1, 'proposal', $2, $3, $4, clock_timestamp() + ($5::integer * INTERVAL '1 hour'))
+         RETURNING id, "expiresAt"`,
+        [id, params.data.id, hashGuestToken(token), userId, ttlHours],
+      );
+      await client.query('COMMIT');
+      const expiresAt = inserted.rows[0].expiresAt instanceof Date
+        ? inserted.rows[0].expiresAt.toISOString()
+        : new Date(inserted.rows[0].expiresAt).toISOString();
+      return reply.code(201).send({ id, expiresAt, link: buildPreviewLink(baseURL, token) });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
+  app.delete('/api/proposals/:id/preview-link', async (request, reply) => {
+    const userId = await actor(request);
+    if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
+    const params = idParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: 'Not found' });
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const authz = await loadProposalOrganizer(client, params.data.id, userId);
+      if (!authz) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      if (!authz.allowed) { await client.query('ROLLBACK'); return reply.code(403).send({ error: 'Only the proposal organizer can revoke preview links' }); }
+
+      const updated = await client.query(
+        `UPDATE "transaction_preview_link"
+         SET "revokedAt" = clock_timestamp(), "revokedBy" = $2
+         WHERE "subjectType" = 'proposal' AND "subjectId" = $1 AND "revokedAt" IS NULL
+         RETURNING id`,
+        [params.data.id, userId],
+      );
+      if (updated.rowCount !== 1) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      await client.query('COMMIT');
+      return reply.code(204).send();
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
     }
   });
 
@@ -314,6 +484,10 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
       const authz = await loadProposalOrganizer(client, params.data.id, userId);
       if (!authz) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       if (!authz.allowed) { await client.query('ROLLBACK'); return reply.code(403).send({ error: 'Only the proposal organizer can manage guest invitations' }); }
+      if (!isProposalOpenForGuestInvites(authz.status)) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Guest invitations cannot be created for a closed or settled proposal' });
+      }
       const created = await createGuestParticipantSlot(client, {
         subjectType: 'proposal',
         subjectId: params.data.id,
@@ -354,6 +528,10 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
       const authz = await loadProposalOrganizer(client, params.data.id, userId);
       if (!authz) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       if (!authz.allowed) { await client.query('ROLLBACK'); return reply.code(403).send({ error: 'Only the proposal organizer can manage guest invitations' }); }
+      if (!isProposalOpenForGuestInvites(authz.status)) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Guest invitations cannot be created for a closed or settled proposal' });
+      }
 
       const participant = await client.query<{ id: string; status: string; kind: string }>(
         `SELECT id, status, kind FROM "transaction_participant"
@@ -464,6 +642,163 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
     } finally {
       client.release();
     }
+  });
+
+  // Safe pre-redemption preview for a participant-scoped invitation (works signed out; no sensitive details).
+  app.post('/api/guest/invite-preview', async (request, reply) => {
+    const input = guestTokenBodySchema.safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: 'Invalid guest invitation' });
+    const presentedHash = hashGuestToken(input.data.token);
+    const existingGuest = await getAuthenticatedGuest(pool, request);
+    const conflictWithSignedInUser = (await actor(request)) !== null;
+
+    const res = await pool.query<{
+      tokenHash: string;
+      participantId: string;
+      subjectType: SubjectType;
+      subjectId: string;
+      displayName: string;
+      participantStatus: string;
+      redeemedAt: Date | string | null;
+      revokedAt: Date | string | null;
+      expired: boolean;
+      expiresAt: Date | string;
+    }>(
+      `SELECT gi."tokenHash", gi."participantId", gi."subjectType", gi."subjectId",
+              tp."displayName", tp.status AS "participantStatus",
+              gi."redeemedAt", gi."revokedAt",
+              (gi."expiresAt" <= clock_timestamp()) AS expired,
+              gi."expiresAt"
+       FROM "guest_invitation" gi
+       JOIN "transaction_participant" tp ON tp.id = gi."participantId"
+       WHERE gi."tokenHash" = $1 AND tp.kind = 'guest'`,
+      [presentedHash],
+    );
+    if (res.rowCount !== 1 || !tokenHashesEqual(res.rows[0].tokenHash, presentedHash)) {
+      return reply.code(409).send({ state: 'invalid', error: 'This guest link is invalid.' });
+    }
+    const row = res.rows[0];
+    if (row.revokedAt !== null || !['invited', 'active'].includes(row.participantStatus)) {
+      return reply.code(409).send({ state: 'revoked', error: 'This guest link has been revoked by the organizer.' });
+    }
+    if (row.redeemedAt !== null) {
+      if (existingGuest && existingGuest.participantId === row.participantId && !row.expired) {
+        const tx = row.subjectType === 'proposal'
+          ? await pool.query<{ item: string; status: string; currentVersion: number }>(
+              `SELECT v.item, p.status, p."currentVersion"
+               FROM "proposal" p
+               JOIN "proposal_version" v ON v."proposalId" = p.id AND v.version = p."currentVersion"
+               WHERE p.id = $1`,
+              [row.subjectId],
+            )
+          : null;
+        if (!tx || tx.rowCount !== 1) return reply.code(409).send({ state: 'invalid', error: 'Transaction unavailable.' });
+        return {
+          state: 'resumable',
+          subjectType: row.subjectType,
+          item: tx.rows[0].item,
+          status: tx.rows[0].status,
+          currentVersion: tx.rows[0].currentVersion,
+          participantDisplayName: row.displayName,
+          expiresAt: row.expiresAt instanceof Date ? row.expiresAt.toISOString() : new Date(row.expiresAt).toISOString(),
+          scopeNotice: 'Access is limited to this single shared transaction. No account or group membership is required.',
+          conflictWithSignedInUser,
+        };
+      }
+      return reply.code(409).send({
+        state: 'already_redeemed',
+        error: 'This invitation has already been redeemed on another device. Ask the organizer for a recovery link.',
+      });
+    }
+    if (row.expired) {
+      return reply.code(409).send({ state: 'expired', error: 'This guest link has expired. Ask the organizer for a new link.' });
+    }
+    if (row.subjectType !== 'proposal') {
+      return reply.code(409).send({ state: 'invalid', error: 'Transaction unavailable.' });
+    }
+    const tx = await pool.query<{ item: string; status: string; currentVersion: number }>(
+      `SELECT v.item, p.status, p."currentVersion"
+       FROM "proposal" p
+       JOIN "proposal_version" v ON v."proposalId" = p.id AND v.version = p."currentVersion"
+       WHERE p.id = $1`,
+      [row.subjectId],
+    );
+    if (tx.rowCount !== 1) return reply.code(409).send({ state: 'invalid', error: 'Transaction unavailable.' });
+    return {
+      state: 'valid',
+      subjectType: row.subjectType,
+      item: tx.rows[0].item,
+      status: tx.rows[0].status,
+      currentVersion: tx.rows[0].currentVersion,
+      participantDisplayName: row.displayName,
+      expiresAt: row.expiresAt instanceof Date ? row.expiresAt.toISOString() : new Date(row.expiresAt).toISOString(),
+      scopeNotice: 'Access is limited to this single shared transaction. No account or group membership is required.',
+      conflictWithSignedInUser,
+    };
+  });
+
+  // Minimal non-sensitive read-only transaction preview link (NEVER authorizes guest redemption or slots).
+  app.post('/api/guest/preview', async (request, reply) => {
+    const input = guestTokenBodySchema.safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: 'Invalid preview link' });
+    const presentedHash = hashGuestToken(input.data.token);
+    const res = await pool.query<{
+      tokenHash: string;
+      subjectType: SubjectType;
+      subjectId: string;
+      revokedAt: Date | string | null;
+      expired: boolean;
+      expiresAt: Date | string;
+    }>(
+      `SELECT "tokenHash", "subjectType", "subjectId", "revokedAt",
+              ("expiresAt" <= clock_timestamp()) AS expired,
+              "expiresAt"
+       FROM "transaction_preview_link"
+       WHERE "tokenHash" = $1`,
+      [presentedHash],
+    );
+    if (res.rowCount !== 1 || !tokenHashesEqual(res.rows[0].tokenHash, presentedHash)) {
+      return reply.code(409).send({ state: 'invalid', error: 'This preview link is invalid.' });
+    }
+    const row = res.rows[0];
+    if (row.revokedAt !== null) {
+      return reply.code(409).send({ state: 'revoked', error: 'This preview link has been revoked.' });
+    }
+    if (row.expired) {
+      return reply.code(409).send({ state: 'expired', error: 'This preview link has expired.' });
+    }
+    if (row.subjectType !== 'proposal') {
+      return reply.code(409).send({ state: 'invalid', error: 'Transaction unavailable.' });
+    }
+    const tx = await pool.query<{
+      item: string;
+      status: string;
+      currentVersion: number;
+      currency: string;
+      totalCents: number | null;
+      participantCount: number;
+    }>(
+      `SELECT v.item, p.status, p."currentVersion", v.currency, v."totalCents",
+              (SELECT count(*)::int FROM "proposal_participant" pp WHERE pp."versionId" = v.id) AS "participantCount"
+       FROM "proposal" p
+       JOIN "proposal_version" v ON v."proposalId" = p.id AND v.version = p."currentVersion"
+       WHERE p.id = $1`,
+      [row.subjectId],
+    );
+    if (tx.rowCount !== 1) return reply.code(409).send({ state: 'invalid', error: 'Transaction unavailable.' });
+    const t = tx.rows[0];
+    return {
+      state: 'valid',
+      subjectType: row.subjectType,
+      item: t.item,
+      status: t.status,
+      currentVersion: t.currentVersion,
+      currency: t.currency,
+      totalCents: t.totalCents,
+      participantCount: t.participantCount,
+      expiresAt: row.expiresAt instanceof Date ? row.expiresAt.toISOString() : new Date(row.expiresAt).toISOString(),
+      notice: 'Read-only preview. Ask the organizer for your personal guest link to participate.',
+    };
   });
 
   // Redeem a participant-scoped high-entropy guest invitation into a separate HttpOnly scoped session cookie.
