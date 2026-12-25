@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
+import { Account, type AccountUser } from './Account.js';
 import { DiscoveryPanel, type SelectedOfferDraft } from './DiscoveryPanel.js';
 import { createLatestOnly } from './latest.js';
 import { useRevalidate } from './revalidate.js';
@@ -10,21 +11,29 @@ type Member = { id: string; name: string };
 type Invite = { id: string; expiresAt: string; revokedAt: string | null; acceptedAt: string | null };
 type DirectInvite = { id: string; inviteeId: string; inviteeName: string; expiresAt: string };
 type InvitePreview = { state: 'loading' } | { state: 'valid'; groupName: string; ownerName: string; alreadyMember: boolean } | { state: 'unavailable' };
-type Tab = 'groups' | 'discover' | 'people';
+type Tab = 'groups' | 'discover' | 'people' | 'account';
 
-const pages = { discover: '/', groups: '/groups', people: '/people' } as const;
-const pageNames = { discover: 'Discover', groups: 'Groups', people: 'People' } as const;
+const pages = { discover: '/', groups: '/groups', people: '/people', account: '/account' } as const;
+const pageNames = { discover: 'Discover', groups: 'Groups', people: 'People', account: 'Account' } as const;
 
 function currentPage(): Tab {
   if (new URLSearchParams(window.location.hash.slice(1)).has('invite')) return 'groups';
   const path = window.location.pathname.replace(/\/$/, '') || '/';
-  return path === pages.groups ? 'groups' : path === pages.people ? 'people' : 'discover';
+  return path === pages.groups ? 'groups' : path === pages.people ? 'people' : path === pages.account ? 'account' : 'discover';
 }
 
-export function Groups({ userId, renderHeader }: {
-  userId: string;
-  renderHeader: (navigation: ReactNode, demoCatalog: boolean, onHome: (event: MouseEvent<HTMLAnchorElement>) => void) => ReactNode;
+export function Groups({ user, onSignOut, signingOut, renderHeader }: {
+  user: AccountUser;
+  onSignOut: () => void;
+  signingOut: boolean;
+  renderHeader: (
+    navigation: ReactNode,
+    demoCatalog: boolean,
+    onHome: (event: MouseEvent<HTMLAnchorElement>) => void,
+    onAccount: (event: MouseEvent<HTMLAnchorElement>) => void,
+  ) => ReactNode;
 }) {
+  const userId = user.id;
   const [tab, setTab] = useState<Tab>(currentPage);
   const [demoCatalog, setDemoCatalog] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -421,9 +430,9 @@ export function Groups({ userId, renderHeader }: {
   </nav>;
 
   return <>
-    {renderHeader(navigation, demoCatalog, event => follow(event, 'discover'))}
-    <main ref={activeMain} tabIndex={-1} className="workspace workspace-layout">
-      <div className="workspace-rail">
+    {renderHeader(navigation, demoCatalog, event => follow(event, 'discover'), event => follow(event, 'account'))}
+    <main ref={activeMain} tabIndex={-1} className={tab === 'account' ? 'workspace workspace-layout workspace-account' : 'workspace workspace-layout'}>
+      <div className="workspace-rail" hidden={tab === 'account'}>
         {groupRail}
         <aside className="workspace-people" aria-labelledby="people-heading">
           <div className="people-rail-heading">
@@ -460,6 +469,15 @@ export function Groups({ userId, renderHeader }: {
         <DiscoveryPanel browseCatalog onDemoCatalog={setDemoCatalog}
           actionLabel={selected ? `Send to ${selected.name}` : 'Save offer & create group'}
           onSelectOffer={handleSendOffer} />
+      </section>
+
+      <section aria-label="Account" hidden={tab !== 'account'}>
+        <Account
+          user={user}
+          busy={signingOut}
+          onSignOut={onSignOut}
+          onNavigate={(event, page) => follow(event, page)}
+        />
       </section>
 
       <div hidden={tab !== 'people'}>

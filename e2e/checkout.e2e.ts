@@ -25,6 +25,8 @@ async function post(api: APIRequestContext, url: string, status: number, data?: 
 }
 
 test('completes pilot price reapproval and simulated settlement from the purchase UI', async ({ browser }) => {
+  // Better Auth allows three sign-ups per IP per ten seconds; wait for prior specs sharing 127.0.0.1.
+  await new Promise(resolve => setTimeout(resolve, 11_000));
   const buyer = await openSession(browser, 'Buyer');
   const member = await openSession(browser, 'Member');
   const api = buyer.context.request;

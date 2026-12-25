@@ -136,6 +136,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   color: var(--muted);
   font-size: 13px;
 }
+a.account-chip { text-decoration: none; border-radius: 6px; padding: 4px 8px; }
+a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
 
 .tabs-shell { display: grid; gap: 24px; min-width: 0; }
 .tabs-shell > *, .tab-view > *, .tab-view section { min-width: 0; }
@@ -901,6 +903,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   padding-top: 28px;
 }
 .workspace-layout:focus { outline: none; }
+.workspace.workspace-layout.workspace-account { grid-template-columns: minmax(0, 1fr); grid-template-areas: "content"; }
 .workspace-rail { grid-area: rail; min-width: 0; display: grid; gap: 16px; align-content: start; }
 .workspace-content { grid-area: content; min-width: 0; display: grid; gap: 16px; }
 .workspace-content .group-title, .workspace-content .purchase-heading, .workspace-content .editorial-heading { font-family: inherit; font-weight: 650; }
@@ -927,6 +930,72 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .workspace-content .catalog-offer button { white-space: normal; overflow-wrap: anywhere; }
 .workspace-content .catalog-product-price { text-align: start; }
 .workspace-dialog .invite-history-row { overflow-wrap: anywhere; }
+.account-page { width: min(640px, 100%); }
+.account-overview {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.account-avatar {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 999px;
+  background: var(--blue-soft);
+  color: var(--ink);
+  font-size: 20px;
+  font-weight: 650;
+}
+.account-identity { min-width: 0; flex: 1; }
+.account-name { margin: 0; font-size: 18px; font-weight: 650; overflow-wrap: anywhere; }
+.account-email { margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.account-overview .header-button { flex-shrink: 0; }
+.account-section {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.account-links, .account-settings { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.account-link {
+  display: grid;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  text-decoration: none;
+  color: var(--ink);
+}
+.account-link:hover { background: var(--blue-soft); }
+.account-link-title { font-weight: 650; font-size: 14px; }
+.account-link-note { color: var(--muted); font-size: 13px; }
+.account-setting {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.account-setting-title { margin: 0; font-weight: 650; font-size: 14px; }
+.account-setting-soon {
+  flex-shrink: 0;
+  align-self: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--blue-soft);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
 @media (max-width: 1000px) {
   .workspace.workspace-layout { grid-template-columns: minmax(142px, 180px) minmax(0, 1fr); grid-template-areas: "groups people" "groups content"; }
   .workspace-rail { display: contents; }
