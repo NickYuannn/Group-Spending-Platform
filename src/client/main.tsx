@@ -42,20 +42,20 @@ function App() {
     finally { setBusy(false); }
   }
 
-  function renderHeader(navigation?: React.ReactNode, demoCatalog?: boolean, onHome?: React.MouseEventHandler<HTMLAnchorElement>) {
+  function renderHeader(navigation?: React.ReactNode, demoCatalog?: boolean, onHome?: React.MouseEventHandler<HTMLAnchorElement>, onAccount?: React.MouseEventHandler<HTMLAnchorElement>) {
     return <header className={user ? 'site-header workspace-header' : 'site-header'}>
       <a className="brand" href="/" onClick={onHome} aria-label="Buy together home">buy together<span className="brand-dot" aria-hidden="true">.</span></a>
       {navigation}
       {user && <div className="header-account">
         {demoCatalog && <span className="demo-mode-badge" title="Catalog prices and stock are simulated">Demo mode</span>}
-        <span className="account-chip" title={user.email}>{user.name}</span>
+        <a className="account-chip" href="/account" title={user.email} onClick={onAccount}>{user.name}</a>
         <button className="header-button" disabled={busy} onClick={signOut}>Sign out</button>
       </div>}
     </header>;
   }
 
   return <div className="app-shell">
-    {user ? <Groups key={user.id} userId={user.id} renderHeader={renderHeader} /> : <>
+    {user ? <Groups key={user.id} user={user} onSignOut={signOut} signingOut={busy} renderHeader={renderHeader} /> : <>
       {renderHeader()}
       <main className="welcome">
         {loading ? <p className="loading-message">Checking your session...</p> : <>
