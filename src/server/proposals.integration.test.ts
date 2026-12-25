@@ -250,4 +250,68 @@ describe('purchase proposals', () => {
       await discoveryApp.close();
     }
   });
+  it('lets group owner accept a counteroffer into an unallocated version, blocks approval until claimed, and enforces permissions', async () => {
+    const [owner, member, outsider] = await Promise.all([11, 12, 13].map(signup));
+    const ownerHeaders = { cookie: owner.cookie, origin: baseURL };
+    const memberHeaders = { cookie: member.cookie, origin: baseURL };
+    const outsiderHeaders = { cookie: outsider.cookie, origin: baseURL };
+    const group = await app.inject({ method: 'POST', url: '/api/groups', headers: ownerHeaders, payload: { name: 'Counteroffer group' } });
+    const groupId = group.json().id as string;
+    await pool.query('INSERT INTO "membership" ("groupId", "userId") VALUES ($1, $2)', [groupId, member.id]);
+    const draft = {
+      item: 'Toaster',
+      budgetCents: 12000,
+      requirements: '',
+      productUrl: 'https://merchant.example/toaster',
+      totalCents: 10000,
+      participantIds: [owner.id, member.id],
+    };
+    const created = await app.inject({ method: 'POST', url: `/api/groups/${groupId}/proposals`, headers: ownerHeaders, payload: draft });
+    const url = `/api/proposals/${created.json().id}`;
+    await app.inject({ method: 'POST', url: `${url}/submit`, headers: ownerHeaders, payload: { expectedVersion: 1 } });
+    await app.inject({ method: 'PUT', url: `${url}/revision`, headers: ownerHeaders, payload: { ...draft, expectedVersion: 2, buyerId: owner.id, allocation: { mode: 'equal' } } });
+
+    // Owner approves v3, then member counteroffers $30 (leaving $20 unallocated if accepted)
+    expect((await app.inject({ method: 'POST', url: `${url}/approve`, headers: ownerHeaders, payload: { expectedVersion: 3 } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: `${url}/respond`, headers: memberHeaders, payload: { expectedVersion: 3, type: 'counteroffer', amountCents: 3000 } })).statusCode).toBe(200);
+
+    // Non-owner gets 403, outsider gets 404
+    expect((await app.inject({ method: 'POST', url: `${url}/accept-counteroffer`, headers: memberHeaders, payload: { expectedVersion: 3, userId: member.id } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: `${url}/accept-counteroffer`, headers: outsiderHeaders, payload: { expectedVersion: 3, userId: member.id } })).statusCode).toBe(404);
+
+    // Owner accepts counteroffer -> v4 with $20 unallocated, approvals reset, status NEGOTIATING
+    const accepted = await app.inject({ method: 'POST', url: `${url}/accept-counteroffer`, headers: ownerHeaders, payload: { expectedVersion: 3, userId: member.id } });
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.json()).toMatchObject({ version: 4, status: 'NEGOTIATING', unallocatedCents: 2000 });
+
+    // Stale accept-counteroffer fails 409
+    expect((await app.inject({ method: 'POST', url: `${url}/accept-counteroffer`, headers: ownerHeaders, payload: { expectedVersion: 3, userId: member.id } })).statusCode).toBe(409);
+
+    // Approval strictly blocked while unallocatedCents > 0
+    expect((await app.inject({ method: 'POST', url: `${url}/approve`, headers: ownerHeaders, payload: { expectedVersion: 4 } })).statusCode).toBe(409);
+    const detailV4 = (await app.inject({ method: 'GET', url, headers: ownerHeaders })).json();
+    expect(detailV4.proposal.groupOwnerId).toBe(owner.id);
+    expect(detailV4.versions[3].unallocatedCents).toBe(2000);
+    expect(detailV4.versions[3].approvals).toEqual([]);
+
+    // Outsider cannot claim; over-claim fails 409; partial claim $8 leaves $12; final claim $12 closes gap
+    expect((await app.inject({ method: 'POST', url: `${url}/claim`, headers: outsiderHeaders, payload: { expectedVersion: 4, amountCents: 800 } })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: `${url}/claim`, headers: ownerHeaders, payload: { expectedVersion: 4, amountCents: 2500 } })).statusCode).toBe(409);
+    const claim1 = await app.inject({ method: 'POST', url: `${url}/claim`, headers: ownerHeaders, payload: { expectedVersion: 4, amountCents: 800 } });
+    expect(claim1.statusCode).toBe(200);
+    expect(claim1.json()).toMatchObject({ version: 5, status: 'NEGOTIATING', unallocatedCents: 1200 });
+    const claim2 = await app.inject({ method: 'POST', url: `${url}/claim`, headers: ownerHeaders, payload: { expectedVersion: 5, amountCents: 1200 } });
+    expect(claim2.statusCode).toBe(200);
+    expect(claim2.json()).toMatchObject({ version: 6, status: 'NEGOTIATING', unallocatedCents: 0 });
+
+    // Counteroffer exceeding remaining total returns 409 (owner is at $70, member tries $40 -> $110 > $100)
+    await app.inject({ method: 'POST', url: `${url}/respond`, headers: memberHeaders, payload: { expectedVersion: 6, type: 'counteroffer', amountCents: 4000 } });
+    expect((await app.inject({ method: 'POST', url: `${url}/accept-counteroffer`, headers: ownerHeaders, payload: { expectedVersion: 6, userId: member.id } })).statusCode).toBe(409);
+
+    // Once unallocated is $0, unanimous approval succeeds
+    expect((await app.inject({ method: 'POST', url: `${url}/approve`, headers: ownerHeaders, payload: { expectedVersion: 6 } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: `${url}/approve`, headers: memberHeaders, payload: { expectedVersion: 6 } })).statusCode).toBe(200);
+    const approved = (await app.inject({ method: 'GET', url, headers: ownerHeaders })).json();
+    expect(approved.proposal.status).toBe('APPROVED');
+  });
 });

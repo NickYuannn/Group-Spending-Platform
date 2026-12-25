@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
-import { decisionSchema, editProposalSchema, idParamsSchema, proposalDraftSchema, reviseProposalSchema, submitProposalSchema } from '../shared/contracts.js';
+import { acceptCounterofferSchema, claimRemainingSchema, decisionSchema, editProposalSchema, idParamsSchema, proposalDraftSchema, reviseProposalSchema, submitProposalSchema } from '../shared/contracts.js';
 import type { z } from 'zod';
 import { recordAnalyticsEvent } from './analytics.js';
 import type { Auth } from './auth.js';
-import { allocate } from '../shared/allocation.js';
+import { allocate, allocatePartial, unallocatedCents, type Share } from '../shared/allocation.js';
 import { isFundingLockedStatus } from '../shared/sandbox.js';
 import { isProposalLockedStatus } from '../shared/checkout.js';
 import { DiscoveryService } from './discovery.js';
@@ -72,6 +72,24 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     }
     return id;
   }
+  async function savePartialVersion(client: PoolClient, proposalId: string, version: number, userId: string, row: { item: string; budgetCents: number; requirements: string; productUrl: string | null; totalCents: number; buyerId: string | null; offerId: string | null }, participantIds: string[], shares: Share[]) {
+    const validated = allocatePartial(row.totalCents, participantIds, { mode: 'custom', shares });
+    const id = randomUUID();
+    await client.query(
+      'INSERT INTO "proposal_version" (id, "proposalId", version, item, "budgetCents", requirements, "productUrl", "totalCents", "allocationMode", "buyerId", "offerId", "createdBy") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,\'custom\',$9,$10,$11)',
+      [id, proposalId, version, row.item, row.budgetCents, row.requirements, row.productUrl, row.totalCents, row.buyerId, row.offerId, userId],
+    );
+    await client.query('INSERT INTO "proposal_participant" ("versionId", "userId") SELECT $1, unnest($2::text[])', [id, participantIds]);
+    await client.query(
+      'UPDATE "proposal_participant" p SET "amountCents" = s.amount FROM unnest($2::text[], $3::integer[]) AS s(uid, amount) WHERE p."versionId" = $1 AND p."userId" = s.uid',
+      [id, validated.shares.map(share => share.userId), validated.shares.map(share => share.amountCents)],
+    );
+    return { id, unallocatedCents: validated.unallocatedCents };
+  }
+  async function loadCurrentVersionShares(client: PoolClient, versionId: string) {
+    const rows = await client.query('SELECT "userId", "amountCents" FROM "proposal_participant" WHERE "versionId" = $1 ORDER BY "userId" COLLATE "C"', [versionId]);
+    return rows.rows.map(r => ({ userId: r.userId as string, amountCents: Number(r.amountCents ?? 0) }));
+  }
   app.addHook('onRequest', async (request, reply) => {
     if (request.url.startsWith('/api/proposals')) {
       reply.header('cache-control', 'no-store');
@@ -108,7 +126,7 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
     const params = idParamsSchema.safeParse(request.params);
     if (!params.success) return reply.code(404).send({ error: 'Not found' });
-    const result = await pool.query('SELECT p.id, p."groupId", p.status, p."currentVersion", p."createdBy", p."createdAt" FROM "proposal" p JOIN "membership" m ON m."groupId" = p."groupId" AND m."userId" = $2 WHERE p.id = $1', [params.data.id, userId]);
+    const result = await pool.query('SELECT p.id, p."groupId", g."ownerId" AS "groupOwnerId", p.status, p."currentVersion", p."createdBy", p."createdAt" FROM "proposal" p JOIN "group" g ON g.id = p."groupId" JOIN "membership" m ON m."groupId" = p."groupId" AND m."userId" = $2 WHERE p.id = $1', [params.data.id, userId]);
     if (!result.rowCount) return reply.code(404).send({ error: 'Not found' });
     const versions = await pool.query(`SELECT v.id, v.version, v.item, v."budgetCents", v.requirements, v."productUrl", v."totalCents", v.currency, v."buyerId", v."createdBy", v."createdAt",
       CASE WHEN po.id IS NULL THEN NULL ELSE json_build_object(
@@ -132,7 +150,16 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
         (SELECT json_agg(json_build_object('userId', pp."userId", 'amountCents', pp."amountCents") ORDER BY pp."userId" COLLATE "C")
         FROM "proposal_participant" pp WHERE pp."versionId" = v.id)) END AS allocation
       FROM "proposal_version" v LEFT JOIN "product_offer" po ON po.id = v."offerId" WHERE v."proposalId" = $1 ORDER BY v.version`, [params.data.id]);
-    return { proposal: result.rows[0], versions: versions.rows };
+    return {
+      proposal: result.rows[0],
+      versions: versions.rows.map(v => {
+        const shares = (v.allocation?.shares ?? []) as Share[];
+        return {
+          ...v,
+          unallocatedCents: v.totalCents === null ? null : unallocatedCents(Number(v.totalCents), shares),
+        };
+      }),
+    };
   });
   app.post('/api/groups/:id/proposals', async (request, reply) => {
     const userId = await actor(request);
@@ -271,9 +298,12 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       const result = await client.query('SELECT id, "groupId", status, "currentVersion" FROM "proposal" WHERE id = $1 FOR UPDATE', [params.data.id]);
       if (!result.rowCount || !await members(client, result.rows[0].groupId, [userId])) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       const proposal = result.rows[0];
-      const current = await client.query('SELECT id, "buyerId" FROM "proposal_version" WHERE "proposalId" = $1 AND version = $2', [proposal.id, proposal.currentVersion]);
+      const current = await client.query('SELECT id, "buyerId", "totalCents" FROM "proposal_version" WHERE "proposalId" = $1 AND version = $2', [proposal.id, proposal.currentVersion]);
       proposal.versionId = current.rows[0].id;
       proposal.buyerId = current.rows[0].buyerId;
+      const currentTotal = current.rows[0].totalCents === null ? null : Number(current.rows[0].totalCents);
+      const currentShares = await loadCurrentVersionShares(client, proposal.versionId as string);
+      const remaining = currentTotal === null ? 0 : unallocatedCents(currentTotal, currentShares);
       const participant = await client.query('SELECT 1 FROM "proposal_participant" WHERE "versionId" = $1 AND "userId" = $2', [proposal.versionId, userId]);
       if (!participant.rowCount) { await client.query('ROLLBACK'); return reply.code(403).send({ error: 'Participant required' }); }
       if (isProposalLockedStatus(proposal.status)) {
@@ -285,11 +315,12 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       }
       if (!['NEGOTIATING', 'APPROVED'].includes(proposal.status) || proposal.currentVersion !== input.data.expectedVersion) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Proposal changed or cannot be decided' }); }
       if (action === 'approve' && !proposal.buyerId) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Buyer required' }); }
+      if (action === 'approve' && remaining > 0) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Assign the remaining unallocated balance before approving' }); }
       const decision = 'type' in input.data ? input.data.type : 'approve';
       const amount = 'amountCents' in input.data ? input.data.amountCents : null;
       await client.query('INSERT INTO "proposal_decision" ("versionId", "userId", type, "amountCents") VALUES ($1,$2,$3,$4) ON CONFLICT ("versionId", "userId") DO UPDATE SET type = EXCLUDED.type, "amountCents" = EXCLUDED."amountCents", "createdAt" = NOW()', [proposal.versionId, userId, decision, amount]);
       const pending = await client.query('SELECT 1 FROM "proposal_participant" pp LEFT JOIN "proposal_decision" d ON d."versionId" = pp."versionId" AND d."userId" = pp."userId" AND d.type = \'approve\' WHERE pp."versionId" = $1 AND d."userId" IS NULL LIMIT 1', [proposal.versionId]);
-      const status = pending.rowCount ? 'NEGOTIATING' : 'APPROVED';
+      const status = (pending.rowCount || remaining > 0) ? 'NEGOTIATING' : 'APPROVED';
       await client.query('UPDATE "proposal" SET status = $2 WHERE id = $1', [proposal.id, status]);
       if (status === 'APPROVED') {
         await recordAnalyticsEvent(client, {
@@ -299,6 +330,163 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       }
       await client.query('COMMIT');
       return { id: proposal.id, version: proposal.currentVersion, status };
+    } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+  });
+  app.post('/api/proposals/:id/claim', async (request, reply) => {
+    const userId = await actor(request);
+    if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
+    const params = idParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: 'Not found' });
+    const input = claimRemainingSchema.safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: 'Invalid claim amount' });
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await client.query('SELECT id, "groupId", status, "currentVersion" FROM "proposal" WHERE id = $1 FOR UPDATE', [params.data.id]);
+      if (!result.rowCount || !await members(client, result.rows[0].groupId, [userId])) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      const proposal = result.rows[0];
+      if (isProposalLockedStatus(proposal.status)) {
+        const msg = isFundingLockedStatus(proposal.status)
+          ? 'Cancel or refund simulated funding before changing this proposal.'
+          : 'Reopen or finish checkout before changing this proposal.';
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: msg });
+      }
+      if (!['NEGOTIATING', 'APPROVED'].includes(proposal.status) || proposal.currentVersion !== input.data.expectedVersion) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Proposal changed or cannot be updated' });
+      }
+      const current = await client.query(
+        'SELECT id, item, "budgetCents", requirements, "productUrl", "totalCents", "buyerId", "offerId" FROM "proposal_version" WHERE "proposalId" = $1 AND version = $2',
+        [proposal.id, proposal.currentVersion],
+      );
+      const row = current.rows[0];
+      const currentShares = await loadCurrentVersionShares(client, row.id as string);
+      if (!currentShares.some(share => share.userId === userId)) {
+        await client.query('ROLLBACK');
+        return reply.code(403).send({ error: 'Participant required' });
+      }
+      if (row.totalCents === null) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Total required before claiming remaining balance' });
+      }
+      const totalCents = Number(row.totalCents);
+      const remaining = unallocatedCents(totalCents, currentShares);
+      if (remaining <= 0) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'No unallocated balance remaining' });
+      }
+      const claimCents = input.data.amountCents ?? remaining;
+      if (claimCents > remaining) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Claim exceeds the remaining unallocated balance' });
+      }
+      const nextShares = currentShares.map(share => share.userId === userId ? { ...share, amountCents: share.amountCents + claimCents } : share);
+      const nextVersion = proposal.currentVersion + 1;
+      const saved = await savePartialVersion(
+        client,
+        proposal.id as string,
+        nextVersion,
+        userId,
+        {
+          item: row.item as string,
+          budgetCents: Number(row.budgetCents),
+          requirements: row.requirements as string,
+          productUrl: row.productUrl as string | null,
+          totalCents,
+          buyerId: row.buyerId as string | null,
+          offerId: row.offerId as string | null,
+        },
+        currentShares.map(share => share.userId),
+        nextShares,
+      );
+      await client.query('UPDATE "proposal" SET "currentVersion" = $2, status = \'NEGOTIATING\' WHERE id = $1', [proposal.id, nextVersion]);
+      await client.query('COMMIT');
+      return { id: proposal.id, version: nextVersion, status: 'NEGOTIATING', unallocatedCents: saved.unallocatedCents };
+    } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+  });
+  app.post('/api/proposals/:id/accept-counteroffer', async (request, reply) => {
+    const userId = await actor(request);
+    if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
+    const params = idParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: 'Not found' });
+    const input = acceptCounterofferSchema.safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: 'Invalid counteroffer acceptance' });
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await client.query(
+        'SELECT p.id, p."groupId", g."ownerId" AS "groupOwnerId", p.status, p."currentVersion" FROM "proposal" p JOIN "group" g ON g.id = p."groupId" WHERE p.id = $1 FOR UPDATE OF p',
+        [params.data.id],
+      );
+      if (!result.rowCount || !await members(client, result.rows[0].groupId, [userId])) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      const proposal = result.rows[0];
+      if (proposal.groupOwnerId !== userId) {
+        await client.query('ROLLBACK');
+        return reply.code(403).send({ error: 'Only the group owner can accept counteroffers' });
+      }
+      if (isProposalLockedStatus(proposal.status)) {
+        const msg = isFundingLockedStatus(proposal.status)
+          ? 'Cancel or refund simulated funding before changing this proposal.'
+          : 'Reopen or finish checkout before changing this proposal.';
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: msg });
+      }
+      if (!['NEGOTIATING', 'APPROVED'].includes(proposal.status) || proposal.currentVersion !== input.data.expectedVersion) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Proposal changed or cannot accept counteroffers' });
+      }
+      const current = await client.query(
+        'SELECT id, item, "budgetCents", requirements, "productUrl", "totalCents", "buyerId", "offerId" FROM "proposal_version" WHERE "proposalId" = $1 AND version = $2',
+        [proposal.id, proposal.currentVersion],
+      );
+      const row = current.rows[0];
+      if (row.totalCents === null) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Total required before accepting a counteroffer' });
+      }
+      const decision = await client.query(
+        'SELECT "amountCents" FROM "proposal_decision" WHERE "versionId" = $1 AND "userId" = $2 AND type = \'counteroffer\'',
+        [row.id, input.data.userId],
+      );
+      if (!decision.rowCount || decision.rows[0].amountCents === null) {
+        await client.query('ROLLBACK');
+        return reply.code(404).send({ error: 'Counteroffer not found for this participant' });
+      }
+      const counterCents = Number(decision.rows[0].amountCents);
+      const currentShares = await loadCurrentVersionShares(client, row.id as string);
+      if (!currentShares.some(share => share.userId === input.data.userId)) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Counteroffer author is no longer a participant' });
+      }
+      const totalCents = Number(row.totalCents);
+      const nextShares = currentShares.map(share => share.userId === input.data.userId ? { ...share, amountCents: counterCents } : share);
+      const nextUnallocated = unallocatedCents(totalCents, nextShares);
+      if (nextUnallocated < 0) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Counteroffer exceeds remaining total; revise shares manually.' });
+      }
+      const nextVersion = proposal.currentVersion + 1;
+      const saved = await savePartialVersion(
+        client,
+        proposal.id as string,
+        nextVersion,
+        userId,
+        {
+          item: row.item as string,
+          budgetCents: Number(row.budgetCents),
+          requirements: row.requirements as string,
+          productUrl: row.productUrl as string | null,
+          totalCents,
+          buyerId: row.buyerId as string | null,
+          offerId: row.offerId as string | null,
+        },
+        currentShares.map(share => share.userId),
+        nextShares,
+      );
+      await client.query('UPDATE "proposal" SET "currentVersion" = $2, status = \'NEGOTIATING\' WHERE id = $1', [proposal.id, nextVersion]);
+      await client.query('COMMIT');
+      return { id: proposal.id, version: nextVersion, status: 'NEGOTIATING', unallocatedCents: saved.unallocatedCents };
     } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
   });
 }
