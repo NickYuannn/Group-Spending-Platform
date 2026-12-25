@@ -4,12 +4,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Sequence
+from typing import Iterator, Mapping, Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,12 +27,67 @@ def _python_bin() -> str:
     return sys.executable
 
 
+def _free_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@contextmanager
+def disposable_postgres(
+    *,
+    image: str = "postgres:17",
+    ready_timeout_seconds: float = 30.0,
+) -> Iterator[str]:
+    """Run a temporary loopback-bound PostgreSQL container and always stop it on exit."""
+    docker = shutil.which("docker")
+    if not docker:
+        raise RuntimeError("Docker CLI not found; install Docker or set DATABASE_URL explicitly.")
+    port = _free_loopback_port()
+    name = f"octo-verify-db-{secrets.token_hex(4)}"
+    run_cmd = [
+        docker,
+        "run",
+        "-d",
+        "--rm",
+        "--name",
+        name,
+        "-e",
+        "POSTGRES_USER=test",
+        "-e",
+        "POSTGRES_PASSWORD=test",
+        "-e",
+        "POSTGRES_DB=group_purchasing_test",
+        "-p",
+        f"127.0.0.1:{port}:5432",
+        image,
+    ]
+    started = subprocess.run(run_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if started.returncode != 0:
+        detail = (started.stderr or started.stdout or "").strip()
+        raise RuntimeError(f"Failed to start disposable PostgreSQL container: {detail}")
+    try:
+        deadline = time.monotonic() + ready_timeout_seconds
+        ready_cmd = [docker, "exec", name, "pg_isready", "-U", "test", "-d", "group_purchasing_test"]
+        while True:
+            check = subprocess.run(ready_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if check.returncode == 0:
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Disposable PostgreSQL container {name} did not become ready within {ready_timeout_seconds:.0f}s.")
+            time.sleep(0.5)
+        yield f"postgresql://test:test@127.0.0.1:{port}/group_purchasing_test"
+    finally:
+        subprocess.run([docker, "stop", name], capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+
 def build_commands(steps: Sequence[str]) -> list[tuple[str, list[str]]]:
     npm = _npm_bin()
     py = _python_bin()
     catalog: dict[str, list[str]] = {
         "lint": [npm, "run", "lint"],
         "typecheck": [npm, "run", "typecheck"],
+        "db:migrate": [npm, "run", "db:migrate"],
         "test": [npm, "test"],
         "test:integration": [npm, "run", "test:integration"],
         "test:e2e": [npm, "run", "test:e2e"],
@@ -50,6 +108,7 @@ def run_steps(
     commands: Sequence[tuple[str, list[str]]],
     *,
     cwd: Path = ROOT,
+    env: Mapping[str, str] | None = None,
     verbose: bool = False,
     metrics_file: Path | None = None,
     skills_loaded: Sequence[str] = (),
@@ -64,6 +123,7 @@ def run_steps(
         completed = subprocess.run(
             cmd,
             cwd=cwd,
+            env=dict(env) if env is not None else None,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -123,14 +183,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--steps",
         nargs="+",
         default=list(DEFAULT_STEPS),
-        help="Steps to run (lint, typecheck, test, test:integration, test:e2e, build, audit, workflow, unittest).",
+        help="Steps to run (lint, typecheck, db:migrate, test, test:integration, test:e2e, build, audit, workflow, unittest).",
+    )
+    parser.add_argument(
+        "--with-db",
+        action="store_true",
+        help="Start a disposable loopback postgres:17 Docker container, prepend db:migrate, and remove it on exit.",
     )
     parser.add_argument("--verbose", action="store_true", help="Print full output even for passing steps.")
     parser.add_argument("--metrics-file", type=Path, help="Optional JSON path for non-sensitive run metrics.")
     parser.add_argument("--skills-loaded", nargs="*", default=[], help="Optional skill names loaded for metrics.")
     args = parser.parse_args(argv)
 
-    commands = build_commands(args.steps)
+    steps = list(args.steps)
+    if args.with_db and "db:migrate" not in steps:
+        steps.insert(0, "db:migrate")
+    commands = build_commands(steps)
+    if args.with_db:
+        with disposable_postgres() as database_url:
+            return run_steps(
+                commands,
+                env={**os.environ, "DATABASE_URL": database_url},
+                verbose=args.verbose,
+                metrics_file=args.metrics_file,
+                skills_loaded=args.skills_loaded,
+            )
     return run_steps(
         commands,
         verbose=args.verbose,
