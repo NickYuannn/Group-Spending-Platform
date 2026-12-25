@@ -47,7 +47,7 @@ function App() {
       <a className="brand" href="/" onClick={onHome} aria-label="Buy together home">buy together<span className="brand-dot" aria-hidden="true">.</span></a>
       {navigation}
       {user && <div className="header-account">
-        {demoCatalog && <span className="demo-mode-badge" title="Catalog prices and stock are simulated">Demo mode</span>}
+        {demoCatalog && <span className="demo-mode-badge" title="No real money or merchant orders occur in demo mode">Demo mode</span>}
         <a className="account-chip" href="/account" title={user.email} onClick={onAccount}>{user.name}</a>
         <button className="header-button" disabled={busy} onClick={signOut}>Sign out</button>
       </div>}

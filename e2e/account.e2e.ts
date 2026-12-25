@@ -35,6 +35,11 @@ test('personal account page shows the signed-in user, navigates, isolates users,
     await expect(alice.getByText('Coming soon').first()).toBeVisible();
     await expect(alice.locator('.account-page')).not.toContainText('$');
 
+    // Activity rows read as interactive (a chevron affordance per link) and the
+    // Settings previews are visually muted roadmap rows, not active controls.
+    await expect(alice.locator('.account-link .account-link-chevron')).toHaveCount(3);
+    await expect(alice.locator('.account-section-muted')).toBeVisible();
+
     // Mobile (390x844) account page does not overflow horizontally.
     const mobileOverflow = await alice.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
     expect(mobileOverflow, 'mobile account view should not overflow horizontally').toBe(false);
@@ -52,6 +57,13 @@ test('personal account page shows the signed-in user, navigates, isolates users,
     await expect(accountRegion.getByRole('button', { name: 'Sign out' })).toBeVisible();
     const desktopOverflow = await alice.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
     expect(desktopOverflow, 'desktop account view should not overflow horizontally').toBe(false);
+    // On a wide viewport the capped column is centred, not pinned to the left edge.
+    const centred = await alice.locator('.account-page').evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      const rightGap = document.documentElement.clientWidth - rect.right;
+      return rect.left > 40 && Math.abs(rect.left - rightGap) <= 2;
+    });
+    expect(centred, 'account column should be centred on desktop').toBe(true);
 
     // Bob only ever sees his own identity on his account page, never Alice's.
     await bob.getByRole('link', { name: 'Account', exact: true }).click();
