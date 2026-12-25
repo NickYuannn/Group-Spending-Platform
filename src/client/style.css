@@ -253,6 +253,24 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   font-size: 14px;
   font-weight: 500;
 }
+.toast-message {
+  position: fixed;
+  z-index: 20;
+  inset-inline-start: 50%;
+  inset-block-end: 24px;
+  width: max-content;
+  max-width: min(480px, calc(100vw - 32px));
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 8px 28px rgb(25 35 48 / 18%);
+  font-size: 14px;
+  font-weight: 500;
+}
 .error-text { margin: 0; color: var(--danger); font-size: 14px; font-weight: 500; }
 
 .group-list, .proposal-list, .person-list, .willingness-list, .invite-history { list-style: none; margin: 0; padding: 0; }
