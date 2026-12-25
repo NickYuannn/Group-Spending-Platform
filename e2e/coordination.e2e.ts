@@ -61,7 +61,14 @@ test('four group members join, approve, and report a pilot purchase and reimburs
     const threeShares = await Promise.all(['Alice', 'Bob', 'Carol'].map(name => alice.getByLabel(`${name} share ($)`).inputValue()));
     expect(threeShares.every(val => val === '33.33' || val === '33.34')).toBe(true);
     expect(threeShares.reduce((sum, val) => sum + Math.round(Number(val) * 100), 0)).toBe(10000);
+    await alice.getByLabel('Estimated total ($)').fill('120.00');
+    await alice.getByRole('button', { name: 'Percent (%)' }).click();
+    await alice.getByRole('button', { name: 'Reset to equal' }).click();
+    const threePercents = await Promise.all(['Alice', 'Bob', 'Carol'].map(name => alice.getByLabel(`${name} share (%)`).inputValue()));
+    expect(threePercents.reduce((sum, val) => sum + Math.round(Number(val) * 100), 0)).toBe(10000);
+    await alice.getByRole('button', { name: 'Amount ($)' }).click();
     await alice.getByRole('checkbox', { name: 'Dana' }).check();
+    await alice.getByLabel('Estimated total ($)').fill('100.00');
     await expect(alice.getByLabel('Alice share ($)')).toHaveValue('25.00');
     await alice.getByLabel(/^Split/).selectOption('equal');
     await alice.getByRole('button', { name: 'Save', exact: true }).click();

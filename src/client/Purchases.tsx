@@ -624,10 +624,20 @@ function ProposalForm({
     setPercentValues(buildPercentValuesFromShares(nextTotal, nextIds, nextShares));
   }
 
+  function syncEqualPercents(nextTotal: string, nextIds: string[]) {
+    const nextPercents = buildEqualPercentValues(nextIds);
+    setPercentValues(nextPercents);
+    setShareValues(buildShareValuesFromPercents(nextTotal, nextIds, nextPercents) ?? {});
+  }
+
   function resetToEqual() {
     setSplitError('');
     setSharesDirty(false);
-    syncEqualShares(totalText, participants);
+    if (customUnit === 'percent') {
+      syncEqualPercents(totalText, participants);
+    } else {
+      syncEqualShares(totalText, participants);
+    }
   }
 
   function changeSplitMode(nextMode: 'equal' | 'custom') {
@@ -645,6 +655,8 @@ function ProposalForm({
     setSplitError('');
     if (nextUnit === 'percent') {
       setPercentValues(buildPercentValuesFromShares(totalText, participants, shareValues));
+    } else if (!sharesDirty) {
+      syncEqualShares(totalText, participants);
     }
     setCustomUnit(nextUnit);
   }
@@ -799,7 +811,11 @@ function ProposalForm({
         setSplitError('');
         if (mode === 'custom') {
           if (customUnit === 'percent') {
-            setShareValues(buildShareValuesFromPercents(totalText, nextIds, percentValues) ?? {});
+            if (!sharesDirty) {
+              syncEqualPercents(totalText, nextIds);
+            } else {
+              setShareValues(buildShareValuesFromPercents(totalText, nextIds, percentValues) ?? {});
+            }
           } else if (!sharesDirty) {
             syncEqualShares(totalText, nextIds);
           }
