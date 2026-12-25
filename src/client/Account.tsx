@@ -1,8 +1,29 @@
-import { type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { createLatestOnly } from './latest.js';
+import { formatDollars } from './OfferSummary.js';
 
 export type AccountUser = { id: string; name: string; email: string };
 
 export type AccountDestination = 'groups' | 'discover' | 'people';
+
+export type ConvertedActivityItem = {
+  participantId: string;
+  subjectType: 'proposal' | 'receipt';
+  subjectId: string;
+  displayName: string;
+  item: string;
+  status: string;
+  currentVersion: number;
+  totalCents: number | null;
+  yourShareCents: number | null;
+  convertedAt: string;
+};
+
+function formatConvertedDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return 'Unknown date';
+  return date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+}
 
 // Deterministic warm pastel for the account avatar, derived from the user id so
 // the same person keeps the same colour. Decorative only; the avatar stays
@@ -33,6 +54,39 @@ export function Account({
   onNavigate: (event: MouseEvent<HTMLAnchorElement>, page: AccountDestination) => void;
 }) {
   const initial = Array.from(user.name.trim())[0]?.toLocaleUpperCase() ?? '';
+  const [convertedItems, setConvertedItems] = useState<ConvertedActivityItem[]>([]);
+  const [convertedStatus, setConvertedStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const latestActivity = useRef(createLatestOnly());
+
+  useEffect(() => {
+    const run = latestActivity.current;
+    setConvertedStatus('loading');
+    void (async () => {
+      try {
+        const result = await run(async () => {
+          const response = await fetch('/api/account/converted-activity', {
+            credentials: 'same-origin',
+          });
+          if (!response.ok) return { ok: false as const };
+          const body = await response.json().catch(() => ({})) as { items?: ConvertedActivityItem[] };
+          return { ok: true as const, items: Array.isArray(body.items) ? body.items : [] };
+        });
+        if (!result) return;
+        if (!result.ok) {
+          setConvertedStatus('error');
+          return;
+        }
+        setConvertedItems(result.items);
+        setConvertedStatus('ready');
+      } catch {
+        setConvertedStatus('error');
+      }
+    })();
+    return () => {
+      run.invalidate();
+    };
+  }, [user.id]);
+
   return (
     <section className="account-page space-y-5" aria-labelledby="account-heading">
       <div className="account-overview">
@@ -75,6 +129,43 @@ export function Account({
             </a>
           </li>
         </ul>
+      </div>
+
+      <div className="account-section space-y-2" aria-labelledby="guest-history-heading">
+        <p id="guest-history-heading" className="prompt-label">Guest participation history</p>
+        <p className="prompt-muted">
+          Purchases you joined as a guest and explicitly saved to this account. Saving a purchase does not grant group membership.
+        </p>
+        {convertedStatus === 'loading' && (
+          <p className="prompt-muted">Loading saved guest participation...</p>
+        )}
+        {convertedStatus === 'error' && (
+          <p role="alert" className="prompt-muted">Unable to load saved guest participation right now.</p>
+        )}
+        {convertedStatus === 'ready' && convertedItems.length === 0 && (
+          <p className="prompt-muted">No saved guest participation yet.</p>
+        )}
+        {convertedStatus === 'ready' && convertedItems.length > 0 && (
+          <ul className="account-settings">
+            {convertedItems.map(entry => (
+              <li key={entry.participantId} className="account-setting">
+                <div>
+                  <p className="account-setting-title">{entry.item}</p>
+                  <p className="prompt-muted">
+                    Saved as {entry.displayName} &middot; v{entry.currentVersion} &middot; {formatConvertedDate(entry.convertedAt)}
+                    {entry.totalCents !== null ? ` · Total $${formatDollars(entry.totalCents)}` : ''}
+                  </p>
+                </div>
+                <div className="text-right">
+                  <p className="account-setting-title">
+                    {entry.yourShareCents !== null ? `$${formatDollars(entry.yourShareCents)}` : 'Share TBD'}
+                  </p>
+                  <span className="account-setting-soon">{entry.status}</span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
 
       <div className="account-section account-section-muted space-y-2">

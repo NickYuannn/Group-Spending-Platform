@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { formatDollars } from './DiscoveryPanel.js';
 import { GuestActionControls } from './GuestActionControls.js';
+import { GuestConversionCard } from './GuestConversionCard.js';
 
 export type GuestPageMode =
   | { kind: 'guest-invite'; token: string }
@@ -80,6 +81,7 @@ export function GuestInvitePage({
   const [displayName, setDisplayName] = useState('');
   const [transaction, setTransaction] = useState<ScopedTransaction | null>(null);
   const [conflictBanner, setConflictBanner] = useState(false);
+  const [hasCompletedAction, setHasCompletedAction] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -288,12 +290,18 @@ export function GuestInvitePage({
           <GuestActionControls
             onSessionLost={() => { setTransaction(null); onDone(); }}
             onProposalChanged={() => {
+              setHasCompletedAction(true);
               void fetch('/api/guest/transaction')
                 .then(async res => {
                   if (res.ok) setTransaction(await res.json() as ScopedTransaction);
                 })
                 .catch(() => {});
             }}
+          />
+          <GuestConversionCard
+            hasCompletedAction={hasCompletedAction}
+            hasSignedInUser={hasSignedInUser}
+            onRequestSignIn={onDone}
           />
           <div className="guest-actions">
             <button type="button" className="ghost-button" disabled={busy} onClick={() => void leaveGuestSession()}>
