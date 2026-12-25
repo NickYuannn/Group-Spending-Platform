@@ -83,7 +83,7 @@ Start with affiliate referrals where program terms allow the workflow. Clearly d
 
 ## 10. Delivery milestones and release gates
 
-M1 Foundation: accounts, groups, invitations, permission tests. M2 Coordination: proposals, split, negotiation, versioned unanimous approval. M3 Discovery: sourced offers and manual fallback. M4 Sandbox: ledger, lifecycle, failure/reversal tests. M5 Pilot: manual checkout, history, analytics, clear mode boundaries. M6 Evaluation: usability interviews, retention and unit economics; decide whether to pursue financial integrations. Each milestone requires passing relevant tests and documented manual verification.
+M1 Foundation: accounts, groups, invitations, permission tests. M2 Coordination: proposals, split, negotiation, versioned unanimous approval. M3 Discovery: sourced offers and manual fallback. M4 Sandbox: ledger, lifecycle, failure/reversal tests. M5 Pilot: manual checkout, history, analytics, clear mode boundaries. M6 Evaluation: usability interviews, retention and unit economics; decide whether to pursue financial integrations. M7 Guest participation & receipts (in progress): scoped transaction-participant identity and sessions (`docs/guest-identity.md`, #90) support registered users and guests on planned purchases today with receipt-ready `subjectType` interfaces for #32–#36. Each milestone requires passing relevant tests and documented manual verification.
 
 ## 11. Long-term vision and open decisions
 

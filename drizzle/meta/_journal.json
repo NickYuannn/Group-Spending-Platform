@@ -78,6 +78,13 @@
       "when": 1798084741102,
       "tag": "0010_m5_zero_sandbox_settlement",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798232768225,
+      "tag": "0011_guest_participant_identity",
+      "breakpoints": true
     }
   ]
 }

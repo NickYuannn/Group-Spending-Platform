@@ -6,6 +6,7 @@ import { acceptCounterofferSchema, claimRemainingSchema, decisionSchema, editPro
 import type { z } from 'zod';
 import { recordAnalyticsEvent } from './analytics.js';
 import type { Auth } from './auth.js';
+import { ensureRegisteredParticipant, ensureRegisteredParticipants } from './guests.js';
 import { allocate, allocatePartial, unallocatedCents, type Share } from '../shared/allocation.js';
 import { isFundingLockedStatus } from '../shared/sandbox.js';
 import { isProposalLockedStatus } from '../shared/checkout.js';
@@ -64,7 +65,11 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
   async function saveVersion(client: PoolClient, proposalId: string, version: number, userId: string, draft: Draft, offerId: string | null = null) {
     const id = randomUUID();
     await client.query('INSERT INTO "proposal_version" (id, "proposalId", version, item, "budgetCents", requirements, "productUrl", "totalCents", "offerId", "createdBy") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [id, proposalId, version, draft.item, draft.budgetCents, draft.requirements, draft.productUrl, draft.totalCents, offerId, userId]);
-    await client.query('INSERT INTO "proposal_participant" ("versionId", "userId") SELECT $1, unnest($2::text[])', [id, draft.participantIds]);
+    const participantMap = await ensureRegisteredParticipants(client, 'proposal', proposalId, draft.participantIds, userId);
+    await client.query(
+      'INSERT INTO "proposal_participant" ("versionId", "participantId", "userId") SELECT $1, p.pid, p.uid FROM unnest($2::text[], $3::text[]) AS p(pid, uid)',
+      [id, draft.participantIds.map(uid => participantMap.get(uid)!), draft.participantIds],
+    );
     if (draft.totalCents !== null) {
       const shares = allocate(draft.totalCents, draft.participantIds, draft.allocation);
       await client.query('UPDATE "proposal_version" SET "allocationMode" = $2 WHERE id = $1', [id, draft.allocation?.mode ?? 'equal']);
@@ -79,7 +84,11 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       'INSERT INTO "proposal_version" (id, "proposalId", version, item, "budgetCents", requirements, "productUrl", "totalCents", "allocationMode", "buyerId", "offerId", "createdBy") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,\'custom\',$9,$10,$11)',
       [id, proposalId, version, row.item, row.budgetCents, row.requirements, row.productUrl, row.totalCents, row.buyerId, row.offerId, userId],
     );
-    await client.query('INSERT INTO "proposal_participant" ("versionId", "userId") SELECT $1, unnest($2::text[])', [id, participantIds]);
+    const participantMap = await ensureRegisteredParticipants(client, 'proposal', proposalId, participantIds, userId);
+    await client.query(
+      'INSERT INTO "proposal_participant" ("versionId", "participantId", "userId") SELECT $1, p.pid, p.uid FROM unnest($2::text[], $3::text[]) AS p(pid, uid)',
+      [id, participantIds.map(uid => participantMap.get(uid)!), participantIds],
+    );
     await client.query(
       'UPDATE "proposal_participant" p SET "amountCents" = s.amount FROM unnest($2::text[], $3::integer[]) AS s(uid, amount) WHERE p."versionId" = $1 AND p."userId" = s.uid',
       [id, validated.shares.map(share => share.userId), validated.shares.map(share => share.amountCents)],
@@ -318,7 +327,8 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       if (action === 'approve' && remaining > 0) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Assign the remaining unallocated balance before approving' }); }
       const decision = 'type' in input.data ? input.data.type : 'approve';
       const amount = 'amountCents' in input.data ? input.data.amountCents : null;
-      await client.query('INSERT INTO "proposal_decision" ("versionId", "userId", type, "amountCents") VALUES ($1,$2,$3,$4) ON CONFLICT ("versionId", "userId") DO UPDATE SET type = EXCLUDED.type, "amountCents" = EXCLUDED."amountCents", "createdAt" = NOW()', [proposal.versionId, userId, decision, amount]);
+      const decisionParticipantId = await ensureRegisteredParticipant(client, 'proposal', proposal.id, userId, userId);
+      await client.query('INSERT INTO "proposal_decision" ("versionId", "participantId", "userId", type, "amountCents") VALUES ($1,$2,$3,$4,$5) ON CONFLICT ("versionId", "userId") DO UPDATE SET type = EXCLUDED.type, "amountCents" = EXCLUDED."amountCents", "createdAt" = NOW()', [proposal.versionId, decisionParticipantId, userId, decision, amount]);
       const pending = await client.query('SELECT 1 FROM "proposal_participant" pp LEFT JOIN "proposal_decision" d ON d."versionId" = pp."versionId" AND d."userId" = pp."userId" AND d.type = \'approve\' WHERE pp."versionId" = $1 AND d."userId" IS NULL LIMIT 1', [proposal.versionId]);
       const status = (pending.rowCount || remaining > 0) ? 'NEGOTIATING' : 'APPROVED';
       await client.query('UPDATE "proposal" SET status = $2 WHERE id = $1', [proposal.id, status]);

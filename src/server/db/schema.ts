@@ -116,19 +116,96 @@ export const proposalVersion = pgTable('proposal_version', {
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [uniqueIndex('proposal_version_number_idx').on(table.proposalId, table.version)]);
 
+export const transactionParticipant = pgTable('transaction_participant', {
+  id: text('id').primaryKey(),
+  subjectType: text('subjectType').notNull(),
+  subjectId: text('subjectId').notNull(),
+  kind: text('kind').notNull(),
+  userId: text('userId').references(() => user.id),
+  displayName: text('displayName').notNull(),
+  status: text('status').notNull().default('active'),
+  createdBy: text('createdBy').notNull().references(() => user.id),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  uniqueIndex('transaction_participant_subject_user_idx').on(table.subjectType, table.subjectId, table.userId).where(sql`${table.userId} IS NOT NULL`),
+  index('transaction_participant_subject_idx').on(table.subjectType, table.subjectId),
+  index('transaction_participant_user_idx').on(table.userId).where(sql`${table.userId} IS NOT NULL`),
+  check('transaction_participant_subject_type_chk', sql`${table.subjectType} IN ('proposal', 'receipt')`),
+  check('transaction_participant_kind_chk', sql`${table.kind} IN ('registered', 'guest')`),
+  check('transaction_participant_status_chk', sql`${table.status} IN ('invited', 'active', 'removed', 'converted')`),
+  check('transaction_participant_name_chk', sql`char_length(btrim(${table.displayName})) > 0`),
+  check(
+    'transaction_participant_identity_chk',
+    sql`(${table.kind} = 'registered' AND ${table.userId} IS NOT NULL) OR (${table.kind} = 'guest' AND ${table.userId} IS NULL AND ${table.status} <> 'converted') OR (${table.kind} = 'guest' AND ${table.userId} IS NOT NULL AND ${table.status} = 'converted')`,
+  ),
+]);
+
+export const guestInvitation = pgTable('guest_invitation', {
+  id: text('id').primaryKey(),
+  participantId: text('participantId').notNull().references(() => transactionParticipant.id, { onDelete: 'cascade' }),
+  subjectType: text('subjectType').notNull(),
+  subjectId: text('subjectId').notNull(),
+  tokenHash: text('tokenHash').notNull().unique(),
+  purpose: text('purpose').notNull().default('initial'),
+  createdBy: text('createdBy').notNull().references(() => user.id),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp('expiresAt', { withTimezone: true }).notNull(),
+  redeemedAt: timestamp('redeemedAt', { withTimezone: true }),
+  revokedAt: timestamp('revokedAt', { withTimezone: true }),
+  revokedBy: text('revokedBy').references(() => user.id),
+}, table => [
+  uniqueIndex('guest_invitation_active_participant_idx').on(table.participantId).where(sql`${table.redeemedAt} IS NULL AND ${table.revokedAt} IS NULL`),
+  index('guest_invitation_participant_idx').on(table.participantId),
+  index('guest_invitation_subject_idx').on(table.subjectType, table.subjectId),
+  check('guest_invitation_subject_type_chk', sql`${table.subjectType} IN ('proposal', 'receipt')`),
+  check('guest_invitation_purpose_chk', sql`${table.purpose} IN ('initial', 'recovery')`),
+  check('guest_invitation_expiry_chk', sql`${table.expiresAt} > ${table.createdAt}`),
+]);
+
+export const guestSession = pgTable('guest_session', {
+  id: text('id').primaryKey(),
+  participantId: text('participantId').notNull().references(() => transactionParticipant.id, { onDelete: 'cascade' }),
+  subjectType: text('subjectType').notNull(),
+  subjectId: text('subjectId').notNull(),
+  invitationId: text('invitationId').notNull().references(() => guestInvitation.id),
+  tokenHash: text('tokenHash').notNull().unique(),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+  lastSeenAt: timestamp('lastSeenAt', { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp('expiresAt', { withTimezone: true }).notNull(),
+  revokedAt: timestamp('revokedAt', { withTimezone: true }),
+  revokedReason: text('revokedReason'),
+}, table => [
+  uniqueIndex('guest_session_active_participant_idx').on(table.participantId).where(sql`${table.revokedAt} IS NULL`),
+  index('guest_session_participant_idx').on(table.participantId),
+  index('guest_session_subject_idx').on(table.subjectType, table.subjectId),
+  check('guest_session_subject_type_chk', sql`${table.subjectType} IN ('proposal', 'receipt')`),
+  check('guest_session_expiry_chk', sql`${table.expiresAt} > ${table.createdAt}`),
+]);
+
 export const proposalParticipant = pgTable('proposal_participant', {
   versionId: text('versionId').notNull().references(() => proposalVersion.id, { onDelete: 'cascade' }),
-  userId: text('userId').notNull().references(() => user.id),
+  participantId: text('participantId').notNull().references(() => transactionParticipant.id),
+  userId: text('userId').references(() => user.id),
   amountCents: integer('amountCents'),
-}, table => [uniqueIndex('proposal_participant_idx').on(table.versionId, table.userId)]);
+}, table => [
+  uniqueIndex('proposal_participant_idx').on(table.versionId, table.userId),
+  uniqueIndex('proposal_participant_version_participant_idx').on(table.versionId, table.participantId),
+  check('proposal_participant_identity_chk', sql`${table.userId} IS NOT NULL OR ${table.participantId} IS NOT NULL`),
+]);
 
 export const proposalDecision = pgTable('proposal_decision', {
   versionId: text('versionId').notNull().references(() => proposalVersion.id, { onDelete: 'cascade' }),
-  userId: text('userId').notNull().references(() => user.id),
+  participantId: text('participantId').notNull().references(() => transactionParticipant.id),
+  userId: text('userId').references(() => user.id),
   type: text('type').notNull(),
   amountCents: integer('amountCents'),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
-}, table => [uniqueIndex('proposal_decision_version_user_idx').on(table.versionId, table.userId)]);
+}, table => [
+  uniqueIndex('proposal_decision_version_user_idx').on(table.versionId, table.userId),
+  uniqueIndex('proposal_decision_version_participant_idx').on(table.versionId, table.participantId),
+  check('proposal_decision_identity_chk', sql`${table.userId} IS NOT NULL OR ${table.participantId} IS NOT NULL`),
+]);
 
 export const friendship = pgTable('friendship', {
   id: text('id').primaryKey(),
