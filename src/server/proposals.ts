@@ -129,19 +129,51 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     const member = await pool.query('SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2', [params.data.id, userId]);
     if (!member.rowCount) return reply.code(404).send({ error: 'Not found' });
     const result = await pool.query(`
-      SELECT p.id, p.status, p."currentVersion", v.item, v."budgetCents", v."totalCents", v.currency,
+      SELECT p.id, p.status, p."currentVersion", p."createdAt", p.mode,
+        v.item, v."budgetCents", v."totalCents", v.currency, v."buyerId",
+        COALESCE(v."buyerId" = $2, false) AS "isBuyer",
+        (viewer."participantId" IS NOT NULL) AS "isParticipant",
         viewer."amountCents" AS "yourShareCents",
+        viewer_decision.type AS "yourDecisionType",
+        (SELECT count(*)::int FROM "proposal_participant" pp WHERE pp."versionId" = v.id) AS "participantCount",
+        (SELECT count(*)::int FROM "proposal_decision" d
+          JOIN "proposal_participant" pp ON pp."versionId" = d."versionId" AND pp."participantId" = d."participantId"
+          WHERE d."versionId" = v.id AND d.type = 'approve') AS "approvedCount",
+        CASE
+          WHEN v."totalCents" IS NOT NULL AND v."buyerId" IS NOT NULL
+            THEN GREATEST(0, v."totalCents" - COALESCE(buyer_part."amountCents", 0))::int
+          ELSE NULL
+        END AS "nonBuyerRequiredCents",
+        COALESCE((SELECT sum(s."amountCents")::bigint FROM "settlement" s
+          WHERE s."proposalId" = p.id AND s."versionId" = v.id AND s.mode = 'pilot' AND s.status = 'self_reported_unverified'), 0) AS "externalReportedCents",
+        COALESCE((SELECT sum(s."amountCents")::bigint FROM "settlement" s
+          WHERE s."proposalId" = p.id AND s."versionId" = v.id AND s.mode = 'pilot' AND s.status = 'self_reported_unverified' AND s."payerId" = $2), 0) AS "yourExternalReportedCents",
+        COALESCE((SELECT sum(s."amountCents")::bigint FROM "settlement" s
+          WHERE s."proposalId" = p.id AND s."versionId" = v.id AND s.mode = 'sandbox' AND s.status = 'settled'), 0) AS "sandboxSettledCents",
         COALESCE(p.mode = 'sandbox' OR (p.mode IS NULL AND p."fundingVersionId" = v.id), false) AS "isSimulated",
         po."externalId" AS "offerExternalId"
       FROM "proposal" p
       JOIN "proposal_version" v ON v."proposalId" = p.id AND v.version = p."currentVersion"
       LEFT JOIN "proposal_participant" viewer ON viewer."versionId" = v.id AND viewer."userId" = $2
+      LEFT JOIN "proposal_participant" buyer_part ON buyer_part."versionId" = v.id AND buyer_part."userId" = v."buyerId"
+      LEFT JOIN "proposal_decision" viewer_decision ON viewer_decision."versionId" = v.id AND viewer_decision."userId" = $2
       LEFT JOIN "product_offer" po ON po.id = v."offerId"
       WHERE p."groupId" = $1 ORDER BY p."createdAt", p.id
     `, [params.data.id, userId]);
     return {
-      proposals: result.rows.map(({ offerExternalId, ...row }) => ({
+      proposals: result.rows.map(({
+        offerExternalId,
+        createdAt,
+        externalReportedCents,
+        yourExternalReportedCents,
+        sandboxSettledCents,
+        ...row
+      }) => ({
         ...row,
+        createdAt: createdAt instanceof Date ? createdAt.toISOString() : (createdAt ? new Date(createdAt as string).toISOString() : null),
+        externalReportedCents: Number(externalReportedCents ?? 0),
+        yourExternalReportedCents: Number(yourExternalReportedCents ?? 0),
+        sandboxSettledCents: Number(sandboxSettledCents ?? 0),
         imagePath: resolveLocalOfferImagePath(offerExternalId as string | null),
       })),
     };

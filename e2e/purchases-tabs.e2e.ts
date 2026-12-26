@@ -74,11 +74,14 @@ test('purchases tabs filter proposals, support keyboard navigation, and avoid mo
     await expect(alice.locator('.proposal-overview [data-proposal-status]').filter({ hasText: /^Negotiating$/ })).toBeVisible();
 
     await alice.getByRole('button', { name: 'Proposals', exact: true }).click();
-    const tablist = alice.getByRole('tablist', { name: 'Purchase categories' });
-    await expect(tablist.getByRole('tab', { name: 'All 2' })).toBeVisible();
-    await expect(tablist.getByRole('tab', { name: 'Drafts 1' })).toBeVisible();
-    await expect(tablist.getByRole('tab', { name: 'Negotiating 1' })).toBeVisible();
-    await expect(tablist.getByRole('tab')).toHaveCount(3);
+    const filterGroup = alice.getByRole('group', { name: 'Filter purchases' });
+    const all = filterGroup.locator('[data-filter-id="all"]');
+    const needsAttention = filterGroup.locator('[data-filter-id="needs_attention"]');
+    await expect(all).toContainText('All');
+    await expect(all).toContainText('2');
+    await expect(all).toHaveAttribute('aria-pressed', 'true');
+    await expect(needsAttention).toContainText('Needs your attention');
+    await expect(needsAttention).toContainText('2');
 
     const toaster = alice.getByRole('button', { name: 'Toaster \u2014 four-slice', exact: true });
     const toasterCard = toaster.locator('xpath=ancestor::li');
@@ -91,17 +94,11 @@ test('purchases tabs filter proposals, support keyboard navigation, and avoid mo
     await expect(vacuumCard).toContainText('Total pending');
     await expect(vacuumCard).not.toContainText('Your share');
 
-    const drafts = tablist.getByRole('tab', { name: 'Drafts 1' });
-    const negotiating = tablist.getByRole('tab', { name: 'Negotiating 1' });
-    const all = tablist.getByRole('tab', { name: 'All 2' });
-    await drafts.click();
+    await needsAttention.click();
+    await expect(needsAttention).toHaveAttribute('aria-pressed', 'true');
     await expect(vacuum).toBeVisible();
-    await expect(toaster).toBeHidden();
+    await expect(toaster).toBeVisible();
 
-    await alice.keyboard.press('ArrowRight');
-    await expect(negotiating).toBeFocused();
-    await expect(negotiating).toHaveAttribute('aria-selected', 'true');
-    await expect(vacuum).toBeHidden();
     await toaster.click();
     await expect(alice.getByRole('heading', { name: 'Toaster \u2014 four-slice', exact: true })).toBeFocused();
     const titleRow = alice.locator('.proposal-product-heading').filter({
@@ -113,21 +110,15 @@ test('purchases tabs filter proposals, support keyboard navigation, and avoid mo
     await expect(productPageLink).toHaveAttribute('title', 'View on merchant.example');
     await expect(productPageLink).toHaveCSS('width', '30px');
     await expect(productPageLink).toHaveCSS('height', '30px');
-    await expect(tablist).toBeHidden();
+    await expect(filterGroup).toBeHidden();
     await alice.getByRole('button', { name: 'Proposals', exact: true }).click();
     await expect(toaster).toBeFocused();
-    await expect(negotiating).toHaveAttribute('aria-selected', 'true');
+    await expect(needsAttention).toHaveAttribute('aria-pressed', 'true');
 
-    await negotiating.focus();
-    await alice.keyboard.press('ArrowRight');
-    await expect(all).toBeFocused();
+    await all.click();
+    await expect(all).toHaveAttribute('aria-pressed', 'true');
     await expect(vacuum).toBeVisible();
-    await alice.keyboard.press('End');
-    await expect(negotiating).toBeFocused();
-    await alice.keyboard.press('ArrowLeft');
-    await expect(drafts).toBeFocused();
-    await alice.keyboard.press('Home');
-    await expect(all).toBeFocused();
+    await expect(toaster).toBeVisible();
 
     // Zero horizontal page overflow at 390x844
     const overflow = await alice.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
