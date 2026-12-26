@@ -869,7 +869,7 @@ export function CheckoutAndSettlementPanel({
               </ul>
             )}
 
-            {settlement.mode === 'sandbox' && settlement.settlements.length > 0 && (
+            {settlement.settlements.length > 0 && (
               <ul className="cp-list" aria-label="Settlement history">
                 {settlement.settlements.map(s => (
                   <li key={s.id} className="cp-list-item">
