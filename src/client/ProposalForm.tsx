@@ -1136,7 +1136,7 @@ export function ProposalForm({
           </div>
         </div>
 
-        <aside className="proposal-split-preview" aria-label="Split preview">
+        <aside className="proposal-split-preview" aria-label="Live split preview">
           <div className="proposal-preview-header">
             <p className="prompt-label">Live split preview</p>
             <span className="proposal-preview-mode">{mode === 'equal' ? 'Equal' : 'Custom'}</span>
