@@ -80,7 +80,7 @@ test('purchases tabs filter proposals, support keyboard navigation, and avoid mo
     await expect(all).toContainText('All');
     await expect(all).toContainText('2');
     await expect(all).toHaveAttribute('aria-pressed', 'true');
-    await expect(needsAttention).toContainText('Needs your attention');
+    await expect(needsAttention).toContainText('Needs attention');
     await expect(needsAttention).toContainText('2');
 
     const toaster = alice.getByRole('button', { name: 'Toaster \u2014 four-slice', exact: true });
