@@ -1706,6 +1706,25 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   grid-template-areas: "rail content context";
   gap: clamp(18px, 2.4vw, 32px);
 }
+@media (min-width: 1001px) and (max-width: 1380px) {
+  .workspace.workspace-layout {
+    grid-template-columns: minmax(168px, 184px) minmax(0, 1fr) minmax(220px, 240px);
+    gap: 16px;
+  }
+  .workspace.workspace-layout .proposal-form-layout {
+    grid-template-columns: minmax(0, 1.85fr) minmax(192px, 212px);
+    gap: 12px;
+  }
+  .workspace.workspace-layout .proposal-row-participants {
+    grid-template-columns: minmax(0, 1.4fr) minmax(132px, 1fr);
+  }
+  .workspace.workspace-layout .proposal-form-topbar {
+    flex-wrap: nowrap;
+  }
+  .workspace.workspace-layout .proposal-form-guidance {
+    white-space: normal;
+  }
+}
 .workspace.workspace-layout.workspace-account {
   grid-template-columns: minmax(0, 1fr);
   grid-template-areas: "content";
