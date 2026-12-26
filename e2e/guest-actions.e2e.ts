@@ -58,7 +58,7 @@ test('signed-out guest approves a mixed proposal on mobile and reports an extern
     });
     expect(revRes.status()).toBe(200);
 
-    // Organizer creates guest link and assigns guest into v4 ($50 / $50).
+    // Organizer creates guest link and clicks "Include in split" in the UI to assign Taylor into v4 ($50 / $50).
     await organizer.reload();
     await organizer.getByRole('button', { name: 'Dinner Crew', exact: true }).click();
     await organizer.getByRole('button', { name: 'Portable Grill', exact: true }).click();
@@ -66,13 +66,16 @@ test('signed-out guest approves a mixed proposal on mobile and reports an extern
     await organizer.getByRole('button', { name: 'Create guest link' }).click();
     const guestLink = await organizer.getByLabel('Guest link for Taylor').inputValue();
 
-    const gListRes = await organizer.request.get(`${baseURL}/api/proposals/${proposalId}/guests`);
-    const guestParticipantId = (await gListRes.json()).guests[0].participantId as string;
-    const assignRes = await organizer.request.post(`${baseURL}/api/proposals/${proposalId}/guests/${guestParticipantId}/assign`, {
-      headers: { origin: baseURL! },
-      data: { expectedVersion: 3 },
-    });
-    expect(assignRes.status()).toBe(200);
+    await organizer.getByRole('button', { name: 'Include in split' }).click();
+    await expect(organizer.getByText(/Included Taylor in version 4/)).toBeVisible();
+
+    // Also verify creating and removing an uncommitted guest completely removes them from the UI list.
+    await organizer.getByLabel('Guest name').fill('Temporary Guest');
+    await organizer.getByRole('button', { name: 'Create guest link' }).click();
+    await expect(organizer.getByRole('button', { name: 'Remove Temporary Guest' })).toBeVisible();
+    await organizer.getByRole('button', { name: 'Remove Temporary Guest' }).click();
+    await organizer.getByRole('button', { name: 'Confirm remove' }).click();
+    await expect(organizer.getByRole('list', { name: 'Guest participants' }).getByText('Temporary Guest')).toHaveCount(0);
 
     // Signed-out guest joins, submits counteroffer, then approves exact version 4.
     await guest.goto(guestLink);
