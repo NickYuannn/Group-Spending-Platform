@@ -217,13 +217,42 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
     return summary.checkoutEligible;
   }
 
+  async function readLatestEarlyAck(
+    client: PoolClient,
+    proposalId: string,
+    versionId: string,
+  ): Promise<{ id: string; acknowledgedAt: string; outstandingCents: number; reason: string | null } | null> {
+    const res = await client.query<{
+      id: string;
+      acknowledgedAt: Date | string;
+      outstandingCents: number;
+      reason: string | null;
+    }>(
+      `SELECT id, "acknowledgedAt", "outstandingCents", reason
+       FROM "purchase_early_ack"
+       WHERE "proposalId" = $1 AND "versionId" = $2
+       ORDER BY seq DESC
+       LIMIT 1`,
+      [proposalId, versionId],
+    );
+    if (res.rowCount !== 1) return null;
+    const row = res.rows[0];
+    return {
+      id: row.id,
+      acknowledgedAt: toIso(row.acknowledgedAt)!,
+      outstandingCents: Number(row.outstandingCents),
+      reason: row.reason,
+    };
+  }
+
   async function buildCheckoutSummary(
     client: PoolClient,
     proposal: ProposalRow,
     version: VersionRow,
     userId: string,
-  ): Promise<CheckoutSummary> {
+  ): Promise<CheckoutSummary & { earlyPurchaseAck: { id: string; acknowledgedAt: string; outstandingCents: number; reason: string | null } | null }> {
     const record = await readPurchaseRecord(client, proposal.id, version.id);
+    const earlyPurchaseAck = await readLatestEarlyAck(client, proposal.id, version.id);
     const mode = record?.mode ?? proposal.mode ?? null;
     const sandboxEligible = await isSandboxCheckoutEligible(client, proposal, version);
     const sandboxReady = proposal.status === 'READY_FOR_CHECKOUT' && sandboxEligible;
@@ -258,6 +287,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
       canOpenPilot,
       warning: checkoutModeWarning(mode),
       purchaseRecord: record ? mapPurchaseRecord(record) : null,
+      earlyPurchaseAck,
     };
   }
 
