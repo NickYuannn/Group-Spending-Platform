@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { PAYOUT_METHOD_LABELS, PAYOUT_NOT_VERIFIED_NOTICE, formatPayoutHandle, type GuestRecipientSnapshotView } from '../shared/payout.js';
+import { type GuestRecipientSnapshotView } from '../shared/payout.js';
 import {
   REIMBURSEMENT_METHODS,
   REIMBURSEMENT_METHOD_LABELS,
@@ -8,6 +8,7 @@ import {
   type ReimbursementMethod,
 } from '../shared/settlement.js';
 import { formatDollars, parseDollarCents } from './DiscoveryPanel.js';
+import { PaymentLinksPanel } from './PaymentLinksPanel.js';
 import { createLatestOnly } from './latest.js';
 
 type GuestProposalView = {
@@ -96,6 +97,7 @@ export function GuestActionControls({
   const reportDraftKey = useRef<{ signature: string; key: string } | null>(null);
   const refundDraftKey = useRef<{ signature: string; key: string } | null>(null);
   const prefilledAmountRef = useRef(false);
+  const reportAmountInputRef = useRef<HTMLInputElement | null>(null);
 
   const load = useCallback(async () => {
     const outcome = await latest.current(async () => {
@@ -351,19 +353,29 @@ export function GuestActionControls({
         </div>
       )}
 
-      {view.settlement.recipientSnapshot && (
-        <div className="guest-participants">
-          <h2>Pay {view.settlement.recipientSnapshot.recipientDisplayName}</h2>
-          <p className="prompt-muted">{PAYOUT_NOT_VERIFIED_NOTICE}. Opening a link never completes a transfer automatically.</p>
-          <ul>
-            {view.settlement.recipientSnapshot.methods.map((m, idx) => (
-              <li key={`${m.method}-${m.handle}-${idx}`}>
-                <span>{PAYOUT_METHOD_LABELS[m.method]}{m.label ? ` (${m.label})` : ''}</span>
-                <span>{formatPayoutHandle(m.method, m.handle)}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
+      {(view.settlement.recipientSnapshot || (view.settlement.mode === 'pilot' && obligation)) && (
+        <PaymentLinksPanel
+          proposalStatus={view.status}
+          obligationStatus={obligation?.status ?? null}
+          outstandingCents={obligation?.outstandingCents ?? 0}
+          snapshot={view.settlement.recipientSnapshot ?? null}
+          disabledReason={
+            !view.permissions.canReportExternal
+              ? 'Payment links are unavailable because external reporting is not active for this guest session or proposal state.'
+              : null
+          }
+          onFocusReportForm={
+            view.permissions.canReportExternal
+              ? () => {
+                if (!reportAmount.trim() && obligation && obligation.outstandingCents > 0) {
+                  setReportAmount(formatDollars(obligation.outstandingCents));
+                }
+                reportAmountInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                reportAmountInputRef.current?.focus();
+              }
+              : undefined
+          }
+        />
       )}
 
       {obligation && (
@@ -393,7 +405,7 @@ export function GuestActionControls({
           </p>
           <label>
             Amount paid ($)
-            <input value={reportAmount} onChange={e => setReportAmount(e.target.value)} inputMode="decimal" required />
+            <input ref={reportAmountInputRef} value={reportAmount} onChange={e => setReportAmount(e.target.value)} inputMode="decimal" required />
           </label>
           <label>
             Payment method
