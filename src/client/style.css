@@ -1698,3 +1698,418 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
     flex: 1 1 auto;
   }
 }
+
+/* Contextual right sidebar (#120) */
+.workspace.workspace-layout {
+  grid-template-columns: minmax(188px, 224px) minmax(0, 1fr) minmax(256px, 300px);
+  grid-template-areas: "rail content context";
+  gap: clamp(18px, 2.4vw, 32px);
+}
+.workspace.workspace-layout.workspace-account {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "content";
+}
+.context-sidebar {
+  grid-area: context;
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  position: sticky;
+  top: 16px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.context-sidebar[hidden] {
+  display: none;
+}
+.context-sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.context-sidebar-heading-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.context-sidebar-heading {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.context-sidebar-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--blue-soft);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.context-sidebar-toggle {
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.context-sidebar-toggle:hover {
+  border-color: var(--ink);
+}
+.context-sidebar-body {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.context-disclaimer {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.context-section {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.context-section:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.context-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.context-section-title {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+.context-subtle {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.context-group-line {
+  display: grid;
+  gap: 2px;
+}
+.context-strong {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+}
+.context-meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.context-num {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.context-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.context-empty {
+  margin: 0;
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.context-empty p {
+  margin: 0;
+}
+.context-error {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  color: var(--danger);
+  font-size: 12.5px;
+}
+.context-error p {
+  margin: 0;
+}
+.context-offer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.context-offer-title {
+  margin: 0;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.3;
+  min-width: 0;
+}
+.context-pill {
+  display: inline-block;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.context-kv {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+}
+.context-kv dt {
+  color: var(--muted);
+  font-size: 11px;
+}
+.context-kv dd {
+  margin: 1px 0 0;
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.context-share-box {
+  display: grid;
+  gap: 5px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.context-share-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.context-share-value {
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 700;
+}
+.context-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.context-compact-button {
+  min-height: 34px;
+  padding: 5px 12px;
+  font-size: 12px;
+}
+.context-recent-list,
+.context-stat-list,
+.context-member-list,
+.context-request-list,
+.context-mutual-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.context-recent-item {
+  display: grid;
+  gap: 3px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.context-recent-item:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.context-recent-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.context-recent-button:hover {
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.context-recent-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.context-stat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.context-stat-label {
+  color: var(--ink);
+  min-width: 0;
+}
+.context-stat-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.context-tone-attention {
+  background: #faf0f1;
+  color: var(--danger);
+  border: 1px solid #e4c2c6;
+}
+.context-tone-pending {
+  background: var(--blue-soft);
+  color: var(--blue);
+  border: 1px solid #d6cfc3;
+}
+.context-tone-ready {
+  background: #e3f1ea;
+  color: var(--approved);
+  border: 1px solid #b7d1c4;
+}
+.context-tone-unsettled {
+  background: #fbf4ee;
+  color: #7c4419;
+  border: 1px solid #e3c8b2;
+}
+.context-tone-simulated {
+  background: #eef5f1;
+  color: var(--approved);
+  border: 1px solid #b7d1c4;
+}
+.context-member-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+}
+.context-avatar {
+  width: 26px;
+  height: 26px;
+  font-size: 11px;
+}
+.context-member-name {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.context-person-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.context-person-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.context-mutual {
+  display: grid;
+  gap: 4px;
+}
+.context-mutual-list li {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.context-request-row {
+  display: grid;
+  gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.context-request-row:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.person-select-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.person-select-button:hover,
+.person-select-button[aria-pressed="true"] {
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+@media (max-width: 1000px) {
+  .workspace.workspace-layout {
+    grid-template-columns: minmax(142px, 180px) minmax(0, 1fr);
+    grid-template-areas: "groups people" "groups content" "groups context";
+  }
+  .context-sidebar {
+    position: static;
+    max-height: none;
+    overflow-y: visible;
+  }
+}
+@media (max-width: 680px) {
+  .workspace.workspace-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "groups" "people" "content" "context";
+  }
+  .context-sidebar {
+    padding: 12px;
+  }
+}
+.context-group-name {
+  margin: 0;
+}

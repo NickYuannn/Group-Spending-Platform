@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { Account, type AccountUser } from './Account.js';
+import {
+  DiscoverContextSidebar,
+  GroupsContextSidebar,
+  PeopleContextSidebar,
+} from './ContextSidebar.js';
 import { DiscoveryPanel, type SelectedOfferDraft } from './DiscoveryPanel.js';
 import { createLatestOnly } from './latest.js';
 import { useRevalidate } from './revalidate.js';
 import { Purchases, type PendingOffer } from './Purchases.js';
-import { SocialPanel, type FriendEntry } from './SocialPanel.js';
+import { SocialPanel, type FriendEntry, type IncomingGroupInvite, type SocialSnapshot } from './SocialPanel.js';
 import { restartToastTimer } from './toast.js';
+import type { PurchaseDashboardItem } from '../shared/purchaseDashboard.js';
 
 type Group = { id: string; name: string; ownerId: string };
 type Member = { id: string; name: string };
@@ -80,8 +86,26 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   const [createError, setCreateError] = useState('');
   const [busy, setBusy] = useState(false);
   const [pendingOffer, setPendingOffer] = useState<(PendingOffer & { groupId: string | null }) | null>(null);
+  const [selectedOffer, setSelectedOffer] = useState<SelectedOfferDraft | null>(null);
+  const [recentOffers, setRecentOffers] = useState<SelectedOfferDraft[]>([]);
+  const [groupProposals, setGroupProposals] = useState<PurchaseDashboardItem[]>([]);
+  const [groupSummaryLoading, setGroupSummaryLoading] = useState(false);
+  const [groupSummaryError, setGroupSummaryError] = useState('');
+  const [socialSnapshot, setSocialSnapshot] = useState<SocialSnapshot>({
+    friends: [],
+    incoming: [],
+    groupInvites: [],
+    loading: true,
+    loadError: '',
+    selectedPerson: null,
+  });
+  const [socialRevision, setSocialRevision] = useState(0);
+  const [clearPersonNonce, setClearPersonNonce] = useState(0);
+  const [socialBusy, setSocialBusy] = useState(false);
+  const proposalsSectionRef = useRef<HTMLDivElement>(null);
   const latest = useRef(createLatestOnly());
   const latestGroups = useRef(createLatestOnly());
+  const latestProposals = useRef(createLatestOnly());
   const latestPreview = useRef(createLatestOnly());
   const selectedId = useRef<string | null>(null);
 
@@ -159,6 +183,32 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
     return () => { active = false; };
   }, [token]);
 
+  const loadGroupSummary = useCallback(async (groupId: string) => {
+    setGroupSummaryLoading(true);
+    try {
+      const loaded = await latestProposals.current(async () => {
+        const response = await fetch(`/api/groups/${groupId}/proposals`, { cache: 'no-store' });
+        if (!response.ok) throw new Error('Could not load group summary.');
+        return (await response.json()).proposals as PurchaseDashboardItem[];
+      });
+      if (loaded && selectedId.current === groupId) {
+        setGroupSummaryError('');
+        setGroupProposals(loaded);
+      }
+    } catch {
+      if (selectedId.current === groupId) {
+        setGroupProposals([]);
+        setGroupSummaryError('Could not load group activity.');
+      }
+    } finally {
+      if (selectedId.current === groupId) setGroupSummaryLoading(false);
+    }
+  }, []);
+
+  const refreshSelectedSummary = useCallback(async () => {
+    if (selectedId.current) await loadGroupSummary(selectedId.current);
+  }, [loadGroupSummary]);
+
   const select = useCallback(async (group: Group, clearMessages = true) => {
     const changed = selectedId.current !== group.id;
     selectedId.current = group.id;
@@ -166,9 +216,14 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
     if (clearMessages) { setError(''); setNotice(''); }
     setSelected(group);
     if (changed) {
+      latestProposals.current.invalidate();
+      setGroupProposals([]);
+      setGroupSummaryError('');
+      setGroupSummaryLoading(true);
       setInviteOpen(false);
       setInviteLink(''); setMembers([]); setInvites([]); setDirectInvites([]);
     }
+    void loadGroupSummary(group.id);
     try {
       const data = await latest.current(async () => {
         const response = await fetch(`/api/groups/${group.id}`);
@@ -200,7 +255,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
     } catch {
       if (selectedId.current === group.id) setLoadError('Could not load this group.');
     }
-  }, [userId]);
+  }, [loadGroupSummary, userId]);
 
   useEffect(() => {
     if (selectedId.current || !groups.length) return;
@@ -226,9 +281,13 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
       else if (loaded[0]) await select(loaded[0], false);
       else {
         latest.current.invalidate();
+        latestProposals.current.invalidate();
         selectedId.current = null;
         setSelected(null);
         setMembers([]);
+        setGroupProposals([]);
+        setGroupSummaryError('');
+        setGroupSummaryLoading(false);
         setInviteOpen(false);
         setLoadError('');
       }
@@ -238,7 +297,14 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   }
 
   useRevalidate(true, reloadGroups, busy);
+  useRevalidate(tab === 'groups' && !!selected, refreshSelectedSummary, busy);
   useRevalidate(tab !== 'people', async () => { await refreshBadge().catch(() => {}); });
+
+  useEffect(() => {
+    if (tab === 'groups' && selected?.id) {
+      void loadGroupSummary(selected.id);
+    }
+  }, [tab, selected?.id, groupVisit, loadGroupSummary]);
 
   function dismissInvite() {
     setToken('');
@@ -384,10 +450,82 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
     }
   }, [listGroups, navigate, select]);
 
+  const handleOfferViewed = useCallback((chosen: SelectedOfferDraft) => {
+    setRecentOffers(current => [
+      chosen,
+      ...current.filter(entry => entry.preview.id !== chosen.preview.id),
+    ].slice(0, 5));
+  }, []);
+
+  const handleSocialStateChange = useCallback((snapshot: SocialSnapshot) => {
+    setSocialSnapshot(snapshot);
+  }, []);
+
+  async function runSocialAction(task: () => Promise<void>) {
+    setSocialBusy(true); setError(''); setNotice('');
+    try { await task(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Request failed.'); }
+    finally { setSocialBusy(false); }
+  }
+
+  async function handleAcceptFriendSidebar(id: string) {
+    await runSocialAction(async () => {
+      const response = await fetch(`/api/friends/requests/${id}/accept`, { method: 'POST' });
+      if (!response.ok) throw new Error('Could not accept this friend request.');
+      setNotice('Friend request accepted.');
+      setSocialRevision(value => value + 1);
+      await refreshBadge().catch(() => {});
+    });
+  }
+
+  async function handleRemoveFriendSidebar(id: string, message: string) {
+    await runSocialAction(async () => {
+      const response = await fetch(`/api/friends/${id}`, { method: 'DELETE' });
+      if (!response.ok) throw new Error('Could not update friendship.');
+      setNotice(message);
+      setSocialRevision(value => value + 1);
+      await refreshBadge().catch(() => {});
+    });
+  }
+
+  async function handleRespondGroupInviteSidebar(invite: IncomingGroupInvite, action: 'accept' | 'decline') {
+    await runSocialAction(async () => {
+      const response = await fetch(`/api/group-invites/${invite.id}/respond`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      if (!response.ok) throw new Error('This invitation is no longer available.');
+      const data = await response.json() as { groupId: string; groupName: string };
+      setSocialRevision(value => value + 1);
+      await refreshBadge().catch(() => {});
+      if (action === 'accept') {
+        await handleJoinedFromSocial(data.groupId, data.groupName);
+      } else {
+        setNotice(`Declined invite to ${invite.groupName}.`);
+      }
+    });
+  }
+
   const invitableFriends = friends.filter(friend =>
     !members.some(member => member.id === friend.userId) &&
     !directInvites.some(invite => invite.inviteeId === friend.userId),
   );
+
+  const mutualGroups = selected && socialSnapshot.selectedPerson && members.some(
+    member => member.id === socialSnapshot.selectedPerson!.userId,
+  )
+    ? [{ id: selected.id, name: selected.name }]
+    : [];
+
+  const outgoingGroupInvites = selected && selected.ownerId === userId
+    ? directInvites.map(invite => ({
+      id: invite.id,
+      groupName: selected.name,
+      inviteeName: invite.inviteeName,
+      expiresAt: invite.expiresAt,
+    }))
+    : [];
 
   const groupRail = (
           <aside className="workspace-groups" aria-labelledby="groups-heading">
@@ -485,7 +623,9 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
       <section aria-label="Discover" hidden={tab !== 'discover'}>
         <DiscoveryPanel browseCatalog onDemoCatalog={setDemoCatalog}
           actionLabel={selected ? `Send to ${selected.name}` : 'Save offer & create group'}
-          onSelectOffer={handleSendOffer} />
+          onSelectOffer={handleSendOffer}
+          onSelectionChange={setSelectedOffer}
+          onOfferViewed={handleOfferViewed} />
       </section>
 
       <section aria-label="Account" hidden={tab !== 'account'}>
@@ -498,7 +638,14 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
       </section>
 
       <div hidden={tab !== 'people'}>
-        <SocialPanel active={tab === 'people'} onJoinedGroup={handleJoinedFromSocial} onInviteCountChange={setPeopleBadge} />
+        <SocialPanel
+          active={tab === 'people'}
+          onJoinedGroup={handleJoinedFromSocial}
+          onInviteCountChange={setPeopleBadge}
+          onStateChange={handleSocialStateChange}
+          refreshNonce={socialRevision}
+          clearPersonNonce={clearPersonNonce}
+        />
       </div>
 
       <section aria-label="Groups" hidden={tab !== 'groups'} className="space-y-5">
@@ -539,21 +686,72 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
               </header>
 
               {members.length > 0 && (
-                <Purchases
-                  key={selected.id + ':' + groupVisit}
-                  groupId={selected.id}
-                  active={tab === 'groups'}
-                  members={members}
-                  userId={userId}
-                  pendingOffer={pendingOffer?.groupId === selected.id ? pendingOffer : null}
-                  onPendingOfferConsumed={consumePendingOffer}
-                />
+                <div ref={proposalsSectionRef} tabIndex={-1}>
+                  <Purchases
+                    key={selected.id + ':' + groupVisit}
+                    groupId={selected.id}
+                    active={tab === 'groups'}
+                    members={members}
+                    userId={userId}
+                    pendingOffer={pendingOffer?.groupId === selected.id ? pendingOffer : null}
+                    onPendingOfferConsumed={consumePendingOffer}
+                  />
+                </div>
               )}
 
             </div>}
             {!selected && <p className="prompt-muted">Create a group to start planning a purchase.</p>}
       </section>
     </div>
+    {tab === 'discover' && (
+      <DiscoverContextSidebar
+        selectedGroup={selected ? { id: selected.id, name: selected.name } : null}
+        memberIds={members.map(member => member.id)}
+        memberCount={members.length}
+        userId={userId}
+        selectedOffer={selectedOffer}
+        recentOffers={recentOffers}
+        onSelectRecent={setSelectedOffer}
+        onClearSelection={() => setSelectedOffer(null)}
+        onProposeOffer={handleSendOffer}
+      />
+    )}
+    {tab === 'groups' && (
+      <GroupsContextSidebar
+        group={selected}
+        userId={userId}
+        members={members}
+        proposals={groupProposals}
+        loading={groupSummaryLoading}
+        error={groupSummaryError}
+        onRetry={() => void refreshSelectedSummary()}
+        onOpenInvite={() => setInviteOpen(true)}
+        onJumpToProposals={() => {
+          proposalsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          proposalsSectionRef.current?.focus();
+        }}
+        onBrowseDiscover={() => navigate('discover')}
+      />
+    )}
+    {tab === 'people' && (
+      <PeopleContextSidebar
+        friends={socialSnapshot.friends}
+        incomingRequests={socialSnapshot.incoming}
+        groupInvites={socialSnapshot.groupInvites}
+        outgoingGroupInvites={outgoingGroupInvites}
+        selectedPerson={socialSnapshot.selectedPerson}
+        mutualGroups={mutualGroups}
+        loading={socialSnapshot.loading}
+        error={socialSnapshot.loadError}
+        busy={socialBusy}
+        onRetry={() => setSocialRevision(value => value + 1)}
+        onAcceptFriend={id => void handleAcceptFriendSidebar(id)}
+        onDeclineFriend={id => void handleRemoveFriendSidebar(id, 'Friend request declined.')}
+        onRemoveFriend={(id, name) => void handleRemoveFriendSidebar(id, `Removed ${name}.`)}
+        onRespondGroupInvite={(invite, action) => void handleRespondGroupInviteSidebar(invite, action)}
+        onClearPerson={() => setClearPersonNonce(value => value + 1)}
+      />
+    )}
     <dialog ref={inviteDialog} className="workspace-dialog" aria-labelledby="invite-dialog-title" onClose={() => setInviteOpen(false)}
       onClick={event => { if (event.target === event.currentTarget) setInviteOpen(false); }}>
       <div className="workspace-dialog-content">

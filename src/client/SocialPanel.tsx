@@ -3,21 +3,37 @@ import { createLatestOnly } from './latest.js';
 import { useRevalidate } from './revalidate.js';
 
 export type FriendEntry = { id: string; userId: string; name: string };
-type PendingRequest = { id: string; userId: string; name: string; createdAt: string };
+export type PendingRequest = { id: string; userId: string; name: string; createdAt: string };
 export type IncomingGroupInvite = { id: string; groupId: string; groupName: string; inviterName: string; expiresAt: string };
+export type SelectedPerson = { kind: 'friend' | 'incoming'; id: string; userId: string; name: string };
+export type SocialSnapshot = {
+  friends: FriendEntry[];
+  incoming: PendingRequest[];
+  groupInvites: IncomingGroupInvite[];
+  loading: boolean;
+  loadError: string;
+  selectedPerson: SelectedPerson | null;
+};
 
 export function SocialPanel({
   active,
   onJoinedGroup,
   onInviteCountChange,
+  onStateChange,
+  refreshNonce = 0,
+  clearPersonNonce = 0,
 }: {
   active: boolean;
   onJoinedGroup: (groupId: string, groupName: string) => void;
   onInviteCountChange?: (count: number) => void;
+  onStateChange?: (snapshot: SocialSnapshot) => void;
+  refreshNonce?: number;
+  clearPersonNonce?: number;
 }) {
   const [friends, setFriends] = useState<FriendEntry[]>([]);
   const [incoming, setIncoming] = useState<PendingRequest[]>([]);
   const [groupInvites, setGroupInvites] = useState<IncomingGroupInvite[]>([]);
+  const [selectedPerson, setSelectedPerson] = useState<SelectedPerson | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [inviteFilter, setInviteFilter] = useState<'all' | 'groups' | 'friends'>('all');
@@ -25,6 +41,14 @@ export function SocialPanel({
   const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
   const latest = useRef(createLatestOnly());
+
+  useEffect(() => {
+    if (clearPersonNonce > 0) setSelectedPerson(null);
+  }, [clearPersonNonce]);
+
+  useEffect(() => {
+    onStateChange?.({ friends, incoming, groupInvites, loading, loadError, selectedPerson });
+  }, [friends, incoming, groupInvites, loading, loadError, selectedPerson, onStateChange]);
 
   const load = useCallback(async () => {
     const data = await latest.current(async () => {
@@ -42,6 +66,12 @@ export function SocialPanel({
     setFriends(data.friends);
     setIncoming(data.incoming);
     setGroupInvites(data.groupInvites);
+    setSelectedPerson(current => {
+      if (!current) return null;
+      if (current.kind === 'friend' && !data.friends.some(item => item.id === current.id)) return null;
+      if (current.kind === 'incoming' && !data.incoming.some(item => item.id === current.id)) return null;
+      return current;
+    });
     onInviteCountChange?.(data.incoming.length + data.groupInvites.length);
   }, [onInviteCountChange]);
 
@@ -51,7 +81,7 @@ export function SocialPanel({
     finally { setLoading(false); }
   }, [load]);
 
-  useEffect(() => { if (active) void reload(); }, [active, reload]);
+  useEffect(() => { if (active) void reload(); }, [active, reload, refreshNonce]);
   useRevalidate(active, reload, busy);
 
   async function runAction(task: () => Promise<void>) {
@@ -185,7 +215,18 @@ export function SocialPanel({
                       <div className="person-identity">
                         <span className="member-avatar network-avatar" aria-hidden="true">{Array.from(request.name.trim())[0]?.toLocaleUpperCase() ?? ''}</span>
                         <div className="network-invite-meta">
-                          <p className="person-name">{request.name}</p>
+                          <button
+                            type="button"
+                            className="person-select-button"
+                            aria-pressed={selectedPerson?.kind === 'incoming' && selectedPerson.id === request.id}
+                            onClick={() => setSelectedPerson(current => (
+                              current?.kind === 'incoming' && current.id === request.id
+                                ? null
+                                : { kind: 'incoming', id: request.id, userId: request.userId, name: request.name }
+                            ))}
+                          >
+                            {request.name}
+                          </button>
                           <p className="network-invite-sub">Wants to connect</p>
                         </div>
                       </div>
@@ -210,7 +251,18 @@ export function SocialPanel({
               <li key={friend.id} className="person-row">
                 <div className="person-identity">
                   <span className="member-avatar" aria-hidden="true">{Array.from(friend.name.trim())[0]?.toLocaleUpperCase() ?? ''}</span>
-                  <span className="person-name">{friend.name}</span>
+                  <button
+                    type="button"
+                    className="person-select-button"
+                    aria-pressed={selectedPerson?.kind === 'friend' && selectedPerson.id === friend.id}
+                    onClick={() => setSelectedPerson(current => (
+                      current?.kind === 'friend' && current.id === friend.id
+                        ? null
+                        : { kind: 'friend', id: friend.id, userId: friend.userId, name: friend.name }
+                    ))}
+                  >
+                    {friend.name}
+                  </button>
                 </div>
                 <button type="button" className="text-button" disabled={busy} onClick={() => removeFriend(friend.id, `Removed ${friend.name}.`)}>Remove</button>
               </li>

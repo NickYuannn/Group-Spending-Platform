@@ -1,0 +1,733 @@
+import { useEffect, useId, useState, type ReactNode } from 'react';
+import { allocate, MAX_CENTS } from '../shared/allocation.js';
+import { isDemoOffer, knownOfferSubtotalCents, type ProductOffer } from '../shared/discovery.js';
+import { groupDashboardItems, type PurchaseDashboardItem } from '../shared/purchaseDashboard.js';
+import type { SelectedOfferDraft } from './DiscoveryPanel.js';
+import { formatDollars, formatFee } from './OfferSummary.js';
+import type { FriendEntry, IncomingGroupInvite } from './SocialPanel.js';
+
+export type ContextPerson = {
+  kind: 'friend' | 'incoming';
+  id: string;
+  userId: string;
+  name: string;
+};
+
+export type ContextPendingFriend = {
+  id: string;
+  userId: string;
+  name: string;
+  createdAt: string;
+};
+
+export type ContextOutgoingGroupInvite = {
+  id: string;
+  groupName: string;
+  inviteeName: string;
+  expiresAt: string;
+};
+
+export type EqualShareEstimate =
+  | {
+    ok: true;
+    basisCents: number;
+    basisLabel: string;
+    hasUnknownFees: boolean;
+    yourShareCents: number;
+    minShareCents: number;
+    maxShareCents: number;
+    memberCount: number;
+  }
+  | {
+    ok: false;
+    reason: string;
+  };
+
+/** Computes an estimated equal split using the shared integer-cent allocator. */
+export function computeEstimatedEqualShare(
+  offer: Pick<ProductOffer, 'priceCents' | 'shipping' | 'tax'>,
+  participantIds: readonly string[],
+  userId: string,
+): EqualShareEstimate {
+  const uniqueIds = Array.from(new Set(participantIds.filter(Boolean)));
+  if (uniqueIds.length === 0) {
+    return { ok: false, reason: 'Add a member to preview equal shares.' };
+  }
+  const { knownCents, hasUnknownFees, allInCents } = knownOfferSubtotalCents(offer);
+  if (!Number.isSafeInteger(knownCents) || knownCents < 0 || knownCents > MAX_CENTS) {
+    return { ok: false, reason: 'Total exceeds the supported USD limit.' };
+  }
+  const basisCents = allInCents ?? knownCents;
+  const basisLabel = allInCents !== null ? 'Estimated all-in' : 'Known subtotal (excludes unknown fees)';
+  const shares = allocate(basisCents, uniqueIds, { mode: 'equal' });
+  const amounts = shares.map(share => share.amountCents);
+  const yourEntry = shares.find(share => share.userId === userId) ?? shares[0];
+  return {
+    ok: true,
+    basisCents,
+    basisLabel,
+    hasUnknownFees,
+    yourShareCents: yourEntry.amountCents,
+    minShareCents: Math.min(...amounts),
+    maxShareCents: Math.max(...amounts),
+    memberCount: uniqueIds.length,
+  };
+}
+
+export type LifecycleSummaryRow = {
+  id: string;
+  label: string;
+  count: number;
+  tone: 'attention' | 'pending' | 'ready' | 'unsettled' | 'simulated';
+};
+
+export type GroupLifecycleSummary = {
+  totalCount: number;
+  rows: LifecycleSummaryRow[];
+  unsettledOutstandingCents: number | null;
+  unsettledAllSimulated: boolean;
+  hasAnyActionable: boolean;
+};
+
+/** Derives real actionable group counts from shared dashboard classification logic. */
+export function summarizeGroupLifecycle(
+  proposals: readonly PurchaseDashboardItem[],
+  userId: string,
+): GroupLifecycleSummary {
+  const { classified, counts } = groupDashboardItems(proposals, { currentUserId: userId });
+  const pendingApprovalsCount = classified.filter(entry => entry.item.status === 'NEGOTIATING').length;
+  const paymentReportsCount = classified.filter(
+    entry => entry.settlementStatus === 'self_reported_unverified',
+  ).length;
+  const unsettledEntries = classified.filter(entry => entry.section === 'purchased_unsettled');
+
+  let unsettledOutstandingCents: number | null = null;
+  let unsettledAllSimulated = false;
+  if (unsettledEntries.length > 0 && unsettledEntries.every(entry => entry.outstandingCents !== null)) {
+    const sum = unsettledEntries.reduce((acc, entry) => acc + (entry.outstandingCents ?? 0), 0);
+    if (Number.isSafeInteger(sum) && sum > 0) {
+      unsettledOutstandingCents = sum;
+      unsettledAllSimulated = unsettledEntries.every(entry => entry.isSimulated);
+    }
+  }
+
+  const candidates: LifecycleSummaryRow[] = [
+    { id: 'needs_attention', label: 'Needs your action', count: counts.needs_attention, tone: 'attention' },
+    { id: 'pending_approvals', label: 'Pending approvals', count: pendingApprovalsCount, tone: 'pending' },
+    { id: 'payment_reports', label: 'Payment reports to review', count: paymentReportsCount, tone: 'unsettled' },
+    { id: 'ready_to_purchase', label: 'Ready to purchase', count: counts.ready_to_purchase, tone: 'ready' },
+    { id: 'purchased_unsettled', label: 'Unsettled purchases', count: counts.purchased_unsettled, tone: 'unsettled' },
+    { id: 'awaiting_payment', label: 'Awaiting payment', count: counts.awaiting_payment, tone: 'pending' },
+    { id: 'completed', label: 'Simulated settled', count: counts.completed, tone: 'simulated' },
+  ];
+
+  const rows = candidates.filter(row => row.count > 0);
+  return {
+    totalCount: classified.length,
+    rows,
+    unsettledOutstandingCents,
+    unsettledAllSimulated,
+    hasAnyActionable: rows.some(row => row.id !== 'completed'),
+  };
+}
+
+const availabilityLabels: Readonly<Record<NonNullable<ProductOffer['availability']>, string>> = {
+  'in-stock': 'In stock',
+  limited: 'Limited stock',
+  backorder: 'Backorder',
+};
+
+function useDesktopLayout(): boolean {
+  const [isDesktop, setIsDesktop] = useState(() => (
+    typeof window === 'undefined' || typeof window.matchMedia !== 'function'
+      ? true
+      : window.matchMedia('(min-width: 1001px)').matches
+  ));
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 1001px)');
+    const sync = () => setIsDesktop(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+
+  return isDesktop;
+}
+
+export function ContextSidebar({
+  label,
+  heading,
+  badgeCount,
+  hidden = false,
+  testId,
+  children,
+}: {
+  label: string;
+  heading: string;
+  badgeCount?: number;
+  hidden?: boolean;
+  testId?: string;
+  children: ReactNode;
+}) {
+  const bodyId = useId();
+  const headingId = useId();
+  const isDesktop = useDesktopLayout();
+  const [narrowOpen, setNarrowOpen] = useState(false);
+  const open = isDesktop || narrowOpen;
+
+  return (
+    <aside
+      className="context-sidebar"
+      aria-label={label}
+      hidden={hidden}
+      data-context-sidebar={testId}
+    >
+      <div className="context-sidebar-header">
+        <div className="context-sidebar-heading-row">
+          <h2 id={headingId} className="context-sidebar-heading">{heading}</h2>
+          {typeof badgeCount === 'number' && badgeCount > 0 && (
+            <span className="context-sidebar-badge" aria-label={`${badgeCount} items`}>
+              {badgeCount}
+            </span>
+          )}
+        </div>
+        {!isDesktop && (
+          <button
+            type="button"
+            className="context-sidebar-toggle"
+            aria-expanded={open}
+            aria-controls={bodyId}
+            aria-label={`${open ? 'Hide' : 'Show'} ${heading}`}
+            onClick={() => setNarrowOpen(prev => !prev)}
+          >
+            {open ? 'Hide' : 'Show'}
+          </button>
+        )}
+      </div>
+      {open && (
+        <div id={bodyId} className="context-sidebar-body">
+          {children}
+        </div>
+      )}
+    </aside>
+  );
+}
+
+export function DiscoverContextSidebar({
+  selectedGroup,
+  memberIds,
+  memberCount,
+  userId,
+  selectedOffer,
+  recentOffers,
+  onSelectRecent,
+  onClearSelection,
+  onProposeOffer,
+}: {
+  selectedGroup: { id: string; name: string } | null;
+  memberIds: readonly string[];
+  memberCount: number;
+  userId: string;
+  selectedOffer: SelectedOfferDraft | null;
+  recentOffers: readonly SelectedOfferDraft[];
+  onSelectRecent: (offer: SelectedOfferDraft) => void;
+  onClearSelection: () => void;
+  onProposeOffer: (offer: SelectedOfferDraft) => void;
+}) {
+  const offer = selectedOffer?.preview ?? null;
+  const demo = offer ? isDemoOffer(offer) : false;
+  const effectiveMemberIds = selectedGroup
+    ? (memberIds.length > 0 ? memberIds : [userId])
+    : [userId];
+  const estimate = offer
+    ? computeEstimatedEqualShare(offer, effectiveMemberIds, userId)
+    : null;
+
+  return (
+    <ContextSidebar
+      label="Discover context"
+      heading={offer ? 'Selected offer' : 'Shopping context'}
+      testId="discover"
+    >
+      <p className="context-disclaimer">
+        {offer?.provenance.kind === 'manual'
+          ? 'User-entered estimate · unverified price and availability.'
+          : 'Synthetic catalog · estimated prices only. Recheck before approving.'}
+      </p>
+
+      <section className="context-section" aria-label="Target group">
+        <h3 className="context-section-title">Target group</h3>
+        {selectedGroup ? (
+          <div className="context-group-line">
+            <span className="context-strong">{selectedGroup.name}</span>
+            <span className="context-meta">
+              {memberCount > 0 ? `${memberCount} ${memberCount === 1 ? 'member' : 'members'}` : 'Loading members…'}
+            </span>
+          </div>
+        ) : (
+          <div className="context-empty">
+            <p>No group selected yet.</p>
+            <button
+              type="button"
+              className="ghost-button context-compact-button"
+              popoverTarget="create-group-menu"
+            >
+              Create a group
+            </button>
+          </div>
+        )}
+      </section>
+
+      {offer && selectedOffer ? (
+        <section className="context-section" aria-label="Offer estimate">
+          <div className="context-offer-head">
+            <h3 className="context-offer-title">{offer.title}</h3>
+            <span className="context-pill">
+              {demo ? 'Demo' : offer.provenance.kind === 'manual' ? 'Estimate' : 'Catalog'}
+            </span>
+          </div>
+          <p className="context-meta">
+            {offer.merchant}
+            {offer.availability ? ` · ${availabilityLabels[offer.availability]}` : ''}
+          </p>
+
+          <dl className="context-kv">
+            <div>
+              <dt>Item price</dt>
+              <dd>${formatDollars(offer.priceCents)}</dd>
+            </div>
+            <div>
+              <dt>Fees</dt>
+              <dd>{formatFee('Shipping', offer.shipping)} · {formatFee('Tax', offer.tax)}</dd>
+            </div>
+          </dl>
+
+          {estimate?.ok ? (
+            <div className="context-share-box">
+              <div className="context-share-row">
+                <span className="context-meta">{estimate.basisLabel}</span>
+                <span className="context-strong context-num">${formatDollars(estimate.basisCents)}</span>
+              </div>
+              <div className="context-share-row">
+                <span className="context-meta">
+                  {estimate.memberCount > 1
+                    ? `Est. equal share (${estimate.memberCount})`
+                    : 'Your est. share (1 member)'}
+                </span>
+                <span className="context-share-value context-num">
+                  {estimate.minShareCents !== estimate.maxShareCents
+                    ? `$${formatDollars(estimate.minShareCents)}–$${formatDollars(estimate.maxShareCents)}`
+                    : `$${formatDollars(estimate.yourShareCents)}`}
+                </span>
+              </div>
+              {estimate.memberCount > 1 && estimate.minShareCents !== estimate.maxShareCents && (
+                <p className="context-note">
+                  Your share: ${formatDollars(estimate.yourShareCents)} (1¢ rounding assigned deterministically).
+                </p>
+              )}
+              {estimate.hasUnknownFees && (
+                <p className="context-note">Unknown fees are excluded until confirmed.</p>
+              )}
+            </div>
+          ) : estimate ? (
+            <p className="context-note">{estimate.reason}</p>
+          ) : null}
+
+          <div className="context-actions">
+            <button
+              type="button"
+              className="ink-button-small"
+              onClick={() => onProposeOffer(selectedOffer)}
+            >
+              {selectedGroup ? 'Start proposal' : 'Save & create group'}
+            </button>
+            <button
+              type="button"
+              className="text-button"
+              onClick={onClearSelection}
+            >
+              Clear selection
+            </button>
+          </div>
+        </section>
+      ) : (
+        <section className="context-section" aria-label="Recently viewed products">
+          <div className="context-section-header">
+            <h3 className="context-section-title">Recently viewed</h3>
+            <span className="context-subtle">Session only</span>
+          </div>
+          {recentOffers.length === 0 ? (
+            <p className="context-empty">Select a catalog product or search offer to preview estimated shares.</p>
+          ) : (
+            <ul className="context-recent-list">
+              {recentOffers.map(entry => (
+                <li key={entry.preview.id} className="context-recent-item">
+                  <button
+                    type="button"
+                    className="context-recent-button"
+                    onClick={() => onSelectRecent(entry)}
+                  >
+                    {entry.preview.title}
+                  </button>
+                  <div className="context-recent-meta">
+                    <span className="context-meta">{entry.preview.merchant}</span>
+                    <span className="context-num context-strong">${formatDollars(entry.preview.priceCents)}</span>
+                    {isDemoOffer(entry.preview) && <span className="context-pill">Demo</span>}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+    </ContextSidebar>
+  );
+}
+
+export function GroupsContextSidebar({
+  group,
+  userId,
+  members,
+  proposals,
+  loading,
+  error,
+  onRetry,
+  onOpenInvite,
+  onJumpToProposals,
+  onBrowseDiscover,
+}: {
+  group: { id: string; name: string; ownerId: string } | null;
+  userId: string;
+  members: readonly { id: string; name: string }[];
+  proposals: readonly PurchaseDashboardItem[];
+  loading: boolean;
+  error: string;
+  onRetry: () => void;
+  onOpenInvite: () => void;
+  onJumpToProposals: () => void;
+  onBrowseDiscover: () => void;
+}) {
+  const isOwner = group?.ownerId === userId;
+  const summary = group ? summarizeGroupLifecycle(proposals, userId) : null;
+  const badge = summary ? summary.rows.filter(row => row.id === 'needs_attention')[0]?.count : undefined;
+
+  return (
+    <ContextSidebar
+      label="Group summary"
+      heading={group ? 'Group summary' : 'Groups'}
+      badgeCount={badge}
+      testId="groups"
+    >
+      {!group ? (
+        <p className="context-empty">Select or create a group to see members and lifecycle activity.</p>
+      ) : (
+        <>
+          <section className="context-section" aria-label="Selected group">
+            <h3 className="context-section-title">Selected group</h3>
+            <p className="context-strong context-group-name">{group.name}</p>
+            <div className="context-actions">
+              <button type="button" className="ghost-button context-compact-button" onClick={onJumpToProposals}>
+                View proposals
+              </button>
+              {isOwner && (
+                <button type="button" className="ghost-button context-compact-button" onClick={onOpenInvite}>
+                  Invite member
+                </button>
+              )}
+              <button type="button" className="text-button" onClick={onBrowseDiscover}>
+                Browse offers
+              </button>
+            </div>
+          </section>
+
+          <section className="context-section" aria-label="Lifecycle summary">
+            <h3 className="context-section-title">Activity</h3>
+            {loading ? (
+              <p className="context-empty" role="status">Loading group activity…</p>
+            ) : error ? (
+              <div className="context-error" role="alert">
+                <p>{error}</p>
+                <button type="button" className="ghost-button context-compact-button" onClick={onRetry}>
+                  Try again
+                </button>
+              </div>
+            ) : !summary || summary.totalCount === 0 ? (
+              <p className="context-empty">No proposals yet in this group.</p>
+            ) : summary.rows.length === 0 ? (
+              <p className="context-empty">No open action items right now.</p>
+            ) : (
+              <>
+                <ul className="context-stat-list">
+                  {summary.rows.map(row => (
+                    <li key={row.id} className="context-stat-row">
+                      <span className="context-stat-label">{row.label}</span>
+                      <span className={`context-stat-count context-tone-${row.tone}`}>{row.count}</span>
+                    </li>
+                  ))}
+                </ul>
+                {summary.unsettledOutstandingCents !== null && (
+                  <div className="context-share-box">
+                    <div className="context-share-row">
+                      <span className="context-meta">
+                        {summary.unsettledAllSimulated ? 'Simulated remaining' : 'Unreported remaining'}
+                      </span>
+                      <span className="context-strong context-num">
+                        ${formatDollars(summary.unsettledOutstandingCents)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+
+          {members.length > 0 && (
+            <section className="context-section" aria-label="Group members">
+              <div className="context-section-header">
+                <h3 className="context-section-title">Members</h3>
+                <span className="context-subtle">{members.length}</span>
+              </div>
+              <ul className="context-member-list">
+                {members.map(member => (
+                  <li key={member.id} className="context-member-row">
+                    <span className="member-avatar context-avatar" aria-hidden="true">
+                      {Array.from(member.name.trim())[0]?.toLocaleUpperCase() ?? ''}
+                    </span>
+                    <span className="context-member-name">{member.name}</span>
+                    {member.id === group.ownerId && (
+                      <span className="context-pill">Owner</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </>
+      )}
+    </ContextSidebar>
+  );
+}
+
+export function PeopleContextSidebar({
+  incomingRequests,
+  groupInvites,
+  outgoingGroupInvites,
+  selectedPerson,
+  mutualGroups,
+  loading,
+  error,
+  busy,
+  onRetry,
+  onAcceptFriend,
+  onDeclineFriend,
+  onRemoveFriend,
+  onRespondGroupInvite,
+  onClearPerson,
+}: {
+  friends: readonly FriendEntry[];
+  incomingRequests: readonly ContextPendingFriend[];
+  groupInvites: readonly IncomingGroupInvite[];
+  outgoingGroupInvites: readonly ContextOutgoingGroupInvite[];
+  selectedPerson: ContextPerson | null;
+  mutualGroups: readonly { id: string; name: string }[];
+  loading: boolean;
+  error: string;
+  busy: boolean;
+  onRetry: () => void;
+  onAcceptFriend: (id: string) => void;
+  onDeclineFriend: (id: string) => void;
+  onRemoveFriend: (id: string, name: string) => void;
+  onRespondGroupInvite: (invite: IncomingGroupInvite, action: 'accept' | 'decline') => void;
+  onClearPerson: () => void;
+}) {
+  const pendingCount = incomingRequests.length + groupInvites.length;
+  const hasAnything = pendingCount > 0 || outgoingGroupInvites.length > 0 || selectedPerson !== null;
+
+  return (
+    <ContextSidebar
+      label="People requests and details"
+      heading={selectedPerson ? 'Person details' : 'Requests & invites'}
+      badgeCount={pendingCount}
+      testId="people"
+    >
+      {loading ? (
+        <p className="context-empty" role="status">Loading requests…</p>
+      ) : error ? (
+        <div className="context-error" role="alert">
+          <p>{error}</p>
+          <button type="button" className="ghost-button context-compact-button" onClick={onRetry}>
+            Try again
+          </button>
+        </div>
+      ) : (
+        <>
+          {selectedPerson && (
+            <section className="context-section" aria-label="Selected person">
+              <div className="context-person-head">
+                <span className="member-avatar" aria-hidden="true">
+                  {Array.from(selectedPerson.name.trim())[0]?.toLocaleUpperCase() ?? ''}
+                </span>
+                <div className="context-person-meta">
+                  <h3 className="context-offer-title">{selectedPerson.name}</h3>
+                  <span className="context-meta">
+                    {selectedPerson.kind === 'friend' ? 'Connected friend' : 'Incoming friend request'}
+                  </span>
+                </div>
+              </div>
+
+              {mutualGroups.length > 0 && (
+                <div className="context-mutual">
+                  <span className="context-section-title">Shared active group</span>
+                  <ul className="context-mutual-list">
+                    {mutualGroups.map(group => (
+                      <li key={group.id}>{group.name}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div className="context-actions">
+                {selectedPerson.kind === 'incoming' ? (
+                  <>
+                    <button
+                      type="button"
+                      className="ink-button-small"
+                      disabled={busy}
+                      onClick={() => onAcceptFriend(selectedPerson.id)}
+                    >
+                      Accept request from {selectedPerson.name}
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost-button context-compact-button"
+                      disabled={busy}
+                      onClick={() => onDeclineFriend(selectedPerson.id)}
+                    >
+                      Decline request from {selectedPerson.name}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="ghost-button context-compact-button"
+                    disabled={busy}
+                    onClick={() => onRemoveFriend(selectedPerson.id, selectedPerson.name)}
+                  >
+                    Remove {selectedPerson.name}
+                  </button>
+                )}
+                <button type="button" className="text-button" onClick={onClearPerson}>
+                  Close details
+                </button>
+              </div>
+            </section>
+          )}
+
+          {incomingRequests.length > 0 && (
+            <section className="context-section" aria-label="Incoming friend requests">
+              <div className="context-section-header">
+                <h3 className="context-section-title">Incoming friend requests</h3>
+                <span className="context-sidebar-badge" aria-label={`${incomingRequests.length} incoming`}>
+                  {incomingRequests.length}
+                </span>
+              </div>
+              <ul className="context-request-list">
+                {incomingRequests.map(request => (
+                  <li key={request.id} className="context-request-row">
+                    <span className="context-strong">{request.name}</span>
+                    <div className="context-actions">
+                      <button
+                        type="button"
+                        className="ink-button-small"
+                        disabled={busy}
+                        onClick={() => onAcceptFriend(request.id)}
+                      >
+                        Accept {request.name}
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost-button context-compact-button"
+                        disabled={busy}
+                        onClick={() => onDeclineFriend(request.id)}
+                      >
+                        Decline {request.name}
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {groupInvites.length > 0 && (
+            <section className="context-section" aria-label="Pending group invitations">
+              <div className="context-section-header">
+                <h3 className="context-section-title">Group invitations</h3>
+                <span className="context-sidebar-badge" aria-label={`${groupInvites.length} group invites`}>
+                  {groupInvites.length}
+                </span>
+              </div>
+              <ul className="context-request-list">
+                {groupInvites.map(invite => (
+                  <li key={invite.id} className="context-request-row">
+                    <div className="context-person-meta">
+                      <span className="context-strong">{invite.groupName}</span>
+                      <span className="context-meta">Invited by {invite.inviterName}</span>
+                    </div>
+                    <div className="context-actions">
+                      <button
+                        type="button"
+                        className="ink-button-small"
+                        disabled={busy}
+                        onClick={() => onRespondGroupInvite(invite, 'accept')}
+                      >
+                        Accept {invite.groupName}
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost-button context-compact-button"
+                        disabled={busy}
+                        onClick={() => onRespondGroupInvite(invite, 'decline')}
+                      >
+                        Decline {invite.groupName}
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {outgoingGroupInvites.length > 0 && (
+            <section className="context-section" aria-label="Sent group invites">
+              <div className="context-section-header">
+                <h3 className="context-section-title">Sent group invites</h3>
+                <span className="context-subtle">{outgoingGroupInvites.length}</span>
+              </div>
+              <ul className="context-request-list">
+                {outgoingGroupInvites.map(invite => (
+                  <li key={invite.id} className="context-request-row">
+                    <div className="context-person-meta">
+                      <span className="context-strong">{invite.inviteeName}</span>
+                      <span className="context-meta">{invite.groupName} · Pending</span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {!hasAnything && (
+            <p className="context-empty">No pending friend requests or group invitations.</p>
+          )}
+
+          <p className="context-note">
+            Pending outgoing friend requests aren&apos;t listed here for privacy.
+          </p>
+        </>
+      )}
+    </ContextSidebar>
+  );
+}
