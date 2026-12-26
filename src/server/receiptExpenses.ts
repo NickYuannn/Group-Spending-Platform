@@ -203,7 +203,7 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
     return mutate(reply, params.data.id, actor(request), async (client, expense) => {
       const input = attachmentInput.safeParse(request.body);
       if (!input.success) return error(reply, 400, 'Provide a redacted PNG attachment up to 1 MiB');
-      const image = sanitizeReceiptPng(Buffer.from(input.data.pngBase64, 'base64'));
+      const image = await sanitizeReceiptPng(Buffer.from(input.data.pngBase64, 'base64'));
       if (!image) return error(reply, 400, 'Invalid PNG attachment');
       await client.query(
         `INSERT INTO receipt_attachment ("expenseId", image, "expiresAt")

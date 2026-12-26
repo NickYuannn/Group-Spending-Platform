@@ -1,4 +1,4 @@
-﻿import { randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { crc32, deflateSync } from 'node:zlib';
 import pg from 'pg';
 import { afterAll, expect, it } from 'vitest';
@@ -67,6 +67,8 @@ it('keeps already-paid receipts group-scoped, reconciled by revision, and separa
     { ...draft, participantIds: [payer.id, outsider.id] }, { ...draft, participantIds: [payer.id, payer.id] },
     { ...draft, tipCents: 0.5 }, { ...draft, totalCents: 2_147_483_648 }, { ...draft, currency: 'EUR' },
     { ...draft, purchasedOn: '2026-02-30' }, { ...draft, merchant: '1234 5678 9012 3456' },
+    { ...draft, merchant: 'Dinner\0' }, { ...draft, items: [{ ...draft.items[0], description: '\ud800' }] },
+    { ...draft, participantIds: [payer.id, 'invalid\0member'] },
   ]) {
     expect((await app.inject({ method: 'POST', url: collection, headers: creator.headers, payload: invalid })).statusCode).toBe(400);
   }
@@ -111,6 +113,19 @@ it('keeps already-paid receipts group-scoped, reconciled by revision, and separa
   const upload = (pngBase64: string, headers = creator.headers, redacted = true) =>
     app.inject({ method: 'PUT', url: attachment, headers, payload: { pngBase64, redacted } });
   expect((await upload('aGVsbG8=')).statusCode).toBe(400);
+  const encodedPng = (imageHeader: Buffer, imageData: Buffer) =>
+    Buffer.concat([signature, pngChunk('IHDR', imageHeader), pngChunk('IDAT', imageData), end]).toString('base64');
+  const headerBytes = header.subarray(8, -4);
+  const invalidHeader = Buffer.from(headerBytes);
+  invalidHeader[9] = 1;
+  for (const malformed of [
+    encodedPng(invalidHeader, data.subarray(8, -4)),
+    encodedPng(headerBytes, Buffer.from('corrupt compression')),
+    encodedPng(headerBytes, deflateSync(Buffer.from([5, 0, 0, 0]))),
+    encodedPng(headerBytes, deflateSync(Buffer.alloc(20))),
+  ]) {
+    expect((await upload(malformed)).statusCode).toBe(400);
+  }
   expect((await upload(png.toString('base64'), creator.headers, false)).statusCode).toBe(400);
   expect((await upload(png.toString('base64'), payer.headers)).statusCode).toBe(403);
   expect((await upload(png.toString('base64'), outsider.headers)).statusCode).toBe(404);

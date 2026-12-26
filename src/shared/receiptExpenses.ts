@@ -1,8 +1,11 @@
 import { z } from 'zod';
 
 const cents = z.number().int().min(0).max(2_147_483_647);
+const isDatabaseText = (value: string) => !value.includes('\0') && !/[\uD800-\uDFFF]/u.test(value);
+const receiptUserId = z.string().min(1).max(128).refine(isDatabaseText, 'Invalid participant ID');
 // Receipt descriptions only. Reject apparent card numbers even when spaced or hyphenated.
 const receiptText = z.string().trim().min(1).max(160)
+  .refine(isDatabaseText, 'Invalid receipt text')
   .refine(value => !/\d(?:[ -]*\d){12,}/u.test(value), 'Remove payment card details');
 const receiptLineSchema = z.strictObject({
   description: receiptText,
@@ -16,8 +19,8 @@ export const receiptDraftSchema = z.strictObject({
   merchant: receiptText,
   purchasedOn: z.iso.date().refine(value => !value.startsWith('0000-')),
   currency: z.literal('USD'),
-  payerId: z.string().min(1).max(128),
-  participantIds: z.array(z.string().min(1).max(128)).min(1).max(100),
+  payerId: receiptUserId,
+  participantIds: z.array(receiptUserId).min(1).max(100),
   items: z.array(receiptLineSchema).min(1).max(200),
   discountCents: cents,
   taxCents: cents,
