@@ -45,7 +45,7 @@ const EXPLICIT_PORT_RE = /^https?:\/\/[^/?#]+:\d+(?:[/?#]|$)/i;
 const SCRIPT_OR_STYLE_BLOCK_RE = /<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi;
 const HTML_TAG_RE = /<[^>]*>/g;
 const STRAY_BRACKET_RE = /[<>]/g;
-const INVITE_OR_TOKEN_PARAM_RE = /(?:^|[\s&?#])(?:group-guest|guest|invite|[A-Za-z0-9_-]*token)=[^\s&#?]*/gi;
+const INVITE_OR_TOKEN_PARAM_RE = /(?:[&#?]|(?<![A-Za-z0-9_-]))(?:group-guest|guest|invite|[A-Za-z0-9_-]*token)=[^\s&#?)\]}]+/gi;
 const OCTO_TOKEN_RE = /\bocto_[A-Za-z0-9_-]*/gi;
 const URL_OR_SCHEME_RE = /\b(?:https?|ftp|file|blob|javascript|data|vbscript):[^\s]*/gi;
 const WWW_URL_RE = /\bwww\.[^\s]*/gi;
@@ -160,6 +160,8 @@ export function verifyAllowedPaymentUrl(
 
   if (parsed.protocol !== 'https:') return false;
   if (parsed.username || parsed.password || parsed.port || parsed.hash) return false;
+  if (candidateUrl.includes('#')) return false;
+  if (method !== 'venmo' && candidateUrl.includes('?')) return false;
 
   const host = parsed.hostname.toLowerCase();
 
@@ -175,7 +177,7 @@ export function verifyAllowedPaymentUrl(
     const txn = parsed.searchParams.get('txn');
     const amount = parsed.searchParams.get('amount');
     if (txn !== 'pay') return false;
-    if (!amount || !DECIMAL_DOLLARS_RE.test(amount)) return false;
+    if (!amount || !DECIMAL_DOLLARS_RE.test(amount) || Number(amount.replace('.', '')) <= 0) return false;
     const note = parsed.searchParams.get('note');
     if (note !== null && (note.length === 0 || hasControlChars(note) || Array.from(note).length > MAX_PAYMENT_MEMO_LENGTH)) {
       return false;
@@ -186,13 +188,17 @@ export function verifyAllowedPaymentUrl(
   if (method === 'paypal') {
     if (host !== 'www.paypal.com') return false;
     if (parsed.search !== '') return false;
-    return PAYPAL_ME_PATH_RE.test(parsed.pathname);
+    if (!PAYPAL_ME_PATH_RE.test(parsed.pathname)) return false;
+    const match = parsed.pathname.match(/\/(\d+)\.(\d{2})USD$/);
+    return Boolean(match && Number(match[1] + match[2]) > 0);
   }
 
   if (method === 'cashapp') {
     if (host !== 'cash.app') return false;
     if (parsed.search !== '') return false;
-    return CASHAPP_PATH_RE.test(parsed.pathname);
+    if (!CASHAPP_PATH_RE.test(parsed.pathname)) return false;
+    const match = parsed.pathname.match(/\/(\d+)\.(\d{2})$/);
+    return Boolean(match && Number(match[1] + match[2]) > 0);
   }
 
   // method === 'paypal_pool'

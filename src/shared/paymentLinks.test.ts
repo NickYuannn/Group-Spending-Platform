@@ -45,6 +45,13 @@ describe('payment memo sanitization (#103)', () => {
     expect(sanitizePaymentMemo(undefined)).toBe('');
     expect(sanitizePaymentMemo('   ')).toBe('');
     expect(sanitizePaymentMemo('#guest=abc123 <script>alert(1)</script>')).toBe('');
+    expect(sanitizePaymentMemo('Dinner (token=secret123) and /auth_token=xyz')).toBe('Dinner () and /');
+    expect(sanitizePaymentMemo('Link (invite=abc) (#guest=xyz)')).toBe('Link () ()');
+    expect(verifyAllowedPaymentUrl('venmo', 'https://venmo.com/alice_1?txn=pay&amount=0.00')).toBe(false);
+    expect(verifyAllowedPaymentUrl('paypal', 'https://www.paypal.com/paypalme/Alice/0.00USD')).toBe(false);
+    expect(verifyAllowedPaymentUrl('cashapp', 'https://cash.app/$Alice/0.00')).toBe(false);
+    expect(verifyAllowedPaymentUrl('paypal', 'https://www.paypal.com/paypalme/Alice/5.00USD?')).toBe(false);
+    expect(verifyAllowedPaymentUrl('cashapp', 'https://cash.app/$Alice/5.00#')).toBe(false);
     const longMemo = 'Shared camping grill cookware propane lantern folding chairs cooler ice packs utensils';
     const sanitized = sanitizePaymentMemo(longMemo);
     expect(Array.from(sanitized).length).toBeLessThanOrEqual(MAX_PAYMENT_MEMO_LENGTH);

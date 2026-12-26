@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { PAYOUT_NOT_VERIFIED_NOTICE, type SnapshotPayoutMethod } from '../shared/payout.js';
+import './checkoutPanel.css';
 import type { ObligationStatus } from '../shared/settlement.js';
 import {
   DEFAULT_PAYMENT_MEMO,
@@ -74,10 +75,13 @@ export function PaymentLinksPanel({
 }: PaymentLinksPanelProps) {
   const [copyStates, setCopyStates] = useState<Record<string, CopyState>>({});
   const timersRef = useRef<Record<string, number>>({});
+  const isMountedRef = useRef(true);
 
   useEffect(() => {
+    isMountedRef.current = true;
     const timers = timersRef.current;
     return () => {
+      isMountedRef.current = false;
       for (const timer of Object.values(timers)) {
         window.clearTimeout(timer);
       }
@@ -137,13 +141,16 @@ export function PaymentLinksPanel({
         throw new Error('Clipboard API unavailable');
       }
       await navigator.clipboard.writeText(text);
+      if (!isMountedRef.current) return;
       clearExisting();
       setCopyStates(prev => ({ ...prev, [key]: 'copied' }));
       timersRef.current[key] = window.setTimeout(() => {
+        if (!isMountedRef.current) return;
         setCopyStates(prev => ({ ...prev, [key]: 'idle' }));
         delete timersRef.current[key];
       }, 2500);
     } catch {
+      if (!isMountedRef.current) return;
       clearExisting();
       setCopyStates(prev => ({ ...prev, [key]: 'failed' }));
     }
