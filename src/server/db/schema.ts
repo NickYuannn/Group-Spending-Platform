@@ -458,6 +458,82 @@ export const settlement = pgTable('settlement', {
   check('settlement_creator_chk', sql`${table.createdBy} IS NOT NULL OR ${table.createdByParticipantId} IS NOT NULL`),
 ]);
 
+export const settlementEvent = pgTable('settlement_event', {
+  id: text('id').primaryKey(),
+  seq: bigint('seq', { mode: 'number' }).generatedAlwaysAsIdentity().notNull().unique(),
+  subjectType: text('subjectType').notNull().default('proposal'),
+  subjectId: text('subjectId').notNull(),
+  proposalId: text('proposalId').references(() => proposal.id),
+  versionId: text('versionId').references(() => proposalVersion.id),
+  settlementId: text('settlementId').references(() => settlement.id),
+  recipientSnapshotId: text('recipientSnapshotId').references(() => paymentRecipientSnapshot.id),
+  payerParticipantId: text('payerParticipantId').notNull().references(() => transactionParticipant.id),
+  recipientUserId: text('recipientUserId').notNull().references(() => user.id),
+  eventType: text('eventType').notNull(),
+  attribution: text('attribution').notNull(),
+  direction: text('direction').notNull(),
+  amountCents: integer('amountCents').notNull(),
+  currency: text('currency').notNull().default('USD'),
+  mode: text('mode').notNull().default('pilot'),
+  isSimulated: boolean('isSimulated').notNull().default(false),
+  bankVerified: boolean('bankVerified').notNull().default(false),
+  method: text('method'),
+  reference: text('reference'),
+  note: text('note'),
+  occurredAt: timestamp('occurredAt', { withTimezone: true }),
+  actorUserId: text('actorUserId').references(() => user.id),
+  actorParticipantId: text('actorParticipantId').references(() => transactionParticipant.id),
+  idempotencyKey: text('idempotencyKey').notNull().unique(),
+  requestHash: text('requestHash').notNull(),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  index('settlement_event_proposal_version_idx').on(table.proposalId, table.versionId, table.seq),
+  index('settlement_event_subject_idx').on(table.subjectType, table.subjectId, table.seq),
+  index('settlement_event_payer_idx').on(table.payerParticipantId, table.seq),
+  index('settlement_event_settlement_idx').on(table.settlementId),
+  check('settlement_event_subject_type_chk', sql`${table.subjectType} IN ('proposal', 'receipt')`),
+  check(
+    'settlement_event_subject_proposal_chk',
+    sql`(${table.subjectType} = 'proposal' AND ${table.proposalId} IS NOT NULL AND ${table.versionId} IS NOT NULL AND ${table.proposalId} = ${table.subjectId}) OR (${table.subjectType} = 'receipt' AND ${table.proposalId} IS NULL)`,
+  ),
+  check('settlement_event_mode_chk', sql`${table.mode} = 'pilot' AND ${table.isSimulated} = false AND ${table.bankVerified} = false`),
+  check('settlement_event_currency_chk', sql`${table.currency} = 'USD'`),
+  check(
+    'settlement_event_type_chk',
+    sql`${table.eventType} IN ('reported', 'confirmed', 'disputed', 'recipient_recorded', 'corrected', 'refund_requested', 'refunded')`,
+  ),
+  check(
+    'settlement_event_attribution_chk',
+    sql`${table.attribution} IN ('participant_reported', 'recipient_recorded', 'recipient_confirmed', 'recipient_disputed', 'recipient_correction', 'participant_refund_requested', 'recipient_refund_requested', 'recipient_refunded')`,
+  ),
+  check(
+    'settlement_event_direction_chk',
+    sql`(${table.eventType} = 'reported' AND ${table.direction} = 'memo') OR (${table.eventType} IN ('confirmed', 'recipient_recorded') AND ${table.direction} = 'credit') OR (${table.eventType} = 'corrected' AND ${table.direction} IN ('credit', 'debit')) OR (${table.eventType} = 'refunded' AND ${table.direction} = 'debit') OR (${table.eventType} IN ('disputed', 'refund_requested') AND ${table.direction} = 'memo')`,
+  ),
+  check(
+    'settlement_event_amount_chk',
+    sql`(${table.eventType} IN ('reported', 'confirmed', 'recipient_recorded', 'corrected', 'refund_requested', 'refunded') AND ${table.amountCents} > 0) OR (${table.eventType} = 'disputed' AND ${table.amountCents} >= 0)`,
+  ),
+  check(
+    'settlement_event_method_chk',
+    sql`${table.method} IS NULL OR ${table.method} IN ('venmo', 'paypal', 'cashapp', 'zelle', 'paypal_pool', 'cash', 'other')`,
+  ),
+  check('settlement_event_reference_chk', sql`${table.reference} IS NULL OR char_length(${table.reference}) <= 200`),
+  check('settlement_event_note_chk', sql`${table.note} IS NULL OR char_length(${table.note}) <= 500`),
+  check(
+    'settlement_event_actor_chk',
+    sql`${table.actorUserId} IS NOT NULL OR ${table.actorParticipantId} IS NOT NULL`,
+  ),
+  check(
+    'settlement_event_recipient_actor_chk',
+    sql`${table.eventType} IN ('reported', 'refund_requested') OR (${table.actorUserId} IS NOT NULL AND ${table.actorUserId} = ${table.recipientUserId})`,
+  ),
+  check(
+    'settlement_event_type_attribution_chk',
+    sql`(${table.eventType} = 'reported' AND ${table.attribution} = 'participant_reported') OR (${table.eventType} = 'confirmed' AND ${table.attribution} = 'recipient_confirmed') OR (${table.eventType} = 'disputed' AND ${table.attribution} = 'recipient_disputed') OR (${table.eventType} = 'recipient_recorded' AND ${table.attribution} = 'recipient_recorded') OR (${table.eventType} = 'corrected' AND ${table.attribution} = 'recipient_correction') OR (${table.eventType} = 'refund_requested' AND ${table.attribution} IN ('participant_refund_requested', 'recipient_refund_requested')) OR (${table.eventType} = 'refunded' AND ${table.attribution} = 'recipient_refunded')`,
+  ),
+]);
+
 export const analyticsEvent = pgTable('analytics_event', {
   id: text('id').primaryKey(),
   seq: bigint('seq', { mode: 'number' }).generatedAlwaysAsIdentity().notNull().unique(),

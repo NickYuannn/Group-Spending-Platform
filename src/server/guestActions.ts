@@ -7,11 +7,29 @@ import { allocate, allocatePartial, centsSchema, unallocatedCents } from '../sha
 import { isProposalLockedStatus } from '../shared/checkout.js';
 import { isProposalOpenForGuestInvites, guestParticipantParamsSchema } from '../shared/guest.js';
 import { isFundingLockedStatus } from '../shared/sandbox.js';
-import { externalSettlementSchema, nonBuyerReimbursementCents, settlementWarning } from '../shared/settlement.js';
+import {
+  deriveOverallReimbursementStatus,
+  externalSettlementSchema,
+  nonBuyerReimbursementCents,
+  overallConfirmationLabel,
+  reportReimbursementSchema,
+  requestRefundSchema,
+  settlementWarning,
+  type ReimbursementMethod,
+} from '../shared/settlement.js';
 import { recordAnalyticsEvent } from './analytics.js';
 import type { Auth } from './auth.js';
 import { getAuthenticatedGuest, type GuestSessionContext } from './guests.js';
 import { hashIdempotencyPayload, recordAuditEvent } from './ledger.js';
+import { readRecipientSnapshot } from './payouts.js';
+import {
+  buildGuestObligationView,
+  buildObligationsAndTotals,
+  findSettlementEventByKey,
+  insertSettlementEvent,
+  loadVersionParticipants,
+  readReimbursementEvents,
+} from './reimbursement.js';
 
 const versionBodySchema = z.object({
   expectedVersion: z.number().int().min(1).max(2147483646),
@@ -141,24 +159,64 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
     const buyerShare = buyerRow ? Number(buyerRow.amountCents ?? 0) : 0;
     const nonBuyerRequiredCents = totalCents !== null && p.buyerId ? nonBuyerReimbursementCents(totalCents, buyerShare) : 0;
 
-    // Guest sees ONLY their own external payment reports (never other participants' payment references!).
-    const ownSettlementsRes = await client.query<{
+    // Read pilot settlements internally for obligation math; NEVER leak other participants' rows to the guest.
+    const allPilotSettlementsRes = await client.query<{
       id: string;
+      proposalId: string;
+      versionId: string;
+      purchaseRecordId: string;
+      mode: 'pilot';
+      recipientId: string;
+      payerId: string | null;
+      payerParticipantId: string | null;
       amountCents: number;
-      status: string;
+      currency: 'USD';
+      status: 'self_reported_unverified';
       isSimulated: boolean;
       verified: boolean;
       reference: string | null;
+      createdBy: string | null;
+      createdByParticipantId: string | null;
       createdAt: Date | string;
     }>(
-      `SELECT id, "amountCents", status, "isSimulated", verified, reference, "createdAt"
+      `SELECT id, "proposalId", "versionId", "purchaseRecordId", mode, "recipientId",
+              "payerId", "payerParticipantId", "amountCents", currency, status,
+              "isSimulated", verified, reference, "createdBy", "createdByParticipantId", "createdAt"
        FROM "settlement"
-       WHERE "proposalId" = $1 AND "versionId" = $2 AND mode = 'pilot' AND "payerParticipantId" = $3
+       WHERE "proposalId" = $1 AND "versionId" = $2 AND mode = 'pilot'
        ORDER BY seq ASC`,
-      [p.id, p.versionId, guest.participantId],
+      [p.id, p.versionId],
     );
+    const allPilotSettlements = allPilotSettlementsRes.rows.map(r => ({
+      ...r,
+      amountCents: Number(r.amountCents),
+      createdAt: toIso(r.createdAt)!,
+    }));
+    const ownSettlements = allPilotSettlements.filter(r => r.payerParticipantId === guest.participantId);
+    const versionParticipants = await loadVersionParticipants(client, p.versionId);
+    const reimbursementEvents = p.mode === 'pilot'
+      ? await readReimbursementEvents(client, p.id, p.versionId, allPilotSettlements, versionParticipants)
+      : [];
+    const { obligations } = p.mode === 'pilot'
+      ? buildObligationsAndTotals(p.buyerId, versionParticipants, reimbursementEvents)
+      : { obligations: [] };
+    const overallStatus = deriveOverallReimbursementStatus(p.mode, p.status, obligations);
+    const yourObligation = p.mode === 'pilot'
+      ? buildGuestObligationView(guest.participantId, obligations, reimbursementEvents)
+      : null;
+    const rawSnapshot = await readRecipientSnapshot(client, 'proposal', p.id, p.versionId);
+    const recipientSnapshot = rawSnapshot
+      ? {
+          id: rawSnapshot.id,
+          recipientDisplayName: rawSnapshot.recipientDisplayName,
+          methods: rawSnapshot.methods,
+          createdAt: rawSnapshot.createdAt,
+        }
+      : null;
 
-    const ownReportedCents = ownSettlementsRes.rows.reduce((sum, r) => sum + Number(r.amountCents), 0);
+    const ownReportedCents = yourObligation
+      ? yourObligation.reportedCents
+      : ownSettlements.reduce((sum, r) => sum + r.amountCents, 0);
     const ownShareCents = ownPart?.amountCents === null || ownPart?.amountCents === undefined ? null : Number(ownPart.amountCents);
     const canReportExternal =
       ownPart !== null
@@ -215,19 +273,25 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
         statusLabel: p.mode === 'sandbox'
           ? 'Simulated sandbox (no real funds)'
           : 'Self-reported (unverified — not bank-verified)',
+        overallConfirmationLabel: overallConfirmationLabel(overallStatus),
         warning: settlementWarning(p.mode),
+        bankVerified: false as const,
         nonBuyerRequiredCents,
         yourReportedCents: ownReportedCents,
-        yourRemainingCents: ownShareCents === null ? 0 : Math.max(0, ownShareCents - ownReportedCents),
-        yourReports: ownSettlementsRes.rows.map(r => ({
+        yourRemainingCents: yourObligation
+          ? yourObligation.outstandingCents
+          : (ownShareCents === null ? 0 : Math.max(0, ownShareCents - ownReportedCents)),
+        yourReports: ownSettlements.map(r => ({
           id: r.id,
-          amountCents: Number(r.amountCents),
+          amountCents: r.amountCents,
           status: r.status,
           isSimulated: r.isSimulated,
           verified: r.verified,
           reference: r.reference,
-          createdAt: toIso(r.createdAt),
+          createdAt: r.createdAt,
         })),
+        yourObligation,
+        recipientSnapshot,
       },
     };
   }
@@ -659,13 +723,27 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
     }
   });
 
-  // Guest reports their OWN external reimbursement into the shared #14 `settlement` table.
-  // Self-reported and unverified — never implies bank verification or moves money.
-  app.post('/api/guest/settlement/external', async (request, reply) => {
+  async function handleGuestExternalReport(
+    request: FastifyRequest,
+    reply: import('fastify').FastifyReply,
+    input: {
+      expectedVersion: number;
+      payerParticipantId?: string;
+      amountCents: number;
+      method?: ReimbursementMethod;
+      reference?: string;
+      occurredAt?: string;
+      note?: string;
+      idempotencyKey: string;
+    },
+    actionName: 'guest_external_settlement' | 'guest_reimbursement_report',
+  ) {
     const guest = await requireProposalGuest(request);
     if (!guest) return reply.code(401).send({ error: 'Guest session required' });
-    const input = externalSettlementSchema.safeParse(request.body);
-    if (!input.success) return reply.code(400).send({ error: 'Invalid external payment report' });
+
+    if (input.payerParticipantId && input.payerParticipantId !== guest.participantId) {
+      return reply.code(403).send({ error: 'Guests can only report their own reimbursement obligation' });
+    }
 
     const client = await pool.connect();
     try {
@@ -703,7 +781,7 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
         await client.query('ROLLBACK');
         return reply.code(403).send({ error: 'Participant required' });
       }
-      if (prop.currentVersion !== input.data.expectedVersion) {
+      if (prop.currentVersion !== input.expectedVersion) {
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Proposal version changed' });
       }
@@ -721,12 +799,15 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
       }
 
       const requestHash = hashIdempotencyPayload({
-        action: 'guest_external_settlement',
+        action: actionName,
         proposalId: prop.id,
         versionId: curVer.id,
         participantId: guest.participantId,
-        amountCents: input.data.amountCents,
-        reference: input.data.reference,
+        amountCents: input.amountCents,
+        method: input.method ?? null,
+        reference: input.reference ?? null,
+        occurredAt: input.occurredAt ?? null,
+        note: input.note ?? null,
       });
 
       const existingKey = await client.query<{
@@ -736,7 +817,7 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
         requestHash: string;
       }>(
         'SELECT "proposalId", "versionId", "createdByParticipantId", "requestHash" FROM "settlement" WHERE "idempotencyKey" = $1',
-        [input.data.idempotencyKey],
+        [input.idempotencyKey],
       );
       if (existingKey.rowCount === 1) {
         const rec = existingKey.rows[0];
@@ -754,6 +835,14 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
         return reply.code(200).send(view);
       }
 
+      const existingEvent = await findSettlementEventByKey(client, input.idempotencyKey);
+      if (existingEvent) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Idempotency key was already used with a different request payload' });
+      }
+
+      const snapshot = await readRecipientSnapshot(client, 'proposal', prop.id, curVer.id);
+      const settlementId = randomUUID();
       await client.query(
         `INSERT INTO "settlement" (
           id, "proposalId", "versionId", "purchaseRecordId", mode, "recipientId",
@@ -763,19 +852,39 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
         )
         VALUES ($1, $2, $3, $4, 'pilot', $5, NULL, $6, $7, $8, $9, 'USD', 'self_reported_unverified', false, false, $10, NULL, $11)`,
         [
-          randomUUID(),
+          settlementId,
           prop.id,
           curVer.id,
           purchaseRes.rows[0].id,
           curVer.buyerId,
           guest.participantId,
-          input.data.idempotencyKey,
+          input.idempotencyKey,
           requestHash,
-          input.data.amountCents,
-          input.data.reference,
+          input.amountCents,
+          input.reference ?? null,
           guest.participantId,
         ],
       );
+      await insertSettlementEvent(client, {
+        proposalId: prop.id,
+        versionId: curVer.id,
+        settlementId,
+        recipientSnapshotId: snapshot?.id ?? null,
+        payerParticipantId: guest.participantId,
+        recipientUserId: curVer.buyerId,
+        eventType: 'reported',
+        attribution: 'participant_reported',
+        direction: 'memo',
+        amountCents: input.amountCents,
+        method: input.method ?? null,
+        reference: input.reference ?? null,
+        note: input.note ?? null,
+        occurredAt: input.occurredAt ?? null,
+        actorUserId: null,
+        actorParticipantId: guest.participantId,
+        idempotencyKey: input.idempotencyKey,
+        requestHash,
+      });
       await client.query(
         `UPDATE "proposal"
          SET status = 'EXTERNAL_SETTLEMENT_REPORTED', "settledAt" = COALESCE("settledAt", clock_timestamp())
@@ -791,9 +900,200 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
         environment: 'pilot',
         isSimulated: false,
         details: JSON.stringify({
+          idempotencyKey: input.idempotencyKey,
+          recipientSnapshotId: snapshot?.id ?? null,
+          method: input.method ?? null,
+          amountCents: input.amountCents,
+          verified: false,
+          bankVerified: false,
+          isSimulated: false,
+        }),
+      });
+      const view = await loadGuestProposalView(client, guest);
+      await client.query('COMMIT');
+      return reply.code(201).send(view);
+    } catch (error) {
+      await client.query('ROLLBACK');
+      if (typeof error === 'object' && error !== null && 'code' in error && (error as { code?: string }).code === '23505') {
+        return reply.code(409).send({ error: 'Settlement conflict or duplicate idempotency key' });
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  // Guest reports their OWN external reimbursement into the shared #14 `settlement` table.
+  // Self-reported and unverified — never implies bank verification or moves money.
+  app.post('/api/guest/settlement/external', async (request, reply) => {
+    const input = externalSettlementSchema.safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: 'Invalid external payment report' });
+    return handleGuestExternalReport(request, reply, input.data, 'guest_external_settlement');
+  });
+
+  // Structured M7 guest reimbursement report/resubmission (own obligation only).
+  app.post('/api/guest/settlement/report', async (request, reply) => {
+    const input = reportReimbursementSchema.safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: 'Invalid reimbursement report' });
+    return handleGuestExternalReport(request, reply, input.data, 'guest_reimbursement_report');
+  });
+
+  // Guest requests a manual refund for their own confirmed obligation.
+  app.post('/api/guest/settlement/refund-request', async (request, reply) => {
+    const guest = await requireProposalGuest(request);
+    if (!guest) return reply.code(401).send({ error: 'Guest session required' });
+    const input = requestRefundSchema.safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: 'Invalid refund request' });
+    if (input.data.payerParticipantId && input.data.payerParticipantId !== guest.participantId) {
+      return reply.code(403).send({ error: 'Guests can only request a refund for their own obligation' });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const propRes = await client.query<{ id: string; status: string; mode: string | null; currentVersion: number }>(
+        'SELECT id, status, mode, "currentVersion" FROM "proposal" WHERE id = $1 FOR UPDATE',
+        [guest.subjectId],
+      );
+      if (propRes.rowCount !== 1) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      const prop = propRes.rows[0];
+
+      const tpRes = await client.query<{ status: string }>(
+        'SELECT status FROM "transaction_participant" WHERE id = $1 AND kind = \'guest\' FOR UPDATE',
+        [guest.participantId],
+      );
+      const sessRes = await client.query(
+        'SELECT id FROM "guest_session" WHERE id = $1 AND "participantId" = $2 AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp() FOR SHARE',
+        [guest.sessionId, guest.participantId],
+      );
+      if (tpRes.rowCount !== 1 || !['invited', 'active'].includes(tpRes.rows[0].status) || sessRes.rowCount !== 1) {
+        await client.query('ROLLBACK');
+        return reply.code(401).send({ error: 'Guest session required' });
+      }
+      if (prop.currentVersion !== input.data.expectedVersion) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Proposal version changed' });
+      }
+      const curVerRes = await client.query<{ id: string; buyerId: string | null }>(
+        'SELECT id, "buyerId" FROM "proposal_version" WHERE "proposalId" = $1 AND version = $2',
+        [prop.id, prop.currentVersion],
+      );
+      const curVer = curVerRes.rows[0];
+      const versionParticipants = await loadVersionParticipants(client, curVer.id);
+      if (!versionParticipants.some(p => p.participantId === guest.participantId)) {
+        await client.query('ROLLBACK');
+        return reply.code(403).send({ error: 'Participant required' });
+      }
+      const purchaseRes = await client.query<{ id: string; mode: string }>(
+        'SELECT id, mode FROM "purchase_record" WHERE "proposalId" = $1 AND "versionId" = $2',
+        [prop.id, curVer.id],
+      );
+      if (!curVer.buyerId || purchaseRes.rowCount !== 1 || purchaseRes.rows[0].mode !== 'pilot') {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Refund requests require a pilot purchased proposal' });
+      }
+      if (!['PURCHASE_REPORTED', 'EXTERNAL_SETTLEMENT_REPORTED'].includes(prop.status)) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Refund requests are not available in current proposal status' });
+      }
+
+      const requestHash = hashIdempotencyPayload({
+        action: 'guest_refund_request',
+        proposalId: prop.id,
+        versionId: curVer.id,
+        participantId: guest.participantId,
+        amountCents: input.data.amountCents,
+        note: input.data.note,
+      });
+
+      const existingEvent = await findSettlementEventByKey(client, input.data.idempotencyKey);
+      if (existingEvent) {
+        if (
+          existingEvent.proposalId !== prop.id
+          || existingEvent.versionId !== curVer.id
+          || existingEvent.actorParticipantId !== guest.participantId
+          || existingEvent.requestHash !== requestHash
+        ) {
+          await client.query('ROLLBACK');
+          return reply.code(409).send({ error: 'Idempotency key was already used with a different request payload' });
+        }
+        const view = await loadGuestProposalView(client, guest);
+        await client.query('COMMIT');
+        return reply.code(200).send(view);
+      }
+
+      const legacyRes = await client.query<{
+        id: string;
+        proposalId: string;
+        versionId: string;
+        purchaseRecordId: string;
+        mode: 'pilot';
+        recipientId: string;
+        payerId: string | null;
+        payerParticipantId: string | null;
+        amountCents: number;
+        currency: 'USD';
+        status: 'self_reported_unverified';
+        isSimulated: boolean;
+        verified: boolean;
+        reference: string | null;
+        createdBy: string | null;
+        createdByParticipantId: string | null;
+        createdAt: Date | string;
+      }>(
+        `SELECT id, "proposalId", "versionId", "purchaseRecordId", mode, "recipientId",
+                "payerId", "payerParticipantId", "amountCents", currency, status,
+                "isSimulated", verified, reference, "createdBy", "createdByParticipantId", "createdAt"
+         FROM "settlement"
+         WHERE "proposalId" = $1 AND "versionId" = $2 AND mode = 'pilot'
+         ORDER BY seq ASC`,
+        [prop.id, curVer.id],
+      );
+      const events = await readReimbursementEvents(
+        client,
+        prop.id,
+        curVer.id,
+        legacyRes.rows.map(r => ({ ...r, amountCents: Number(r.amountCents), createdAt: toIso(r.createdAt)! })),
+        versionParticipants,
+      );
+      const { obligations } = buildObligationsAndTotals(curVer.buyerId, versionParticipants, events);
+      const own = obligations.find(o => o.participantId === guest.participantId);
+      if (input.data.amountCents > (own?.netConfirmedCents ?? 0)) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Refund request cannot exceed net confirmed amount' });
+      }
+
+      const snapshot = await readRecipientSnapshot(client, 'proposal', prop.id, curVer.id);
+      await insertSettlementEvent(client, {
+        proposalId: prop.id,
+        versionId: curVer.id,
+        recipientSnapshotId: snapshot?.id ?? null,
+        payerParticipantId: guest.participantId,
+        recipientUserId: curVer.buyerId,
+        eventType: 'refund_requested',
+        attribution: 'participant_refund_requested',
+        direction: 'memo',
+        amountCents: input.data.amountCents,
+        note: input.data.note,
+        actorUserId: null,
+        actorParticipantId: guest.participantId,
+        idempotencyKey: input.data.idempotencyKey,
+        requestHash,
+      });
+      await recordAuditEvent(client, {
+        proposalId: prop.id,
+        versionId: curVer.id,
+        actorId: null,
+        actorParticipantId: guest.participantId,
+        action: 'guest.settlement_refund_requested',
+        environment: 'pilot',
+        isSimulated: false,
+        details: JSON.stringify({
           idempotencyKey: input.data.idempotencyKey,
+          recipientSnapshotId: snapshot?.id ?? null,
           amountCents: input.data.amountCents,
           verified: false,
+          bankVerified: false,
           isSimulated: false,
         }),
       });

@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { CheckoutSummary } from '../shared/checkout.js';
-import type { SettlementSummary } from '../shared/settlement.js';
+import { PAYOUT_METHOD_LABELS, PAYOUT_NOT_VERIFIED_NOTICE, formatPayoutHandle } from '../shared/payout.js';
+import {
+  REIMBURSEMENT_METHODS,
+  REIMBURSEMENT_METHOD_LABELS,
+  obligationStatusLabel,
+  type ObligationStatus,
+  type ReimbursementMethod,
+  type ReimbursementObligationView,
+  type SettlementSummary,
+} from '../shared/settlement.js';
 import { formatDollars, parseDollarCents } from './DiscoveryPanel.js';
 import { createLatestOnly } from './latest.js';
 import { useRevalidate } from './revalidate.js';
@@ -53,6 +62,23 @@ async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
   return body;
 }
 
+function obligationPillClass(status: ObligationStatus): string {
+  switch (status) {
+    case 'CONFIRMED':
+      return 'cp-status-pill cp-status-confirmed';
+    case 'DISPUTED':
+      return 'cp-status-pill cp-status-disputed';
+    case 'REPORTED':
+      return 'cp-status-pill cp-status-reported';
+    case 'PARTIAL':
+      return 'cp-status-pill cp-status-partial';
+    case 'REFUND_REQUESTED':
+      return 'cp-status-pill cp-status-refund_requested';
+    default:
+      return 'cp-status-pill';
+  }
+}
+
 export function CheckoutAndSettlementPanel({
   proposalId,
   proposalStatus,
@@ -82,6 +108,13 @@ export function CheckoutAndSettlementPanel({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [priceChangedCents, setPriceChangedCents] = useState<number | null>(null);
+  const [reportMethod, setReportMethod] = useState<ReimbursementMethod>('venmo');
+  const [reportAmount, setReportAmount] = useState('');
+  const [reportRef, setReportRef] = useState('');
+  const [reportNote, setReportNote] = useState('');
+  const [refundReqAmount, setRefundReqAmount] = useState('');
+  const [refundReqNote, setRefundReqNote] = useState('');
+  const [buyerDrafts, setBuyerDrafts] = useState<Record<string, { amount: string; note: string; method: ReimbursementMethod; reference: string }>>({});
   const latest = useRef(createLatestOnly());
   const scope = [proposalId, proposalVersion, proposalStatus, visible].join(':');
   const committedScope = useRef<string | null>(null);
@@ -99,6 +132,10 @@ export function CheckoutAndSettlementPanel({
   const keyFor = (slot: string) => {
     if (!keys.current[slot]) keys.current[slot] = makeKey();
     return keys.current[slot];
+  };
+
+  const clearKey = (slot: string) => {
+    delete keys.current[slot];
   };
 
   const loadAll = useCallback(async () => {
@@ -129,8 +166,8 @@ export function CheckoutAndSettlementPanel({
 
   const refreshCheckout = useCallback(async () => {
     try { await loadAll(); }
-    catch (error) {
-      if (committedScope.current === scope) setLoadError(error instanceof Error ? error.message : 'Could not load checkout state.');
+    catch (err) {
+      if (committedScope.current === scope) setLoadError(err instanceof Error ? err.message : 'Could not load checkout state.');
     }
   }, [loadAll, scope]);
 
@@ -149,6 +186,27 @@ export function CheckoutAndSettlementPanel({
   const nameOf = (id: string | null) => (id ? (members.find(m => m.id === id)?.name ?? id) : 'Not selected');
   const isBuyer = !!checkout?.buyerId && checkout.buyerId === userId;
   const activeMode = checkout?.mode ?? (proposalStatus === 'READY_FOR_CHECKOUT' ? 'sandbox' : 'pilot');
+  const ownObligation: ReimbursementObligationView | null =
+    settlement?.obligations?.find(o => o.userId === userId) ?? null;
+
+  const draftFor = (participantId: string, fallbackCents: number) =>
+    buyerDrafts[participantId] ?? {
+      amount: formatDollars(fallbackCents),
+      note: '',
+      method: 'venmo' as ReimbursementMethod,
+      reference: '',
+    };
+
+  const updateDraft = (
+    participantId: string,
+    fallbackCents: number,
+    patch: Partial<{ amount: string; note: string; method: ReimbursementMethod; reference: string }>,
+  ) => {
+    setBuyerDrafts(prev => ({
+      ...prev,
+      [participantId]: { ...draftFor(participantId, fallbackCents), ...patch },
+    }));
+  };
 
   async function runAction(slot: string, task: (idempotencyKey: string) => Promise<void>) {
     latest.current.invalidate();
@@ -157,6 +215,7 @@ export function CheckoutAndSettlementPanel({
     setNotice('');
     try {
       await task(keyFor(slot));
+      clearKey(slot);
       await onStatusChange?.();
       await refreshCheckout();
     } catch (e) {
@@ -187,11 +246,11 @@ export function CheckoutAndSettlementPanel({
     });
   }
 
-  function readAmount(value: FormDataEntryValue | null) {
+  function readAmount(value: FormDataEntryValue | string | null) {
     try {
       return parseDollarCents(value);
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Enter a valid USD amount.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Enter a valid USD amount.');
       return null;
     }
   }
@@ -257,22 +316,158 @@ export function CheckoutAndSettlementPanel({
 
   async function reportExternal(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const amountCents = readAmount(form.get('extAmount'));
+    const amountCents = readAmount(reportAmount);
     if (amountCents === null) return;
     if (amountCents <= 0) {
       setError('Enter a positive USD amount.');
       return;
     }
-    const reference = String(form.get('extRef') ?? '').trim();
-    await runAction(`ext-${proposalVersion}-${amountCents}-${reference}`, async idempotencyKey => {
-      await fetchJson(`/api/proposals/${proposalId}/settlement/external`, {
+    const reference = reportRef.trim() || undefined;
+    const note = reportNote.trim() || undefined;
+    const slot = JSON.stringify(['report', proposalVersion, amountCents, reportMethod, reference ?? '', note ?? '']);
+    await runAction(slot, async idempotencyKey => {
+      await fetchJson(`/api/proposals/${proposalId}/settlement/report`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ expectedVersion: proposalVersion, amountCents, reference, idempotencyKey }),
+        body: JSON.stringify({
+          expectedVersion: proposalVersion,
+          amountCents,
+          method: reportMethod,
+          reference,
+          note,
+          idempotencyKey,
+        }),
       });
-      setNotice('External reimbursement self-reported (unverified).');
+      setReportAmount('');
+      setReportRef('');
+      setReportNote('');
+      setNotice('External reimbursement self-reported (unverified — not bank-verified).');
     });
+  }
+
+  async function submitRefundRequest(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const amountCents = readAmount(refundReqAmount);
+    if (amountCents === null || amountCents <= 0) {
+      setError('Enter a positive USD refund amount.');
+      return;
+    }
+    const note = refundReqNote.trim();
+    if (!note) {
+      setError('Enter a reason for the refund request.');
+      return;
+    }
+    const slot = JSON.stringify(['refund-req', proposalVersion, amountCents, note]);
+    await runAction(slot, async idempotencyKey => {
+      await fetchJson(`/api/proposals/${proposalId}/settlement/refund-request`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ expectedVersion: proposalVersion, amountCents, note, idempotencyKey }),
+      });
+      setRefundReqAmount('');
+      setRefundReqNote('');
+      setNotice('Manual refund request submitted.');
+    });
+  }
+
+  async function buyerAction(
+    obligation: ReimbursementObligationView,
+    action: 'confirm' | 'dispute' | 'record' | 'refund',
+  ) {
+    const fallbackCents = action === 'refund'
+      ? Math.max(0, obligation.netConfirmedCents)
+      : Math.max(0, obligation.outstandingCents || obligation.reportedCents || obligation.owedCents);
+    const draft = draftFor(obligation.participantId, fallbackCents);
+    const reference = draft.reference.trim() || undefined;
+    const note = draft.note.trim();
+
+    if (action === 'dispute') {
+      if (!note) {
+        setError('Enter a dispute reason (up to 500 characters).');
+        return;
+      }
+      const slot = JSON.stringify(['dispute', proposalVersion, obligation.participantId, note]);
+      await runAction(slot, async idempotencyKey => {
+        await fetchJson(`/api/proposals/${proposalId}/settlement/dispute`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            expectedVersion: proposalVersion,
+            payerParticipantId: obligation.participantId,
+            note,
+            idempotencyKey,
+          }),
+        });
+        updateDraft(obligation.participantId, fallbackCents, { note: '' });
+        setNotice(`Marked ${obligation.displayName}'s reimbursement as disputed.`);
+      });
+      return;
+    }
+
+    const amountCents = readAmount(draft.amount);
+    if (amountCents === null || amountCents <= 0) {
+      setError('Enter a positive USD amount.');
+      return;
+    }
+
+    if (action === 'confirm') {
+      const slot = JSON.stringify(['confirm', proposalVersion, obligation.participantId, amountCents, draft.method, reference ?? '', note]);
+      await runAction(slot, async idempotencyKey => {
+        await fetchJson(`/api/proposals/${proposalId}/settlement/confirm`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            expectedVersion: proposalVersion,
+            payerParticipantId: obligation.participantId,
+            confirmedAmountCents: amountCents,
+            method: draft.method,
+            reference,
+            note: note || undefined,
+            idempotencyKey,
+          }),
+        });
+        updateDraft(obligation.participantId, fallbackCents, { note: '', reference: '' });
+        setNotice(`Confirmed $${formatDollars(amountCents)} received from ${obligation.displayName} (recipient-confirmed, not bank-verified).`);
+      });
+    } else if (action === 'record') {
+      const slot = JSON.stringify(['record', proposalVersion, obligation.participantId, amountCents, draft.method, reference ?? '', note]);
+      await runAction(slot, async idempotencyKey => {
+        await fetchJson(`/api/proposals/${proposalId}/settlement/record`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            expectedVersion: proposalVersion,
+            payerParticipantId: obligation.participantId,
+            amountCents,
+            method: draft.method,
+            reference,
+            note: note || undefined,
+            idempotencyKey,
+          }),
+        });
+        updateDraft(obligation.participantId, fallbackCents, { note: '', reference: '' });
+        setNotice(`Recorded $${formatDollars(amountCents)} directly as recipient-recorded for ${obligation.displayName}.`);
+      });
+    } else {
+      const slot = JSON.stringify(['refund', proposalVersion, obligation.participantId, amountCents, draft.method, reference ?? '', note]);
+      await runAction(slot, async idempotencyKey => {
+        await fetchJson(`/api/proposals/${proposalId}/settlement/refund`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            expectedVersion: proposalVersion,
+            payerParticipantId: obligation.participantId,
+            amountCents,
+            method: draft.method,
+            reference,
+            note: note || undefined,
+            idempotencyKey,
+          }),
+        });
+        updateDraft(obligation.participantId, fallbackCents, { note: '', reference: '' });
+        setNotice(`Recorded manual refund of $${formatDollars(amountCents)} to ${obligation.displayName}.`);
+      });
+    }
   }
 
   return (
@@ -400,7 +595,28 @@ export function CheckoutAndSettlementPanel({
 
         {settlement && (settlement.status === 'PURCHASE_RECORDED' || settlement.status === 'PURCHASE_REPORTED' || settlement.status === 'SETTLED' || settlement.status === 'EXTERNAL_SETTLEMENT_REPORTED') && (
           <div className="cp-form">
-            <p className="prompt-label">Settlement ({settlement.mode === 'sandbox' ? 'Simulated' : 'External — UNVERIFIED'})</p>
+            <div className="cp-header">
+              <p className="prompt-label">Settlement ({settlement.mode === 'sandbox' ? 'Simulated' : 'External — NOT bank-verified'})</p>
+              {settlement.mode === 'pilot' && settlement.confirmationLabel && (
+                <span className="cp-status-pill">{settlement.confirmationLabel}</span>
+              )}
+            </div>
+
+            {settlement.mode === 'pilot' && settlement.recipientSnapshot && (
+              <div className="cp-snapshot-box" aria-label="Recipient payout snapshot">
+                <strong>Pay {settlement.recipientSnapshot.recipientDisplayName}</strong>
+                <span>{PAYOUT_NOT_VERIFIED_NOTICE} · Opening a link never marks a payment complete.</span>
+                <ul className="cp-list">
+                  {settlement.recipientSnapshot.methods.map((m, idx) => (
+                    <li key={`${m.method}-${m.handle}-${idx}`} className="cp-list-item">
+                      <span>{PAYOUT_METHOD_LABELS[m.method]}{m.label ? ` (${m.label})` : ''}</span>
+                      <span>{formatPayoutHandle(m.method, m.handle)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             <dl className="cp-meta-grid">
               <div className="cp-meta-item">
                 <dt>Non-buyer total</dt>
@@ -409,9 +625,33 @@ export function CheckoutAndSettlementPanel({
               <div className="cp-meta-item">
                 <dt>{settlement.mode === 'sandbox' ? 'Simulated settled' : 'Self-reported'}</dt>
                 <dd>
-                  {`$${formatDollars(settlement.mode === 'sandbox' ? settlement.sandboxSettledCents : settlement.externalReportedCents)}`}
+                  {`$${formatDollars(settlement.mode === 'sandbox' ? settlement.sandboxSettledCents : (settlement.totals?.reportedCents ?? settlement.externalReportedCents))}`}
                 </dd>
               </div>
+              {settlement.mode === 'pilot' && settlement.totals && (
+                <>
+                  <div className="cp-meta-item">
+                    <dt>Net confirmed</dt>
+                    <dd>${formatDollars(settlement.totals.netConfirmedCents)}</dd>
+                  </div>
+                  <div className="cp-meta-item">
+                    <dt>Outstanding</dt>
+                    <dd>${formatDollars(settlement.totals.outstandingCents)}</dd>
+                  </div>
+                  {settlement.totals.refundedCents > 0 && (
+                    <div className="cp-meta-item">
+                      <dt>Refunded</dt>
+                      <dd>${formatDollars(settlement.totals.refundedCents)}</dd>
+                    </div>
+                  )}
+                  {settlement.totals.overpaidCents > 0 && (
+                    <div className="cp-meta-item">
+                      <dt>Overpaid</dt>
+                      <dd>${formatDollars(settlement.totals.overpaidCents)}</dd>
+                    </div>
+                  )}
+                </>
+              )}
             </dl>
 
             {isBuyer && settlement.status === 'PURCHASE_RECORDED' && settlement.mode === 'sandbox' && (
@@ -422,20 +662,211 @@ export function CheckoutAndSettlementPanel({
               </div>
             )}
 
+            {settlement.mode === 'pilot' && settlement.obligations && settlement.obligations.length > 0 && (
+              <div className="cp-obligations" aria-label="Reimbursement obligations">
+                {settlement.obligations.map(obligation => {
+                  const fallbackCents = Math.max(0, obligation.outstandingCents || obligation.reportedCents || obligation.owedCents);
+                  const draft = draftFor(obligation.participantId, fallbackCents);
+                  return (
+                    <div key={obligation.participantId} className="cp-obligation-card">
+                      <div className="cp-obligation-head">
+                        <div className="cp-obligation-title">
+                          <span>{obligation.displayName}</span>
+                          {obligation.kind === 'guest' && <span className="cp-status-pill">Guest</span>}
+                        </div>
+                        <span className={obligationPillClass(obligation.status)}>
+                          {obligationStatusLabel(obligation.status)}
+                        </span>
+                      </div>
+                      <p className="cp-event-note">
+                        {`Owed $${formatDollars(obligation.owedCents)} · Reported $${formatDollars(obligation.reportedCents)} · Confirmed $${formatDollars(obligation.netConfirmedCents)} · Outstanding $${formatDollars(obligation.outstandingCents)}`}
+                        {obligation.refundedCents > 0 ? ` · Refunded $${formatDollars(obligation.refundedCents)}` : ''}
+                        {obligation.overpaidCents > 0 ? ` · Overpaid $${formatDollars(obligation.overpaidCents)}` : ''}
+                      </p>
+                      {obligation.disputeNote && (
+                        <p className="cp-error" role="status">Dispute note: {obligation.disputeNote}</p>
+                      )}
+                      {obligation.refundRequestNote && (
+                        <p className="cp-event-note" role="status">Refund request: {obligation.refundRequestNote}</p>
+                      )}
+                      {isBuyer && (
+                        <div className="cp-form">
+                          <div className="cp-inline-controls">
+                            <label>
+                              Amount ($)
+                              <input
+                                inputMode="decimal"
+                                value={draft.amount}
+                                onChange={e => updateDraft(obligation.participantId, fallbackCents, { amount: e.target.value })}
+                              />
+                            </label>
+                            <label>
+                              Method
+                              <select
+                                value={draft.method}
+                                onChange={e => updateDraft(obligation.participantId, fallbackCents, { method: e.target.value as ReimbursementMethod })}
+                              >
+                                {REIMBURSEMENT_METHODS.map(method => (
+                                  <option key={method} value={method}>{REIMBURSEMENT_METHOD_LABELS[method]}</option>
+                                ))}
+                              </select>
+                            </label>
+                            <label>
+                              Reference
+                              <input
+                                maxLength={200}
+                                value={draft.reference}
+                                onChange={e => updateDraft(obligation.participantId, fallbackCents, { reference: e.target.value })}
+                                placeholder="Optional ref"
+                              />
+                            </label>
+                          </div>
+                          <label className="block">
+                            Note / dispute reason (optional unless disputing)
+                            <input
+                              maxLength={500}
+                              value={draft.note}
+                              onChange={e => updateDraft(obligation.participantId, fallbackCents, { note: e.target.value })}
+                              placeholder="Required when disputing"
+                            />
+                          </label>
+                          <div className="cp-actions">
+                            <button
+                              type="button"
+                              className="ink-button-small"
+                              disabled={busy}
+                              onClick={() => void buyerAction(obligation, 'confirm')}
+                            >
+                              Confirm received
+                            </button>
+                            <button
+                              type="button"
+                              className="ghost-button"
+                              disabled={busy}
+                              onClick={() => void buyerAction(obligation, 'record')}
+                            >
+                              Record observed payment
+                            </button>
+                            <button
+                              type="button"
+                              className="ghost-button"
+                              disabled={busy}
+                              onClick={() => void buyerAction(obligation, 'dispute')}
+                            >
+                              Dispute
+                            </button>
+                            {obligation.netConfirmedCents > 0 && (
+                              <button
+                                type="button"
+                                className="ghost-button"
+                                disabled={busy}
+                                onClick={() => void buyerAction(obligation, 'refund')}
+                              >
+                                Record manual refund
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             {isParticipant && !isBuyer && settlement.mode === 'pilot' && ['PURCHASE_REPORTED', 'EXTERNAL_SETTLEMENT_REPORTED'].includes(settlement.status) && (
               <form className="cp-form" onSubmit={e => void reportExternal(e)}>
+                <div className="cp-header">
+                  <p className="prompt-label">Report your payment</p>
+                  <span className="cp-status-pill">Self-reported · Unverified</span>
+                </div>
+                <div className="cp-inline-controls">
+                  <label>
+                    External reimbursement amount ($)
+                    <input
+                      name="extAmount"
+                      inputMode="decimal"
+                      value={reportAmount}
+                      onChange={e => setReportAmount(e.target.value)}
+                      required
+                      placeholder={ownObligation ? formatDollars(ownObligation.outstandingCents || ownObligation.owedCents) : '25.00'}
+                    />
+                  </label>
+                  <label>
+                    Method
+                    <select value={reportMethod} onChange={e => setReportMethod(e.target.value as ReimbursementMethod)}>
+                      {REIMBURSEMENT_METHODS.map(method => (
+                        <option key={method} value={method}>{REIMBURSEMENT_METHOD_LABELS[method]}</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
                 <label className="block">
-                  External reimbursement amount ($)
-                  <input name="extAmount" inputMode="decimal" required placeholder="25.00" />
+                  External payment reference (optional)
+                  <input
+                    name="extRef"
+                    maxLength={200}
+                    value={reportRef}
+                    onChange={e => setReportRef(e.target.value)}
+                    placeholder="Venmo / cash ref"
+                  />
                 </label>
                 <label className="block">
-                  External payment reference
-                  <input name="extRef" maxLength={200} required placeholder="Venmo / cash note" />
+                  Note (optional)
+                  <input
+                    name="extNote"
+                    maxLength={500}
+                    value={reportNote}
+                    onChange={e => setReportNote(e.target.value)}
+                    placeholder="Optional note for the buyer"
+                  />
                 </label>
                 <button className="ghost-button" disabled={busy}>
                   Report external reimbursement (unverified)
                 </button>
               </form>
+            )}
+
+            {isParticipant && !isBuyer && settlement.mode === 'pilot' && ownObligation && ownObligation.netConfirmedCents > 0 && (
+              <form className="cp-form" onSubmit={e => void submitRefundRequest(e)}>
+                <p className="prompt-label">Request manual refund</p>
+                <div className="cp-inline-controls">
+                  <label>
+                    Refund amount ($)
+                    <input
+                      inputMode="decimal"
+                      value={refundReqAmount}
+                      onChange={e => setRefundReqAmount(e.target.value)}
+                      placeholder={formatDollars(ownObligation.netConfirmedCents)}
+                      required
+                    />
+                  </label>
+                  <label>
+                    Reason
+                    <input
+                      maxLength={500}
+                      value={refundReqNote}
+                      onChange={e => setRefundReqNote(e.target.value)}
+                      placeholder="Overpaid or cancelled"
+                      required
+                    />
+                  </label>
+                </div>
+                <button className="ghost-button" disabled={busy}>Request refund</button>
+              </form>
+            )}
+
+            {settlement.mode === 'pilot' && settlement.events && settlement.events.length > 0 && (
+              <ul className="cp-list" aria-label="Reimbursement timeline">
+                {settlement.events.map(ev => (
+                  <li key={ev.id} className="cp-list-item">
+                    <span>
+                      {ev.eventType} ({ev.attribution}){ev.method ? ` · ${REIMBURSEMENT_METHOD_LABELS[ev.method]}` : ''}{ev.reference ? ` · ${ev.reference}` : ''}{ev.note ? ` · ${ev.note}` : ''}
+                    </span>
+                    <strong>${formatDollars(ev.amountCents)}</strong>
+                  </li>
+                ))}
+              </ul>
             )}
 
             {settlement.settlements.length > 0 && (
