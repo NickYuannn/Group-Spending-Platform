@@ -1,0 +1,270 @@
+import { describe, expect, it } from 'vitest';
+import { MAX_CENTS } from '../shared/allocation.js';
+import {
+  computeEstimatedTotalCents,
+  computeSplitPreview,
+  reconcileGroupMembers,
+  validateProductUrl,
+  type ProposalFormMember,
+} from './ProposalForm.js';
+
+const members: ProposalFormMember[] = [
+  { id: 'c-carol', name: 'Carol' },
+  { id: 'a-alice', name: 'Alice' },
+  { id: 'b-bob', name: 'Bob' },
+];
+
+describe('computeEstimatedTotalCents', () => {
+  it('returns null when all breakdown fields are empty', () => {
+    expect(computeEstimatedTotalCents('', ' ', '')).toEqual({
+      totalCents: null,
+      priceCents: null,
+      shippingCents: null,
+      taxCents: null,
+      hasAnyPart: false,
+      valid: true,
+      error: null,
+    });
+  });
+
+  it('sums item price, shipping, and tax in exact integer cents without float drift', () => {
+    expect(computeEstimatedTotalCents('0.10', '0.20', '0.07')).toEqual({
+      totalCents: 37,
+      priceCents: 10,
+      shippingCents: 20,
+      taxCents: 7,
+      hasAnyPart: true,
+      valid: true,
+      error: null,
+    });
+    expect(computeEstimatedTotalCents('89.99', '5.01', '7.20')).toEqual({
+      totalCents: 10220,
+      priceCents: 8999,
+      shippingCents: 501,
+      taxCents: 720,
+      hasAnyPart: true,
+      valid: true,
+      error: null,
+    });
+    expect(computeEstimatedTotalCents('25.5', '', '')).toMatchObject({
+      totalCents: 2550,
+      priceCents: 2550,
+      shippingCents: null,
+      taxCents: null,
+      valid: true,
+      error: null,
+    });
+  });
+
+  it('rejects negative, fractional-cent, malformed, and overflowing inputs', () => {
+    expect(computeEstimatedTotalCents('-5.00', '0', '0')).toMatchObject({
+      totalCents: null,
+      valid: false,
+      error: expect.stringContaining('Item price:'),
+    });
+    expect(computeEstimatedTotalCents('10.00', '1.234', '0')).toMatchObject({
+      totalCents: null,
+      valid: false,
+      error: expect.stringContaining('Shipping:'),
+    });
+    expect(computeEstimatedTotalCents('10.00', '0', '1e2')).toMatchObject({
+      totalCents: null,
+      valid: false,
+      error: expect.stringContaining('Tax:'),
+    });
+    expect(computeEstimatedTotalCents(String(MAX_CENTS / 100), '0.01', '0')).toMatchObject({
+      totalCents: null,
+      valid: false,
+      error: expect.stringContaining('exceeds the maximum'),
+    });
+  });
+});
+
+describe('computeSplitPreview', () => {
+  it('allocates uneven equal splits with remainder cent indicators in canonical ID order', () => {
+    const preview = computeSplitPreview({
+      totalText: '100.00',
+      mode: 'equal',
+      customUnit: 'amount',
+      participants: members,
+      shareValues: {},
+      percentValues: {},
+    });
+    expect(preview.status).toBe('ready');
+    expect(preview.totalCents).toBe(10000);
+    expect(preview.remainderCents).toBe(1);
+    expect(preview.shares).toEqual([
+      { userId: 'a-alice', name: 'Alice', amountCents: 3334, hasRemainderCent: true },
+      { userId: 'b-bob', name: 'Bob', amountCents: 3333, hasRemainderCent: false },
+      { userId: 'c-carol', name: 'Carol', amountCents: 3333, hasRemainderCent: false },
+    ]);
+    expect(preview.message).toContain('1¢ remainder');
+  });
+
+  it('flags empty totals, zero totals, invalid totals, and zero selected participants', () => {
+    expect(computeSplitPreview({
+      totalText: '',
+      mode: 'equal',
+      customUnit: 'amount',
+      participants: members,
+      shareValues: {},
+      percentValues: {},
+    }).status).toBe('empty-total');
+
+    const zeroPreview = computeSplitPreview({
+      totalText: '0.00',
+      mode: 'equal',
+      customUnit: 'amount',
+      participants: members,
+      shareValues: {},
+      percentValues: {},
+    });
+    expect(zeroPreview.status).toBe('zero-total');
+    expect(zeroPreview.shares.every(share => share.amountCents === 0)).toBe(true);
+
+    expect(computeSplitPreview({
+      totalText: '-12.00',
+      mode: 'equal',
+      customUnit: 'amount',
+      participants: members,
+      shareValues: {},
+      percentValues: {},
+    }).status).toBe('invalid-total');
+
+    expect(computeSplitPreview({
+      totalText: '10.00',
+      mode: 'equal',
+      customUnit: 'amount',
+      participants: [],
+      shareValues: {},
+      percentValues: {},
+    })).toMatchObject({
+      status: 'no-participants',
+      unallocatedCents: 1000,
+    });
+
+    expect(computeSplitPreview({
+      totalText: '50.00',
+      mode: 'equal',
+      customUnit: 'amount',
+      participants: members,
+      shareValues: {},
+      percentValues: {},
+      breakdownError: 'Shipping: Enter a nonnegative dollar amount with at most two decimal places.',
+    })).toMatchObject({
+      status: 'invalid-total',
+      message: expect.stringContaining('Shipping:'),
+    });
+  });
+
+  it('reports under-allocated, over-allocated, balanced, and invalid custom splits', () => {
+    const under = computeSplitPreview({
+      totalText: '100.00',
+      mode: 'custom',
+      customUnit: 'amount',
+      participants: members,
+      shareValues: { 'a-alice': '30.00', 'b-bob': '30.00', 'c-carol': '25.00' },
+      percentValues: {},
+    });
+    expect(under).toMatchObject({
+      status: 'under-allocated',
+      allocatedCents: 8500,
+      unallocatedCents: 1500,
+      message: expect.stringContaining('$15.00 remaining'),
+    });
+
+    const over = computeSplitPreview({
+      totalText: '100.00',
+      mode: 'custom',
+      customUnit: 'amount',
+      participants: members,
+      shareValues: { 'a-alice': '40.00', 'b-bob': '40.00', 'c-carol': '30.00' },
+      percentValues: {},
+    });
+    expect(over).toMatchObject({
+      status: 'over-allocated',
+      allocatedCents: 11000,
+      unallocatedCents: -1000,
+      message: expect.stringContaining('exceed total by $10.00'),
+    });
+
+    const balanced = computeSplitPreview({
+      totalText: '100.00',
+      mode: 'custom',
+      customUnit: 'amount',
+      participants: members,
+      shareValues: { 'a-alice': '33.34', 'b-bob': '33.33', 'c-carol': '33.33' },
+      percentValues: {},
+    });
+    expect(balanced).toMatchObject({
+      status: 'ready',
+      allocatedCents: 10000,
+      unallocatedCents: 0,
+    });
+
+    const badPercent = computeSplitPreview({
+      totalText: '100.00',
+      mode: 'custom',
+      customUnit: 'percent',
+      participants: members,
+      shareValues: { 'a-alice': '30.00', 'b-bob': '30.00', 'c-carol': '30.00' },
+      percentValues: { 'a-alice': '30', 'b-bob': '30', 'c-carol': '30' },
+    });
+    expect(badPercent).toMatchObject({
+      status: 'invalid-custom',
+      message: expect.stringContaining('90%'),
+    });
+
+    const missingShare = computeSplitPreview({
+      totalText: '100.00',
+      mode: 'custom',
+      customUnit: 'amount',
+      participants: members,
+      shareValues: { 'a-alice': '50.00', 'b-bob': '50.00', 'c-carol': '' },
+      percentValues: {},
+    });
+    expect(missingShare.status).toBe('invalid-custom');
+  });
+});
+
+describe('reconcileGroupMembers', () => {
+  it('resets selected participants on group switch so members from another group never carry over', () => {
+    const nextGroupMembers = [
+      { id: 'x-dana', name: 'Dana' },
+      { id: 'y-eli', name: 'Eli' },
+    ];
+    expect(reconcileGroupMembers('group-1', 'group-2', ['a-alice', 'b-bob'], nextGroupMembers))
+      .toEqual(['x-dana', 'y-eli']);
+  });
+
+  it('removes departed members within the same group without re-adding intentionally unchecked ones', () => {
+    const remainingMembers = [
+      { id: 'a-alice', name: 'Alice' },
+      { id: 'c-carol', name: 'Carol' },
+    ];
+    expect(reconcileGroupMembers('group-1', 'group-1', ['a-alice', 'b-bob'], remainingMembers))
+      .toEqual(['a-alice']);
+    expect(reconcileGroupMembers('group-1', 'group-1', [], remainingMembers)).toEqual([]);
+  });
+});
+
+describe('validateProductUrl', () => {
+  it('allows empty optional links and rejects empty links when required for revision', () => {
+    expect(validateProductUrl('')).toBeNull();
+    expect(validateProductUrl('   ', false)).toBeNull();
+    expect(validateProductUrl('', true)).toContain('required');
+  });
+
+  it('accepts valid http and https product links', () => {
+    expect(validateProductUrl('https://merchant.example/item/123')).toBeNull();
+    expect(validateProductUrl('http://merchant.example/item/123')).toBeNull();
+  });
+
+  it('rejects non-HTTP(S) schemes, credentials, malformed URLs, and oversized links', () => {
+    expect(validateProductUrl('javascript:alert(1)')).toContain('http:// or https://');
+    expect(validateProductUrl('ftp://merchant.example/item')).toContain('http:// or https://');
+    expect(validateProductUrl('https://user:pass@merchant.example/item')).toContain('credentials');
+    expect(validateProductUrl('not-a-url')).toContain('valid HTTP(S)');
+    expect(validateProductUrl(`https://merchant.example/${'a'.repeat(2050)}`)).toContain('2048');
+  });
+});

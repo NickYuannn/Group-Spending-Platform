@@ -1145,3 +1145,343 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
 .guest-settlement-form label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
 .guest-settlement-form input,
 .guest-settlement-form select { width: 100%; min-width: 0; box-sizing: border-box; }
+
+/* Compact manual proposal form & live split preview (#114) */
+.proposal-form-card {
+  display: grid;
+  gap: 8px;
+  padding: 12px 16px;
+  min-width: 0;
+}
+.proposal-form-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.proposal-form-guidance {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+.proposal-discovery-toggle {
+  min-height: 28px;
+  padding: 2px 0;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.proposal-form-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(240px, 1fr);
+  align-items: start;
+  gap: 16px;
+  min-width: 0;
+}
+.proposal-form-fields {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.proposal-row-title-merchant {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+.proposal-row-costs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+.proposal-row-totals {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+.proposal-field {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.proposal-optional {
+  color: var(--muted);
+  font-weight: 500;
+}
+.proposal-form-card input:not([type="checkbox"]),
+.proposal-form-card select,
+.proposal-form-card textarea {
+  min-height: 34px;
+  margin-top: 0;
+  padding: 5px 10px;
+  font-size: 13.5px;
+}
+.proposal-form-card textarea {
+  min-height: 44px;
+  resize: vertical;
+}
+.proposal-inline-error,
+.proposal-inline-note {
+  margin: -2px 0 0;
+  font-size: 12.5px;
+}
+.proposal-row-participants {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(150px, 1fr);
+  align-items: start;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.proposal-participants-fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.proposal-participants-fieldset legend {
+  margin-bottom: 4px;
+}
+.proposal-participant-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.participant-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  max-width: 100%;
+  padding: 2px 9px 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.participant-chip.is-selected {
+  border-color: var(--blue);
+  background: var(--blue-soft);
+  font-weight: 600;
+}
+.participant-chip-avatar {
+  width: 22px;
+  height: 22px;
+  font-size: 11px;
+}
+.participant-chip-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.proposal-split-controls {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.proposal-custom-panel {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+}
+.proposal-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding-top: 2px;
+}
+.proposal-form-actions .ink-button {
+  min-height: 40px;
+  padding: 8px 18px;
+  font-size: 13.5px;
+}
+.proposal-split-preview {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  position: sticky;
+  top: 16px;
+}
+.proposal-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.proposal-preview-mode {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+.proposal-preview-total {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.proposal-preview-total-label {
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.proposal-preview-total-value {
+  color: var(--ink);
+  font-size: 22px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.proposal-preview-breakdown {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.proposal-preview-breakdown dt {
+  color: var(--muted);
+}
+.proposal-preview-breakdown dd {
+  margin: 1px 0 0;
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.proposal-preview-merchant {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.proposal-preview-status {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.proposal-preview-status.is-ready {
+  color: var(--approved);
+  font-weight: 600;
+}
+.proposal-preview-status.is-muted {
+  color: var(--muted);
+}
+.proposal-preview-status.is-warn {
+  color: var(--danger);
+  font-weight: 600;
+}
+.proposal-preview-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.proposal-preview-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+.proposal-preview-row.is-unallocated {
+  border-style: dashed;
+  background: transparent;
+  color: var(--muted);
+}
+.proposal-preview-person {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.proposal-preview-avatar {
+  width: 24px;
+  height: 24px;
+  font-size: 11px;
+}
+.proposal-preview-name {
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.proposal-remainder-badge {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-size: 10px;
+  font-weight: 700;
+  vertical-align: middle;
+}
+.proposal-preview-amount {
+  flex-shrink: 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.proposal-preview-disclaimer {
+  margin: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+@media (max-width: 900px) {
+  .proposal-form-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .proposal-split-preview {
+    position: static;
+  }
+}
+@media (max-width: 640px) {
+  .proposal-form-card {
+    padding: 14px;
+  }
+  .proposal-form-card input:not([type="checkbox"]),
+  .proposal-form-card select {
+    min-height: 40px;
+  }
+  .participant-chip {
+    min-height: 36px;
+  }
+  .proposal-row-title-merchant,
+  .proposal-row-costs,
+  .proposal-row-totals,
+  .proposal-row-participants {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+>>>>>>> 4485bd9 (Improve manual purchase form with compact layout and live split preview (#114))
