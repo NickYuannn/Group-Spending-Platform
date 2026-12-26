@@ -244,6 +244,35 @@ export function GuestInvitesPanel({
     }
   }
 
+  async function includeInSplit(guest: GuestSlot) {
+    if (!data) return;
+    setBusy(true);
+    setError('');
+    setStatusMessage('');
+    try {
+      const res = await fetch(`/api/proposals/${proposalId}/guests/${guest.participantId}/assign`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ expectedVersion: data.proposal.currentVersion }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(typeof body.error === 'string' ? body.error : 'Could not include guest in split.');
+        await load();
+        return;
+      }
+      setStatusMessage(`Included ${guest.displayName} in version ${body.version} (equal split).`);
+      await load();
+      if (onProposalUpdated) {
+        onProposalUpdated();
+      }
+    } catch {
+      setError('Could not include guest in split.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function confirmRemoveGuest(guest: GuestSlot) {
     if (!data) return;
     setBusy(true);
@@ -445,9 +474,11 @@ export function GuestInvitesPanel({
         <p className="prompt-muted" role="status">{statusMessage}</p>
       )}
 
-      {data && data.guests.length > 0 && (
+      {data && (() => {
+        const visibleGuests = data.guests.filter(g => g.status !== 'removed');
+        return visibleGuests.length > 0 && (
         <ul className="guest-slots-list" aria-label="Guest participants">
-          {data.guests.map(g => {
+          {visibleGuests.map(g => {
             const isActiveGuest = g.status === 'invited' || g.status === 'active';
             const canRevokeInvite = isActiveGuest && g.invitation && !g.invitation.redeemedAt && !g.invitation.revokedAt && !g.invitation.expired;
             const paymentLabel = paymentStateLabel(g);
@@ -527,6 +558,16 @@ export function GuestInvitesPanel({
                 )}
 
                 <div className="guest-slot-actions">
+                  {isActiveGuest && !g.currentVersionAllocation.included && data.canInvite && !data.proposal.isLocked && (
+                    <button
+                      type="button"
+                      className="ink-button-small"
+                      disabled={busy}
+                      onClick={() => void includeInSplit(g)}
+                    >
+                      Include in split
+                    </button>
+                  )}
                   {g.canEditDisplayName && !isEditing && (
                     <button
                       type="button"
@@ -597,7 +638,8 @@ export function GuestInvitesPanel({
             );
           })}
         </ul>
-      )}
+        );
+      })()}
 
       <div className="guest-preview-controls">
         <span className="prompt-muted">
