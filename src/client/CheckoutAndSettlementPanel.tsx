@@ -12,6 +12,7 @@ import {
 } from '../shared/settlement.js';
 import { formatDollars, parseDollarCents } from './DiscoveryPanel.js';
 import { createLatestOnly } from './latest.js';
+import { PaymentLinksPanel } from './PaymentLinksPanel.js';
 import { useRevalidate } from './revalidate.js';
 import './checkoutPanel.css';
 
@@ -128,6 +129,7 @@ export function CheckoutAndSettlementPanel({
   }, [scope]);
 
   const keys = useRef<Record<string, string>>({});
+  const reportAmountInputRef = useRef<HTMLInputElement | null>(null);
 
   const keyFor = (slot: string) => {
     if (!keys.current[slot]) keys.current[slot] = makeKey();
@@ -602,7 +604,7 @@ export function CheckoutAndSettlementPanel({
               )}
             </div>
 
-            {settlement.mode === 'pilot' && settlement.recipientSnapshot && (
+            {settlement.mode === 'pilot' && settlement.recipientSnapshot && (!isParticipant || isBuyer) && (
               <div className="cp-snapshot-box" aria-label="Recipient payout snapshot">
                 <strong>Pay {settlement.recipientSnapshot.recipientDisplayName}</strong>
                 <span>{PAYOUT_NOT_VERIFIED_NOTICE} · Opening a link never marks a payment complete.</span>
@@ -774,6 +776,27 @@ export function CheckoutAndSettlementPanel({
               </div>
             )}
 
+            {isParticipant && !isBuyer && settlement.mode === 'pilot' && (
+              <PaymentLinksPanel
+                proposalStatus={settlement.status}
+                obligationStatus={ownObligation?.status ?? null}
+                outstandingCents={ownObligation?.outstandingCents ?? 0}
+                isStaleVersion={settlement.version !== proposalVersion}
+                snapshot={settlement.recipientSnapshot ?? null}
+                onFocusReportForm={
+                  ['PURCHASE_REPORTED', 'EXTERNAL_SETTLEMENT_REPORTED'].includes(settlement.status)
+                    ? () => {
+                      if (!reportAmount.trim() && ownObligation && ownObligation.outstandingCents > 0) {
+                        setReportAmount(formatDollars(ownObligation.outstandingCents));
+                      }
+                      reportAmountInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      reportAmountInputRef.current?.focus();
+                    }
+                    : undefined
+                }
+              />
+            )}
+
             {isParticipant && !isBuyer && settlement.mode === 'pilot' && ['PURCHASE_REPORTED', 'EXTERNAL_SETTLEMENT_REPORTED'].includes(settlement.status) && (
               <form className="cp-form" onSubmit={e => void reportExternal(e)}>
                 <div className="cp-header">
@@ -784,6 +807,7 @@ export function CheckoutAndSettlementPanel({
                   <label>
                     External reimbursement amount ($)
                     <input
+                      ref={reportAmountInputRef}
                       name="extAmount"
                       inputMode="decimal"
                       value={reportAmount}
