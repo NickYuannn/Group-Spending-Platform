@@ -89,6 +89,7 @@ type GeneratedLink = {
   label: string;
   url: string;
   kind: 'guest' | 'preview';
+  participantId?: string;
 };
 
 function formatCents(cents: number): string {
@@ -295,6 +296,10 @@ export function GuestInvitesPanel({
         setEditingId(null);
         setEditName('');
       }
+      if (generated?.participantId === guest.participantId) {
+        setGenerated(null);
+        setCopied('idle');
+      }
       setStatusMessage(
         body.createdRevision
           ? `Removed ${guest.displayName}. Created version ${body.version}; remaining participants must re-consent.`
@@ -346,7 +351,7 @@ export function GuestInvitesPanel({
         setError(typeof body.error === 'string' ? body.error : 'Could not issue recovery link.');
         return;
       }
-      setGenerated({ label: `Recovery link for ${displayName}`, url: String(body.link), kind: 'guest' });
+      setGenerated({ label: `Recovery link for ${displayName}`, url: String(body.link), kind: 'guest', participantId });
       await load();
     } catch {
       setError('Could not issue recovery link.');
@@ -419,6 +424,40 @@ export function GuestInvitesPanel({
     }
   }
 
+  function renderGeneratedLinkBox(link: GeneratedLink) {
+    return (
+      <div className="generated-link-box" role="status">
+        <p className="generated-link-label">
+          {link.label} — copy now; this secret link will not be shown again.
+        </p>
+        <div className="generated-link-row">
+          <input
+            type="text"
+            readOnly
+            value={link.url}
+            aria-label={link.label}
+            onFocus={e => e.currentTarget.select()}
+          />
+          <button type="button" className="ghost-button" onClick={() => void copyUrl(link.url)}>
+            {copied === 'copied' ? 'Copied' : 'Copy link'}
+          </button>
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => { setGenerated(null); setCopied('idle'); }}
+          >
+            Dismiss
+          </button>
+        </div>
+        {copied === 'failed' && (
+          <p className="prompt-muted" role="status">
+            Could not copy automatically — select the link above and copy manually.
+          </p>
+        )}
+      </div>
+    );
+  }
+
   return (
     <section className="guest-invites-panel" aria-labelledby="guest-invites-heading">
       <div className="guest-panel-header">
@@ -445,30 +484,7 @@ export function GuestInvitesPanel({
         </form>
       )}
 
-      {generated && (
-        <div className="generated-link-box" role="status">
-          <p className="generated-link-label">
-            {generated.label} — copy now; this secret link will not be shown again.
-          </p>
-          <div className="generated-link-row">
-            <input
-              type="text"
-              readOnly
-              value={generated.url}
-              aria-label={generated.label}
-              onFocus={e => e.currentTarget.select()}
-            />
-            <button type="button" className="ghost-button" onClick={() => void copyUrl(generated.url)}>
-              {copied === 'copied' ? 'Copied' : 'Copy link'}
-            </button>
-          </div>
-          {copied === 'failed' && (
-            <p className="prompt-muted" role="status">
-              Could not copy automatically — select the link above and copy manually.
-            </p>
-          )}
-        </div>
-      )}
+      {generated && !generated.participantId && renderGeneratedLinkBox(generated)}
 
       {statusMessage && (
         <p className="prompt-muted" role="status">{statusMessage}</p>
@@ -495,6 +511,8 @@ export function GuestInvitesPanel({
                   )}
                   {paymentLabel && <span className="guest-kind-tag">{paymentLabel}</span>}
                 </div>
+
+                {generated?.participantId === g.participantId && renderGeneratedLinkBox(generated)}
 
                 {g.hasAnyDecision && (
                   <p className="prompt-muted">

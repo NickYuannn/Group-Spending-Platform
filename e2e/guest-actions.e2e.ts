@@ -97,15 +97,34 @@ test('signed-out guest approves a mixed proposal on mobile and reports an extern
     await guest.getByRole('button', { name: 'Offer my share' }).click();
     await expect(guest.getByText(/Counteroffer of \$40\.00 submitted\./)).toBeVisible();
 
-    await guest.getByRole('button', { name: 'Approve version 4' }).click();
-    await expect(guest.getByText(/Approved version 4\./)).toBeVisible();
+    // Organizer accepts the guest's lower counteroffer -> v5 shows $10.00 Missing/Unallocated in the pie chart and banner.
+    await organizer.reload();
+    await organizer.getByRole('button', { name: 'Dinner Crew', exact: true }).click();
+    await organizer.getByRole('button', { name: 'Portable Grill', exact: true }).click();
+    await expect(organizer.getByRole('button', { name: 'Accept counteroffer ($40.00)', exact: true })).toBeVisible();
+    await organizer.getByRole('button', { name: 'Accept counteroffer ($40.00)', exact: true }).click();
+    await expect(organizer.getByText(/\$10\.00 unallocated/)).toBeVisible();
+    const breakdown = organizer.getByRole('list', { name: 'Split breakdown' });
+    await expect(breakdown.getByText('Unallocated')).toBeVisible();
+    await expect(breakdown.getByText('Missing')).toBeVisible();
+    await expect(breakdown.getByText('$10.00')).toBeVisible();
+
+    // Organizer picks up the missing $10.00 -> v6 is fully allocated ($60 / $40).
+    await organizer.getByRole('button', { name: 'Pick up remaining ($10.00)' }).click();
+    await expect(organizer.getByText(/\$10\.00 unallocated/)).toHaveCount(0);
+
+    // Guest refreshes to version 6 and approves at $40.00.
+    await expect(guest.getByRole('button', { name: 'Approve version 6' })).toBeVisible({ timeout: 10_000 });
+    await expect(guest.getByText('Your share').locator('..')).toContainText('$40.00');
+    await guest.getByRole('button', { name: 'Approve version 6' }).click();
+    await expect(guest.getByText(/Approved version 6\./)).toBeVisible();
 
     // Buyer also approves -> unanimously APPROVED -> opens pilot checkout & confirms purchase.
-    expect((await organizer.request.post(`${baseURL}/api/proposals/${proposalId}/approve`, { headers: { origin: baseURL! }, data: { expectedVersion: 4 } })).status()).toBe(200);
-    expect((await organizer.request.post(`${baseURL}/api/proposals/${proposalId}/checkout/open`, { headers: { origin: baseURL! }, data: { expectedVersion: 4, mode: 'pilot', idempotencyKey: `open-${Date.now()}` } })).status()).toBe(200);
-    expect((await organizer.request.post(`${baseURL}/api/proposals/${proposalId}/checkout/confirm`, { headers: { origin: baseURL! }, data: { expectedVersion: 4, mode: 'pilot', finalTotalCents: 10000, receiptReference: 'E2E-GRILL', idempotencyKey: `conf-${Date.now()}` } })).status()).toBe(201);
+    expect((await organizer.request.post(`${baseURL}/api/proposals/${proposalId}/approve`, { headers: { origin: baseURL! }, data: { expectedVersion: 6 } })).status()).toBe(200);
+    expect((await organizer.request.post(`${baseURL}/api/proposals/${proposalId}/checkout/open`, { headers: { origin: baseURL! }, data: { expectedVersion: 6, mode: 'pilot', idempotencyKey: `open-${Date.now()}` } })).status()).toBe(200);
+    expect((await organizer.request.post(`${baseURL}/api/proposals/${proposalId}/checkout/confirm`, { headers: { origin: baseURL! }, data: { expectedVersion: 6, mode: 'pilot', finalTotalCents: 10000, receiptReference: 'E2E-GRILL', idempotencyKey: `conf-${Date.now()}` } })).status()).toBe(201);
 
-    // Guest reloads (reopening after external payment) and reports $50.00 as self-reported (unverified).
+    // Guest reloads (reopening after external payment) and reports $40.00 as self-reported (unverified).
     await guest.reload();
     await expect(guest.getByRole('heading', { name: 'Report external payment' })).toBeVisible();
     await guest.getByLabel('Payment reference').fill('Venmo memo #93');

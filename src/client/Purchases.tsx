@@ -388,23 +388,44 @@ export function Purchases({
                 )}
               </li>;
             })}
-            {(version.guestParticipants ?? []).map(g => (
-              <li key={`guest:${g.participantId}`} className="willingness-row">
-                <div className="person-identity">
-                  <span className="member-avatar" aria-hidden="true">{Array.from(g.displayName.trim())[0]?.toLocaleUpperCase() ?? 'G'}</span>
-                  <div>
-                    <p className="person-name">
-                      {g.displayName}: {g.amountCents == null ? 'Pending' : `$${dollars(g.amountCents)}`}
-                    </p>
-                    <p className={g.approved ? 'status-approved' : 'prompt-muted'}>
-                      {g.approved ? '· Approved' : '· Awaiting approval'}
-                      {g.responses.map((r, i) => <span key={i}> · {r.type}{r.amountCents != null ? ` $${dollars(r.amountCents)}` : ''}</span>)}
-                    </p>
+            {(version.guestParticipants ?? []).map(g => {
+              const counteroffer = [...g.responses].reverse().find(r => r.type === 'counteroffer' && r.amountCents !== null);
+              const canAcceptCounteroffer = Boolean(
+                counteroffer
+                && detail.proposal.groupOwnerId === userId
+                && !proposalLocked
+                && ['NEGOTIATING', 'APPROVED'].includes(detail.proposal.status),
+              );
+              return (
+                <li key={`guest:${g.participantId}`} className="willingness-row">
+                  <div className="person-identity">
+                    <span className="member-avatar" aria-hidden="true">{Array.from(g.displayName.trim())[0]?.toLocaleUpperCase() ?? 'G'}</span>
+                    <div>
+                      <p className="person-name">
+                        {g.displayName}: {g.amountCents == null ? 'Pending' : `$${dollars(g.amountCents)}`}
+                      </p>
+                      <p className={g.approved ? 'status-approved' : 'prompt-muted'}>
+                        {g.approved ? '· Approved' : '· Awaiting approval'}
+                        {g.responses.map((r, i) => <span key={i}> · {r.type}{r.amountCents != null ? ` $${dollars(r.amountCents)}` : ''}</span>)}
+                      </p>
+                    </div>
                   </div>
-                </div>
-                <span className="guest-kind-tag">Guest</span>
-              </li>
-            ))}
+                  <div className="row-actions">
+                    {canAcceptCounteroffer && counteroffer && (
+                      <button
+                        type="button"
+                        className="ghost-button"
+                        disabled={busy}
+                        onClick={() => void mutate('accept-counteroffer', { participantId: g.participantId })}
+                      >
+                        Accept counteroffer (${dollars(counteroffer.amountCents)})
+                      </button>
+                    )}
+                    <span className="guest-kind-tag">Guest</span>
+                  </div>
+                </li>
+              );
+            })}
           </ul>
           {!version.buyerId && detail.proposal.status !== 'DRAFT' && <p className="prompt-muted">Revise this proposal to select a buyer before approving.</p>}
         </div>
