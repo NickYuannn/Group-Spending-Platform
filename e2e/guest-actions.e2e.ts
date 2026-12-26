@@ -66,8 +66,18 @@ test('signed-out guest approves a mixed proposal on mobile and reports an extern
     await organizer.getByRole('button', { name: 'Create guest link' }).click();
     const guestLink = await organizer.getByLabel('Guest link for Taylor').inputValue();
 
+    // Join before the organizer assigns the guest, matching an invite link already open in another browser.
+    await guest.goto(guestLink);
+    await guest.getByRole('button', { name: 'Join as guest' }).click();
+    await expect(guest.getByRole('heading', { name: 'Portable Grill' })).toBeVisible();
+    await expect(guest.getByText('You have not been assigned a share on version 3 yet. Ask the organizer to include you in the split.')).toBeVisible();
+
     await organizer.getByRole('button', { name: 'Include in split' }).click();
     await expect(organizer.getByText(/Included Taylor in version 4/)).toBeVisible();
+    await expect(organizer.getByText('Taylor (Guest)', { exact: true })).toBeVisible();
+    await expect(organizer.locator('.willingness-list').getByText('Taylor: $50.00')).toBeVisible();
+    await expect(guest.getByText('You have not been assigned a share on version 3 yet. Ask the organizer to include you in the split.')).toHaveCount(0, { timeout: 10_000 });
+    await expect(guest.getByText('Your share').locator('..')).toContainText('$50.00');
 
     // Also verify creating and removing an uncommitted guest completely removes them from the UI list.
     await organizer.getByLabel('Guest name').fill('Temporary Guest');
@@ -77,10 +87,7 @@ test('signed-out guest approves a mixed proposal on mobile and reports an extern
     await organizer.getByRole('button', { name: 'Confirm remove' }).click();
     await expect(organizer.getByRole('list', { name: 'Guest participants' }).getByText('Temporary Guest')).toHaveCount(0);
 
-    // Signed-out guest joins, submits counteroffer, then approves exact version 4.
-    await guest.goto(guestLink);
-    await guest.getByRole('button', { name: 'Join as guest' }).click();
-    await expect(guest.getByRole('heading', { name: 'Portable Grill' })).toBeVisible();
+    // The already-open guest link refreshes to version 4 and unlocks actions.
     await expect(guest.getByRole('button', { name: 'Approve version 4' })).toBeVisible();
 
     const overflow = await guest.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

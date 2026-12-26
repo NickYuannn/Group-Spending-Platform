@@ -247,6 +247,15 @@ export function GuestInvitePage({
     }
   }
 
+  async function refreshTransaction() {
+    try {
+      const res = await fetch('/api/guest/transaction');
+      if (res.ok) setTransaction(await res.json() as ScopedTransaction);
+    } catch {
+      // GuestActionControls keeps its own retrying proposal view refresh.
+    }
+  }
+
   if (transaction) {
     return (
       <main className="guest-page">
@@ -292,14 +301,8 @@ export function GuestInvitePage({
           <GuestActionControls
             onSessionLost={() => { setTransaction(null); onDone(); }}
             onActionState={hasAction => { if (hasAction) setHasCompletedAction(true); }}
-            onProposalChanged={() => {
-              setHasCompletedAction(true);
-              void fetch('/api/guest/transaction')
-                .then(async res => {
-                  if (res.ok) setTransaction(await res.json() as ScopedTransaction);
-                })
-                .catch(() => {});
-            }}
+            onProposalChanged={() => { setHasCompletedAction(true); void refreshTransaction(); }}
+            onViewUpdated={() => { void refreshTransaction(); }}
           />
           <GuestConversionCard
             hasCompletedAction={hasCompletedAction}

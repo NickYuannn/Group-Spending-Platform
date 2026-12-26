@@ -53,10 +53,12 @@ type GuestProposalView = {
 export function GuestActionControls({
   onSessionLost,
   onProposalChanged,
+  onViewUpdated,
   onActionState,
 }: {
   onSessionLost: () => void;
   onProposalChanged?: () => void;
+  onViewUpdated?: () => void;
   onActionState?: (hasAction: boolean) => void;
 }) {
   const [view, setView] = useState<GuestProposalView | null>(null);
@@ -67,6 +69,9 @@ export function GuestActionControls({
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
   const latest = useRef(createLatestOnly());
+  const observedVersion = useRef<number | null>(null);
+  const onViewUpdatedRef = useRef(onViewUpdated);
+  onViewUpdatedRef.current = onViewUpdated;
   const reportDraftKey = useRef<{ signature: string; key: string } | null>(null);
   const prefilledAmountRef = useRef(false);
 
@@ -87,6 +92,11 @@ export function GuestActionControls({
       return;
     }
     setView(outcome.data);
+    const previousVersion = observedVersion.current;
+    observedVersion.current = outcome.data.currentVersion;
+    if (previousVersion !== null && previousVersion !== outcome.data.currentVersion) {
+      onViewUpdatedRef.current?.();
+    }
     if (outcome.data.yourParticipant.decision !== null || outcome.data.settlement.yourReports.length > 0) {
       onActionState?.(true);
     }
@@ -99,7 +109,18 @@ export function GuestActionControls({
   useEffect(() => {
     const runner = latest.current;
     void load().catch(() => setError('Unable to connect. Please try again.'));
-    return () => { runner.invalidate(); };
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void load().catch(() => setError('Unable to connect. Please try again.'));
+      }
+    };
+    const timer = window.setInterval(refreshWhenVisible, 2_000);
+    window.addEventListener('focus', refreshWhenVisible);
+    return () => {
+      runner.invalidate();
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refreshWhenVisible);
+    };
   }, [load]);
 
   async function postAction(url: string, body: unknown, successMessage: string): Promise<boolean> {

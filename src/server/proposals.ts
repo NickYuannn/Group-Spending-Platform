@@ -171,6 +171,21 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       COALESCE((SELECT json_agg(json_build_object('userId', d."userId")) FROM "proposal_decision" d WHERE d."versionId" = v.id AND d.type = 'approve' AND d."userId" IS NOT NULL), '[]'::json) AS approvals,
       COALESCE((SELECT json_agg(json_build_object('userId', d."userId", 'type', d.type, 'amountCents', d."amountCents")) FROM "proposal_decision" d WHERE d."versionId" = v.id AND d.type <> 'approve' AND d."userId" IS NOT NULL), '[]'::json) AS responses,
       ARRAY(SELECT pp."userId" FROM "proposal_participant" pp WHERE pp."versionId" = v.id AND pp."userId" IS NOT NULL ORDER BY pp."userId" COLLATE "C") AS "participantIds",
+      COALESCE((
+        SELECT json_agg(
+          json_build_object(
+            'participantId', tp.id,
+            'displayName', tp."displayName",
+            'amountCents', pp."amountCents",
+            'approved', EXISTS (SELECT 1 FROM "proposal_decision" d WHERE d."versionId" = v.id AND d."participantId" = tp.id AND d.type = 'approve'),
+            'responses', COALESCE((SELECT json_agg(json_build_object('type', d.type, 'amountCents', d."amountCents") ORDER BY d."createdAt", d."participantId") FROM "proposal_decision" d WHERE d."versionId" = v.id AND d."participantId" = tp.id AND d.type <> 'approve'), '[]'::json)
+          )
+          ORDER BY tp.id COLLATE "C"
+        )
+        FROM "proposal_participant" pp
+        JOIN "transaction_participant" tp ON tp.id = pp."participantId"
+        WHERE pp."versionId" = v.id AND pp."userId" IS NULL
+      ), '[]'::json) AS "guestParticipants",
       COALESCE((SELECT sum(pp."amountCents")::int FROM "proposal_participant" pp WHERE pp."versionId" = v.id), 0) AS "totalAllocatedCents",
       CASE WHEN v."allocationMode" IS NULL THEN NULL ELSE json_build_object('mode', v."allocationMode", 'shares',
         (SELECT json_agg(json_build_object('userId', pp."userId", 'amountCents', pp."amountCents") ORDER BY pp."userId" COLLATE "C")
