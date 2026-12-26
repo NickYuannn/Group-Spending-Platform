@@ -93,6 +93,29 @@ test('organizer creates guest and preview links; signed-out guest joins on mobil
     } finally {
       await otherContext.close();
     }
+
+    // Dismiss the active top-level preview link box cleanly.
+    await organizer.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(previewInput).toHaveCount(0);
+
+    // Recovery link renders inline inside that guest's row below their name (not above the list) and can be dismissed.
+    const jordanRow = organizer.locator('.guest-slot-row').filter({ hasText: 'Jordan' });
+    await jordanRow.getByRole('button', { name: 'Recovery link' }).click();
+    const recoveryInput = jordanRow.getByLabel(/Recovery link for Jordan/);
+    await expect(recoveryInput).toBeVisible();
+    await expect(organizer.locator('.guest-invites-panel > .generated-link-box')).toHaveCount(0);
+    const nameBox = await jordanRow.locator('.guest-slot-name').boundingBox();
+    const recoveryBox = await jordanRow.locator('.generated-link-box').boundingBox();
+    expect(nameBox).not.toBeNull();
+    expect(recoveryBox).not.toBeNull();
+    expect(recoveryBox!.y).toBeGreaterThan(nameBox!.y + nameBox!.height - 1);
+
+    const orgRecoveryOverflow = await organizer.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(orgRecoveryOverflow).toBeLessThanOrEqual(0);
+
+    await jordanRow.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(recoveryInput).toHaveCount(0);
+    await expect(jordanRow.locator('.generated-link-box')).toHaveCount(0);
   } finally {
     await organizerContext.close();
     await guestContext.close();
