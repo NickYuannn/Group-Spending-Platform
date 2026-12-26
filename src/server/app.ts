@@ -4,6 +4,7 @@ import { healthResponseSchema } from '../shared/contracts.js';
 import type { Auth } from './auth.js';
 import type { Pool } from 'pg';
 import { registerGroups } from './groups.js';
+import { registerGroupInvites } from './groupInvites.js';
 import { registerProposals } from './proposals.js';
 import { registerFunding, type FundingOptions } from './funding.js';
 import { registerCheckout } from './checkout.js';
@@ -46,7 +47,7 @@ export function buildApp(auth?: Auth, baseURL = 'http://localhost:5173', pool?: 
       if (!session) return reply.code(401).send({ error: 'Unauthorized' });
       return { id: session.user.id, name: session.user.name, email: session.user.email };
     });
-    if (pool) { registerGroups(app, auth, pool, baseURL); registerProposals(app, auth, pool, baseURL, discovery); registerGuests(app, auth, pool, baseURL); registerGuestActions(app, auth, pool, baseURL); registerGuestManagement(app, auth, pool, baseURL); registerGuestConversion(app, auth, pool, baseURL); registerFunding(app, auth, pool, baseURL, fundingOptions); registerCheckout(app, auth, pool, baseURL, affiliateOptions?.programs); registerAffiliate(app, auth, pool, baseURL, affiliateOptions); registerSettlement(app, auth, pool, baseURL); registerAnalytics(app, auth, pool); registerSocial(app, auth, pool, baseURL); }
+    if (pool) { registerGroups(app, auth, pool, baseURL); registerGroupInvites(app, auth, pool, baseURL); registerProposals(app, auth, pool, baseURL, discovery); registerGuests(app, auth, pool, baseURL); registerGuestActions(app, auth, pool, baseURL); registerGuestManagement(app, auth, pool, baseURL); registerGuestConversion(app, auth, pool, baseURL); registerFunding(app, auth, pool, baseURL, fundingOptions); registerCheckout(app, auth, pool, baseURL, affiliateOptions?.programs); registerAffiliate(app, auth, pool, baseURL, affiliateOptions); registerSettlement(app, auth, pool, baseURL); registerAnalytics(app, auth, pool); registerSocial(app, auth, pool, baseURL); }
   }
   return app;
 }

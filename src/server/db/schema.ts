@@ -48,6 +48,64 @@ export const invitation = pgTable('invitation', {
   acceptedBy: text('acceptedBy').references(() => user.id),
 }, table => [index('invitation_group_idx').on(table.groupId)]);
 
+export const privateGroupInvite = pgTable('private_group_invite', {
+  id: text('id').primaryKey(),
+  groupId: text('groupId').notNull().references(() => group.id, { onDelete: 'cascade' }),
+  tokenHash: text('tokenHash').notNull().unique(),
+  mode: text('mode').notNull(),
+  codeHash: text('codeHash'),
+  codeSalt: text('codeSalt'),
+  maxUses: integer('maxUses'),
+  useCount: integer('useCount').notNull().default(0),
+  createdBy: text('createdBy').notNull().references(() => user.id),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp('expiresAt', { withTimezone: true }).notNull(),
+  revokedAt: timestamp('revokedAt', { withTimezone: true }),
+  revokedBy: text('revokedBy').references(() => user.id),
+}, table => [
+  index('private_group_invite_group_idx').on(table.groupId),
+  check('private_group_invite_mode_chk', sql`${table.mode} IN ('link_only', 'code_required', 'approval_required', 'code_and_approval')`),
+  check(
+    'private_group_invite_code_chk',
+    sql`(${table.mode} IN ('code_required', 'code_and_approval') AND ${table.codeHash} IS NOT NULL AND ${table.codeSalt} IS NOT NULL) OR (${table.mode} IN ('link_only', 'approval_required') AND ${table.codeHash} IS NULL AND ${table.codeSalt} IS NULL)`,
+  ),
+  check('private_group_invite_max_uses_chk', sql`${table.maxUses} IS NULL OR ${table.maxUses} >= 1`),
+  check('private_group_invite_use_count_chk', sql`${table.useCount} >= 0 AND (${table.maxUses} IS NULL OR ${table.useCount} <= ${table.maxUses})`),
+  check('private_group_invite_expiry_chk', sql`${table.expiresAt} > ${table.createdAt}`),
+]);
+
+export const groupGuestMember = pgTable('group_guest_member', {
+  id: text('id').primaryKey(),
+  groupId: text('groupId').notNull().references(() => group.id, { onDelete: 'cascade' }),
+  inviteId: text('inviteId').notNull().references(() => privateGroupInvite.id),
+  displayName: text('displayName').notNull(),
+  status: text('status').notNull(),
+  sessionTokenHash: text('sessionTokenHash').notNull().unique(),
+  sessionExpiresAt: timestamp('sessionExpiresAt', { withTimezone: true }).notNull(),
+  sessionRevokedAt: timestamp('sessionRevokedAt', { withTimezone: true }),
+  approvedBy: text('approvedBy').references(() => user.id),
+  approvedAt: timestamp('approvedAt', { withTimezone: true }),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  index('group_guest_member_group_idx').on(table.groupId),
+  index('group_guest_member_invite_idx').on(table.inviteId),
+  check('group_guest_member_name_chk', sql`char_length(btrim(${table.displayName})) > 0`),
+  check('group_guest_member_status_chk', sql`${table.status} IN ('pending_approval', 'active', 'rejected', 'removed')`),
+  check('group_guest_member_session_expiry_chk', sql`${table.sessionExpiresAt} > ${table.createdAt}`),
+]);
+
+export const groupInviteAttempt = pgTable('group_invite_attempt', {
+  id: text('id').primaryKey(),
+  inviteId: text('inviteId').notNull().references(() => privateGroupInvite.id, { onDelete: 'cascade' }),
+  clientIpHash: text('clientIpHash').notNull(),
+  failed: boolean('failed').notNull(),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  index('group_invite_attempt_invite_ip_idx').on(table.inviteId, table.clientIpHash, table.createdAt),
+  index('group_invite_attempt_invite_time_idx').on(table.inviteId, table.createdAt),
+]);
+
 export const proposal = pgTable('proposal', {
   id: text('id').primaryKey(),
   groupId: text('groupId').notNull().references(() => group.id),
