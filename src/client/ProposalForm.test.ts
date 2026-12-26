@@ -268,3 +268,41 @@ describe('validateProductUrl', () => {
     expect(validateProductUrl(`https://merchant.example/${'a'.repeat(2050)}`)).toContain('2048');
   });
 });
+
+describe('computeSplitPreview zero-total custom validation', () => {
+  it('validates custom shares even when estimated total is $0.00', () => {
+    const members = [
+      { id: 'a-alice', name: 'Alice' },
+      { id: 'b-bob', name: 'Bob' },
+    ];
+    const invalid = computeSplitPreview({
+      totalText: '0.00',
+      mode: 'custom',
+      customUnit: 'amount',
+      participants: members,
+      shareValues: { 'a-alice': '5.00', 'b-bob': '0.00' },
+      percentValues: {},
+    });
+    expect(invalid.status).toBe('over-allocated');
+
+    const badText = computeSplitPreview({
+      totalText: '0.00',
+      mode: 'custom',
+      customUnit: 'amount',
+      participants: members,
+      shareValues: { 'a-alice': 'abc', 'b-bob': '0.00' },
+      percentValues: {},
+    });
+    expect(badText.status).toBe('invalid-custom');
+
+    const balancedZero = computeSplitPreview({
+      totalText: '0.00',
+      mode: 'custom',
+      customUnit: 'amount',
+      participants: members,
+      shareValues: { 'a-alice': '0.00', 'b-bob': '0.00' },
+      percentValues: {},
+    });
+    expect(balancedZero.status).toBe('ready');
+  });
+});

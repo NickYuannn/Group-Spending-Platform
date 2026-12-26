@@ -1484,4 +1484,3 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
     grid-template-columns: minmax(0, 1fr);
   }
 }
->>>>>>> 4485bd9 (Improve manual purchase form with compact layout and live split preview (#114))

@@ -292,7 +292,7 @@ export function computeSplitPreview(input: {
   const nameById = new Map(participants.map(member => [member.id, member.name]));
   const ids = participants.map(member => member.id);
 
-  if (parsedTotal === 0) {
+  if (parsedTotal === 0 && mode === 'equal') {
     const shares = allocate(0, ids, { mode: 'equal' }).map(share => ({
       userId: share.userId,
       name: nameById.get(share.userId) ?? share.userId,
