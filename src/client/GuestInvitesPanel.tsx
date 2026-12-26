@@ -1,23 +1,86 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createLatestOnly } from './latest.js';
 
+type GuestDecision = {
+  version: number;
+  type: string;
+  amountCents: number | null;
+  createdAt: string;
+};
+
+type GuestPaymentReport = {
+  id: string;
+  mode: string;
+  status: string;
+  amountCents: number;
+  isSimulated: boolean;
+  verified: boolean;
+  createdAt: string;
+};
+
 type GuestSlot = {
   participantId: string;
   displayName: string;
-  status: string;
+  status: 'invited' | 'active' | 'removed' | 'converted' | string;
+  createdAt: string | null;
+  updatedAt: string | null;
+  isConverted: boolean;
   hasActiveSession: boolean;
+  activeSession: {
+    id: string;
+    createdAt: string | null;
+    lastSeenAt: string | null;
+    expiresAt: string | null;
+  } | null;
   invitation: {
     id: string;
     purpose: string;
+    createdAt: string | null;
     expiresAt: string | null;
     redeemedAt: string | null;
     revokedAt: string | null;
     expired: boolean;
   } | null;
+  invitationStats: {
+    total: number;
+    redeemedCount: number;
+    revokedCount: number;
+    activeCount: number;
+  };
+  sessionStats: {
+    total: number;
+    activeCount: number;
+    revokedCount: number;
+  };
+  currentVersionAllocation: {
+    included: boolean;
+    amountCents: number | null;
+  };
+  includedInAnyVersion: boolean;
+  approvalState: 'not_included' | 'pending' | 'approved' | 'counteroffered' | 'declined';
+  decisions: GuestDecision[];
+  hasAnyDecision: boolean;
+  paymentReports: GuestPaymentReport[];
+  hasSettlement: boolean;
+  hasPurchaseRecord: boolean;
+  canEditDisplayName: boolean;
+  removal: {
+    canRemove: boolean;
+    reason: string | null;
+    createsRevision: boolean;
+  };
 };
 
-type GuestsResponse = {
+type GuestsManageResponse = {
+  proposal: {
+    id: string;
+    status: string;
+    currentVersion: number;
+    isLocked: boolean;
+  };
   canInvite: boolean;
+  canManage: boolean;
+  organizerActionNotice: string;
   guests: GuestSlot[];
   previewLink: { id: string; expiresAt: string | null } | null;
 };
@@ -28,11 +91,52 @@ type GeneratedLink = {
   kind: 'guest' | 'preview';
 };
 
-export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
-  const [data, setData] = useState<GuestsResponse | null>(null);
+function formatCents(cents: number): string {
+  return `$${(cents / 100).toFixed(2)}`;
+}
+
+function inviteStateLabel(g: GuestSlot): string {
+  if (g.status === 'removed') return 'Removed';
+  if (g.status === 'converted' || g.isConverted) return 'Converted';
+  if (g.hasActiveSession) return 'Active session';
+  if (g.invitation?.revokedAt) return 'Revoked';
+  if (g.invitation?.expired && !g.invitation.redeemedAt) return 'Expired';
+  if (g.invitation?.redeemedAt) return 'Redeemed';
+  return 'Invited';
+}
+
+function approvalStateLabel(g: GuestSlot): string {
+  if (g.approvalState === 'approved') return 'Approved';
+  if (g.approvalState === 'counteroffered') return 'Counteroffered';
+  if (g.approvalState === 'declined') return 'Declined';
+  if (g.approvalState === 'pending') return 'Approval pending';
+  return g.includedInAnyVersion ? 'Previous version only' : 'Invited only';
+}
+
+function paymentStateLabel(g: GuestSlot): string | null {
+  if (g.paymentReports.length > 0) {
+    const hasSimulated = g.paymentReports.some(r => r.isSimulated);
+    return hasSimulated ? 'Simulated settlement recorded' : 'Payment self-reported';
+  }
+  if (g.hasSettlement) return 'Proposal settlement recorded';
+  return null;
+}
+
+export function GuestInvitesPanel({
+  proposalId,
+  onProposalUpdated,
+}: {
+  proposalId: string;
+  onProposalUpdated?: () => void;
+}) {
+  const [data, setData] = useState<GuestsManageResponse | null>(null);
   const [guestName, setGuestName] = useState('');
   const [generated, setGenerated] = useState<GeneratedLink | null>(null);
   const [copied, setCopied] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const latest = useRef(createLatestOnly());
@@ -40,9 +144,9 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
   const load = useCallback(async () => {
     try {
       const outcome = await latest.current(async () => {
-        const res = await fetch(`/api/proposals/${proposalId}/guests`);
+        const res = await fetch(`/api/proposals/${proposalId}/guests/manage`);
         if (!res.ok) return { ok: false as const };
-        return { ok: true as const, data: await res.json() as GuestsResponse };
+        return { ok: true as const, data: await res.json() as GuestsManageResponse };
       });
       if (!outcome) return;
       if (!outcome.ok) {
@@ -57,10 +161,16 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
   }, [proposalId]);
 
   useEffect(() => {
+    setData(null);
     setGenerated(null);
     setCopied('idle');
+    setEditingId(null);
+    setEditName('');
+    setConfirmRemoveId(null);
+    setStatusMessage('');
+    setError('');
     void load();
-  }, [load]);
+  }, [load, proposalId]);
 
   async function copyUrl(url: string) {
     setCopied('idle');
@@ -78,6 +188,7 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
     if (!trimmed) return;
     setBusy(true);
     setError('');
+    setStatusMessage('');
     setCopied('idle');
     try {
       const res = await fetch(`/api/proposals/${proposalId}/guests`, {
@@ -100,15 +211,88 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
     }
   }
 
+  async function saveDisplayName(event: FormEvent<HTMLFormElement>, participantId: string) {
+    event.preventDefault();
+    const trimmed = editName.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    setError('');
+    setStatusMessage('');
+    try {
+      const res = await fetch(`/api/proposals/${proposalId}/guests/${participantId}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ displayName: trimmed }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(typeof body.error === 'string' ? body.error : 'Could not update guest name.');
+        return;
+      }
+      setEditingId(null);
+      setEditName('');
+      setStatusMessage(
+        body.unchanged
+          ? `Guest name remained ${trimmed}.`
+          : `Updated guest display name to ${trimmed} (attributed to organizer).`,
+      );
+      await load();
+    } catch {
+      setError('Could not update guest name.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmRemoveGuest(guest: GuestSlot) {
+    if (!data) return;
+    setBusy(true);
+    setError('');
+    setStatusMessage('');
+    try {
+      const res = await fetch(`/api/proposals/${proposalId}/guests/${guest.participantId}`, {
+        method: 'DELETE',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ expectedVersion: data.proposal.currentVersion }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(typeof body.error === 'string' ? body.error : 'Could not remove guest.');
+        await load();
+        return;
+      }
+      setConfirmRemoveId(null);
+      if (editingId === guest.participantId) {
+        setEditingId(null);
+        setEditName('');
+      }
+      setStatusMessage(
+        body.createdRevision
+          ? `Removed ${guest.displayName}. Created version ${body.version}; remaining participants must re-consent.`
+          : `Removed ${guest.displayName} and revoked all invites and sessions.`,
+      );
+      await load();
+      if (body.createdRevision && onProposalUpdated) {
+        onProposalUpdated();
+      }
+    } catch {
+      setError('Could not remove guest.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function revokeInvite(participantId: string, inviteId: string) {
     setBusy(true);
     setError('');
+    setStatusMessage('');
     try {
       const res = await fetch(`/api/proposals/${proposalId}/guests/${participantId}/invitations/${inviteId}`, { method: 'DELETE' });
       if (!res.ok) {
         setError('Could not revoke invitation.');
         return;
       }
+      setStatusMessage('Invitation revoked.');
       await load();
     } catch {
       setError('Could not revoke invitation.');
@@ -120,6 +304,7 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
   async function issueRecovery(participantId: string, displayName: string) {
     setBusy(true);
     setError('');
+    setStatusMessage('');
     setCopied('idle');
     try {
       const res = await fetch(`/api/proposals/${proposalId}/guests/${participantId}/invitations`, {
@@ -144,12 +329,14 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
   async function revokeSession(participantId: string) {
     setBusy(true);
     setError('');
+    setStatusMessage('');
     try {
       const res = await fetch(`/api/proposals/${proposalId}/guests/${participantId}/sessions`, { method: 'DELETE' });
       if (!res.ok) {
         setError('Could not revoke guest session.');
         return;
       }
+      setStatusMessage('Guest session revoked.');
       await load();
     } catch {
       setError('Could not revoke guest session.');
@@ -161,6 +348,7 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
   async function createPreviewLink() {
     setBusy(true);
     setError('');
+    setStatusMessage('');
     setCopied('idle');
     try {
       const res = await fetch(`/api/proposals/${proposalId}/preview-link`, {
@@ -185,6 +373,7 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
   async function revokePreviewLink() {
     setBusy(true);
     setError('');
+    setStatusMessage('');
     try {
       const res = await fetch(`/api/proposals/${proposalId}/preview-link`, { method: 'DELETE' });
       if (!res.ok) {
@@ -192,6 +381,7 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
         return;
       }
       if (generated?.kind === 'preview') setGenerated(null);
+      setStatusMessage('Preview link revoked.');
       await load();
     } catch {
       setError('Could not revoke preview link.');
@@ -207,7 +397,7 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
         <span className="guest-kind-tag">No account needed</span>
       </div>
       <p className="prompt-muted">
-        Invite friends to this single purchase without adding them to the group.
+        {data?.organizerActionNotice ?? 'Invite friends to this single purchase without adding them to the group.'}
       </p>
 
       {data?.canInvite && (
@@ -243,30 +433,115 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
               {copied === 'copied' ? 'Copied' : 'Copy link'}
             </button>
           </div>
-          {copied === 'failed' && <p className="prompt-muted" role="status">Could not copy automatically — select the link above and copy manually.</p>}
+          {copied === 'failed' && (
+            <p className="prompt-muted" role="status">
+              Could not copy automatically — select the link above and copy manually.
+            </p>
+          )}
         </div>
+      )}
+
+      {statusMessage && (
+        <p className="prompt-muted" role="status">{statusMessage}</p>
       )}
 
       {data && data.guests.length > 0 && (
         <ul className="guest-slots-list" aria-label="Guest participants">
           {data.guests.map(g => {
-            const canRevokeInvite = g.invitation && !g.invitation.redeemedAt && !g.invitation.revokedAt && !g.invitation.expired;
-            const statusText = g.hasActiveSession
-              ? 'Active session'
-              : g.invitation?.revokedAt
-                ? 'Revoked'
-                : g.invitation?.expired && !g.invitation.redeemedAt
-                  ? 'Expired'
-                  : g.invitation?.redeemedAt
-                    ? 'Redeemed'
-                    : 'Invited';
+            const isActiveGuest = g.status === 'invited' || g.status === 'active';
+            const canRevokeInvite = isActiveGuest && g.invitation && !g.invitation.redeemedAt && !g.invitation.revokedAt && !g.invitation.expired;
+            const paymentLabel = paymentStateLabel(g);
+            const isEditing = editingId === g.participantId;
+            const isConfirmingRemove = confirmRemoveId === g.participantId;
             return (
               <li key={g.participantId} className="guest-slot-row">
                 <div className="guest-slot-info">
                   <span className="guest-slot-name">{g.displayName}</span>
-                  <span className="guest-kind-tag">{statusText}</span>
+                  <span className="guest-kind-tag">{inviteStateLabel(g)}</span>
+                  <span className="guest-kind-tag">{approvalStateLabel(g)}</span>
+                  {g.currentVersionAllocation.included && g.currentVersionAllocation.amountCents !== null && (
+                    <span className="guest-kind-tag">{formatCents(g.currentVersionAllocation.amountCents)}</span>
+                  )}
+                  {paymentLabel && <span className="guest-kind-tag">{paymentLabel}</span>}
                 </div>
+
+                {g.hasAnyDecision && (
+                  <p className="prompt-muted">
+                    Recorded decisions: {g.decisions.map(d => `v${d.version} ${d.type}${d.amountCents !== null ? ` (${formatCents(d.amountCents)})` : ''}`).join(', ')}
+                  </p>
+                )}
+
+                {isEditing && (
+                  <form className="inline-form guest-create-form" onSubmit={e => void saveDisplayName(e, g.participantId)}>
+                    <label className="counter-label">
+                      Display name
+                      <input
+                        value={editName}
+                        onChange={e => setEditName(e.target.value)}
+                        maxLength={80}
+                        required
+                      />
+                    </label>
+                    <button className="ink-button-small" disabled={busy}>Save</button>
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={busy}
+                      onClick={() => { setEditingId(null); setEditName(''); }}
+                    >
+                      Cancel
+                    </button>
+                  </form>
+                )}
+
+                {isConfirmingRemove && (
+                  <div
+                    className="generated-link-box"
+                    role="group"
+                    aria-label={`Confirm removing ${g.displayName}`}
+                  >
+                    <p className="prompt-muted">
+                      {g.removal.createsRevision
+                        ? `Removing ${g.displayName} revokes all invites and sessions, creates a new proposal version, re-splits equally if a total is set, and requires remaining participants to re-consent.`
+                        : `Removing ${g.displayName} revokes all invites and sessions immediately. Existing proposal approvals are unchanged.`}
+                    </p>
+                    <div className="guest-slot-actions">
+                      <button
+                        type="button"
+                        className="ink-button-small"
+                        disabled={busy}
+                        onClick={() => void confirmRemoveGuest(g)}
+                      >
+                        Confirm remove
+                      </button>
+                      <button
+                        type="button"
+                        className="text-button"
+                        disabled={busy}
+                        onClick={() => setConfirmRemoveId(null)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="guest-slot-actions">
+                  {g.canEditDisplayName && !isEditing && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={busy}
+                      onClick={() => {
+                        setConfirmRemoveId(null);
+                        setEditingId(g.participantId);
+                        setEditName(g.displayName);
+                        setError('');
+                      }}
+                    >
+                      Edit name
+                    </button>
+                  )}
                   {canRevokeInvite && (
                     <button
                       type="button"
@@ -277,7 +552,7 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
                       Revoke invite
                     </button>
                   )}
-                  {g.hasActiveSession && (
+                  {isActiveGuest && g.hasActiveSession && (
                     <button
                       type="button"
                       className="text-button"
@@ -287,7 +562,7 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
                       Revoke session
                     </button>
                   )}
-                  {data?.canInvite && (
+                  {data.canInvite && isActiveGuest && (
                     <button
                       type="button"
                       className="text-button"
@@ -297,7 +572,27 @@ export function GuestInvitesPanel({ proposalId }: { proposalId: string }) {
                       Recovery link
                     </button>
                   )}
+                  {isActiveGuest && !isConfirmingRemove && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={busy || !g.removal.canRemove}
+                      aria-label={`Remove ${g.displayName}`}
+                      onClick={() => {
+                        setEditingId(null);
+                        setEditName('');
+                        setConfirmRemoveId(g.participantId);
+                        setError('');
+                      }}
+                    >
+                      Remove guest
+                    </button>
+                  )}
                 </div>
+
+                {isActiveGuest && !g.removal.canRemove && g.removal.reason && (
+                  <p className="prompt-muted">{g.removal.reason}</p>
+                )}
               </li>
             );
           })}
