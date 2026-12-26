@@ -150,6 +150,14 @@ describe('guest negotiation, approval, claim and external payment reporting (#93
     const v4 = regDetail.json().versions.find((v: { version: number }) => v.version === 4);
     expect(v4.participantIds).toEqual([owner.id, member.id].sort());
     expect(v4.unallocatedCents).toBe(0);
+    expect(v4.guestParticipants).toHaveLength(1);
+    expect(v4.guestParticipants[0]).toMatchObject({
+      participantId: guestParticipantId,
+      displayName: 'Jordan',
+      approved: false,
+      responses: [],
+    });
+    expect(Object.keys(v4.guestParticipants[0]).sort()).toEqual(['amountCents', 'approved', 'displayName', 'participantId', 'responses']);
 
     // Guest checks scoped view (no groupId, no emails, no registered userIds).
     const gView = await app.inject({ method: 'GET', url: '/api/guest/proposal', headers: { cookie: guestCookie } });

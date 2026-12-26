@@ -1,7 +1,8 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { formatDollars } from './DiscoveryPanel.js';
 import { GuestActionControls } from './GuestActionControls.js';
 import { GuestConversionCard } from './GuestConversionCard.js';
+import { createLatestOnly } from './latest.js';
 
 export type GuestPageMode =
   | { kind: 'guest-invite'; token: string }
@@ -86,6 +87,12 @@ export function GuestInvitePage({
   const [hasCompletedAction, setHasCompletedAction] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const latestTransaction = useRef(createLatestOnly());
+
+  useEffect(() => {
+    const runner = latestTransaction.current;
+    return () => { runner.invalidate(); };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -233,6 +240,7 @@ export function GuestInvitePage({
   }
 
   async function leaveGuestSession() {
+    latestTransaction.current.invalidate();
     setBusy(true);
     setError('');
     try {
@@ -249,8 +257,12 @@ export function GuestInvitePage({
 
   async function refreshTransaction() {
     try {
-      const res = await fetch('/api/guest/transaction');
-      if (res.ok) setTransaction(await res.json() as ScopedTransaction);
+      const next = await latestTransaction.current(async () => {
+        const res = await fetch('/api/guest/transaction');
+        if (!res.ok) return null;
+        return await res.json() as ScopedTransaction;
+      });
+      if (next) setTransaction(next);
     } catch {
       // GuestActionControls keeps its own retrying proposal view refresh.
     }
@@ -299,7 +311,11 @@ export function GuestInvitePage({
             Guest access is scoped exclusively to this purchase. No group history or other purchases are visible.
           </p>
           <GuestActionControls
-            onSessionLost={() => { setTransaction(null); onDone(); }}
+            onSessionLost={() => {
+              latestTransaction.current.invalidate();
+              setTransaction(null);
+              onDone();
+            }}
             onActionState={hasAction => { if (hasAction) setHasCompletedAction(true); }}
             onProposalChanged={() => { setHasCompletedAction(true); void refreshTransaction(); }}
             onViewUpdated={() => { void refreshTransaction(); }}

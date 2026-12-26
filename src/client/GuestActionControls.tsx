@@ -67,10 +67,15 @@ export function GuestActionControls({
   const [reportRef, setReportRef] = useState('');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
   const latest = useRef(createLatestOnly());
-  const observedVersion = useRef<number | null>(null);
+  const observedSnapshot = useRef<string | null>(null);
+  const onSessionLostRef = useRef(onSessionLost);
+  const onActionStateRef = useRef(onActionState);
   const onViewUpdatedRef = useRef(onViewUpdated);
+  onSessionLostRef.current = onSessionLost;
+  onActionStateRef.current = onActionState;
   onViewUpdatedRef.current = onViewUpdated;
   const reportDraftKey = useRef<{ signature: string; key: string } | null>(null);
   const prefilledAmountRef = useRef(false);
@@ -84,34 +89,36 @@ export function GuestActionControls({
     });
     if (!outcome) return;
     if (outcome.kind === 'unauth') {
-      onSessionLost();
+      onSessionLostRef.current();
       return;
     }
     if (outcome.kind === 'error') {
-      setError('Unable to load proposal actions.');
+      setLoadError('Unable to load proposal actions.');
       return;
     }
+    setLoadError('');
     setView(outcome.data);
-    const previousVersion = observedVersion.current;
-    observedVersion.current = outcome.data.currentVersion;
-    if (previousVersion !== null && previousVersion !== outcome.data.currentVersion) {
+    const snapshotKey = `${outcome.data.currentVersion}|${outcome.data.status}|${outcome.data.yourParticipant.displayName}`;
+    const previousSnapshot = observedSnapshot.current;
+    observedSnapshot.current = snapshotKey;
+    if (previousSnapshot !== null && previousSnapshot !== snapshotKey) {
       onViewUpdatedRef.current?.();
     }
     if (outcome.data.yourParticipant.decision !== null || outcome.data.settlement.yourReports.length > 0) {
-      onActionState?.(true);
+      onActionStateRef.current?.(true);
     }
     if (!prefilledAmountRef.current && outcome.data.settlement.yourRemainingCents > 0) {
       prefilledAmountRef.current = true;
       setReportAmount(formatDollars(outcome.data.settlement.yourRemainingCents));
     }
-  }, [onSessionLost, onActionState]);
+  }, []);
 
   useEffect(() => {
     const runner = latest.current;
-    void load().catch(() => setError('Unable to connect. Please try again.'));
+    void load().catch(() => setLoadError('Unable to connect. Please try again.'));
     const refreshWhenVisible = () => {
       if (document.visibilityState === 'visible') {
-        void load().catch(() => setError('Unable to connect. Please try again.'));
+        void load().catch(() => setLoadError('Unable to connect. Please try again.'));
       }
     };
     const timer = window.setInterval(refreshWhenVisible, 2_000);
@@ -207,7 +214,7 @@ export function GuestActionControls({
     }
   }
 
-  if (!view) return error ? <p className="error-text" role="alert">{error}</p> : null;
+  if (!view) return (loadError || error) ? <p className="error-text" role="alert">{loadError || error}</p> : null;
 
   return (
     <div className="guest-actions-panel">
@@ -319,6 +326,7 @@ export function GuestActionControls({
       )}
 
       {feedback && <p className="status-approved" role="status">{feedback}</p>}
+      {loadError && <p className="error-text" role="alert">{loadError}</p>}
       {error && <p className="error-text" role="alert">{error}</p>}
     </div>
   );
