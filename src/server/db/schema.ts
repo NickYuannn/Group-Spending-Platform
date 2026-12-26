@@ -609,3 +609,60 @@ export const paymentRecipientSnapshot = pgTable('payment_recipient_snapshot', {
   check('payment_recipient_snapshot_name_chk', sql`char_length(btrim(${table.recipientDisplayName})) > 0`),
   check('payment_recipient_snapshot_methods_chk', sql`char_length(btrim(${table.methodsJson})) > 0`),
 ]);
+
+export const inAppNotification = pgTable('in_app_notification', {
+  id: text('id').primaryKey(),
+  userId: text('userId').notNull().references(() => user.id, { onDelete: 'cascade' }),
+  proposalId: text('proposalId').references(() => proposal.id, { onDelete: 'cascade' }),
+  versionId: text('versionId').references(() => proposalVersion.id, { onDelete: 'cascade' }),
+  type: text('type').notNull(),
+  dedupeKey: text('dedupeKey').notNull().unique(),
+  title: text('title').notNull(),
+  body: text('body').notNull(),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+  readAt: timestamp('readAt', { withTimezone: true }),
+}, table => [
+  index('in_app_notification_user_created_idx').on(table.userId, table.createdAt, table.id),
+  index('in_app_notification_proposal_idx').on(table.proposalId),
+  check(
+    'in_app_notification_type_chk',
+    sql`${table.type} IN ('payment_reported', 'payment_confirmed', 'payment_disputed', 'unreviewed_report_reminder', 'refund_requested', 'refunded')`,
+  ),
+  check('in_app_notification_title_chk', sql`char_length(btrim(${table.title})) > 0 AND char_length(${table.title}) <= 200`),
+  check('in_app_notification_body_chk', sql`char_length(btrim(${table.body})) > 0 AND char_length(${table.body}) <= 1000`),
+]);
+
+export const purchaseEarlyAck = pgTable('purchase_early_ack', {
+  id: text('id').primaryKey(),
+  seq: bigint('seq', { mode: 'number' }).generatedAlwaysAsIdentity().notNull().unique(),
+  proposalId: text('proposalId').notNull().references(() => proposal.id),
+  versionId: text('versionId').notNull().references(() => proposalVersion.id),
+  buyerUserId: text('buyerUserId').notNull().references(() => user.id),
+  outstandingCents: integer('outstandingCents').notNull(),
+  unpaidCount: integer('unpaidCount').notNull(),
+  disputedCount: integer('disputedCount').notNull(),
+  partialCount: integer('partialCount').notNull(),
+  reportedUnconfirmedCount: integer('reportedUnconfirmedCount').notNull(),
+  reason: text('reason'),
+  acknowledgedAt: timestamp('acknowledgedAt', { withTimezone: true }).notNull().defaultNow(),
+  idempotencyKey: text('idempotencyKey').notNull().unique(),
+  requestHash: text('requestHash').notNull(),
+}, table => [
+  index('purchase_early_ack_proposal_version_idx').on(table.proposalId, table.versionId, table.seq),
+  check('purchase_early_ack_outstanding_chk', sql`${table.outstandingCents} >= 0`),
+  check('purchase_early_ack_unpaid_chk', sql`${table.unpaidCount} >= 0`),
+  check('purchase_early_ack_disputed_chk', sql`${table.disputedCount} >= 0`),
+  check('purchase_early_ack_partial_chk', sql`${table.partialCount} >= 0`),
+  check('purchase_early_ack_reported_chk', sql`${table.reportedUnconfirmedCount} >= 0`),
+  check('purchase_early_ack_reason_chk', sql`${table.reason} IS NULL OR char_length(${table.reason}) <= 300`),
+]);
+
+export const notificationPreference = pgTable('notification_preference', {
+  userId: text('userId').primaryKey().references(() => user.id, { onDelete: 'cascade' }),
+  paymentActivityEnabled: boolean('paymentActivityEnabled').notNull().default(true),
+  reminderEnabled: boolean('reminderEnabled').notNull().default(true),
+  reminderAfterHours: integer('reminderAfterHours').notNull().default(24),
+  updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  check('notification_preference_hours_chk', sql`${table.reminderAfterHours} >= 1 AND ${table.reminderAfterHours} <= 168`),
+]);
