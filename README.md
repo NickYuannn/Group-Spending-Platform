@@ -153,3 +153,12 @@ Available routes (planned-purchase scope until receipt issues `#32–#36` land):
 Organizers can create, copy, revoke, and rotate participant-scoped guest links (`/#guest=<token>`) and optional read-only preview links (`/#preview=<token>`) from the proposal detail view (`src/client/GuestInvitesPanel.tsx`, migration `0012_guest_preview_links.sql`). Signed-out recipients land on a mobile-friendly page (`src/client/GuestInvitePage.tsx`) with clear transaction scope, editable display name, no signup wall, `no-referrer` policy, and automatic URL hash scrubbing after exchange. Preview links expose minimal non-sensitive info only and cannot redeem or authorize a guest slot.
 
 Verify locally with `npm run test:e2e -- e2e/guest-invites.e2e.ts`.
+
+## Existing receipt expenses
+
+The receipt API records expenses someone already paid. It stores the named original payer and proposed participants as part of each USD revision. A draft records those identities for review and creates no obligation. Receipt claim, confirmation, reimbursement, and browser workflows follow in #33–#37.
+
+- List the latest 100 records with `GET /api/groups/:id/receipt-expenses`. Create a manual draft with `POST` on the same endpoint. Current group members can read the receipt and its revisions.
+- Read the current record with `GET /api/receipt-expenses/:id` and an older version with `GET /api/receipt-expenses/:id/revisions/:version`. The receipt creator sends `{ expectedVersion, receipt }` to `PUT /api/receipt-expenses/:id/revision` to save a correction. A concurrent correction returns `409` for the stale version.
+- Enter merchant, purchase date, payer, participant IDs, and the amounts printed on the receipt. Enter each line amount after its item-level discount and enter bill-level discounts separately. Amounts use nonnegative integer USD cents. Use zero when a component is absent on the receipt. Reconciliation reports line or total mismatches without changing any entered amount.
+- Before uploading, crop or redact card numbers, names, loyalty IDs, addresses, and other unnecessary personal information. The receipt creator can add or replace one private PNG using `PUT /api/receipt-expenses/:id/attachment` with `{ redacted: true, pngBase64 }`. The limit is 1 MiB and 4096 pixels per side. The server strips metadata. Group members can download the image through the same URL. The creator can delete it there. Attachments become inaccessible after 30 days and the running API removes expired files at startup and hourly.
