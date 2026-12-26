@@ -1,4 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { PAYOUT_METHOD_LABELS, PAYOUT_NOT_VERIFIED_NOTICE, formatPayoutHandle, type GuestRecipientSnapshotView } from '../shared/payout.js';
+import {
+  REIMBURSEMENT_METHODS,
+  REIMBURSEMENT_METHOD_LABELS,
+  obligationStatusLabel,
+  type GuestObligationView,
+  type ReimbursementMethod,
+} from '../shared/settlement.js';
 import { formatDollars, parseDollarCents } from './DiscoveryPanel.js';
 import { createLatestOnly } from './latest.js';
 
@@ -34,7 +42,9 @@ type GuestProposalView = {
   settlement: {
     mode: 'sandbox' | 'pilot' | null;
     statusLabel: string;
+    overallConfirmationLabel?: string;
     warning: string | null;
+    bankVerified?: false;
     nonBuyerRequiredCents: number;
     yourReportedCents: number;
     yourRemainingCents: number;
@@ -47,6 +57,8 @@ type GuestProposalView = {
       reference: string | null;
       createdAt: string | null;
     }[];
+    yourObligation?: GuestObligationView | null;
+    recipientSnapshot?: GuestRecipientSnapshotView | null;
   };
 };
 
@@ -64,7 +76,11 @@ export function GuestActionControls({
   const [view, setView] = useState<GuestProposalView | null>(null);
   const [counterInput, setCounterInput] = useState('');
   const [reportAmount, setReportAmount] = useState('');
+  const [reportMethod, setReportMethod] = useState<ReimbursementMethod>('venmo');
   const [reportRef, setReportRef] = useState('');
+  const [reportNote, setReportNote] = useState('');
+  const [refundAmount, setRefundAmount] = useState('');
+  const [refundNote, setRefundNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [loadError, setLoadError] = useState('');
@@ -78,6 +94,7 @@ export function GuestActionControls({
   onActionStateRef.current = onActionState;
   onViewUpdatedRef.current = onViewUpdated;
   const reportDraftKey = useRef<{ signature: string; key: string } | null>(null);
+  const refundDraftKey = useRef<{ signature: string; key: string } | null>(null);
   const prefilledAmountRef = useRef(false);
 
   const load = useCallback(async () => {
@@ -104,7 +121,7 @@ export function GuestActionControls({
     if (previousSnapshot !== null && previousSnapshot !== snapshotKey) {
       onViewUpdatedRef.current?.();
     }
-    if (outcome.data.yourParticipant.decision !== null || outcome.data.settlement.yourReports.length > 0) {
+    if (outcome.data.yourParticipant.decision !== null || outcome.data.settlement.yourReports.length > 0 || (outcome.data.settlement.yourObligation?.events.length ?? 0) > 0) {
       onActionStateRef.current?.(true);
     }
     if (!prefilledAmountRef.current && outcome.data.settlement.yourRemainingCents > 0) {
@@ -190,24 +207,67 @@ export function GuestActionControls({
         setError('Reported amount must be greater than $0.00.');
         return;
       }
-      const ref = reportRef.trim();
-      if (!ref) {
-        setError('Enter a payment reference or note.');
-        return;
-      }
-      const signature = `${view.currentVersion}|${amountCents}|${ref}`;
+      const ref = reportRef.trim() || undefined;
+      const note = reportNote.trim() || undefined;
+      const signature = `${view.currentVersion}|${amountCents}|${reportMethod}|${ref ?? ''}|${note ?? ''}`;
       if (!reportDraftKey.current || reportDraftKey.current.signature !== signature) {
         reportDraftKey.current = { signature, key: crypto.randomUUID() };
       }
       const ok = await postAction(
-        '/api/guest/settlement/external',
-        { expectedVersion: view.currentVersion, amountCents, reference: ref, idempotencyKey: reportDraftKey.current.key },
+        '/api/guest/settlement/report',
+        {
+          expectedVersion: view.currentVersion,
+          amountCents,
+          method: reportMethod,
+          reference: ref,
+          note,
+          idempotencyKey: reportDraftKey.current.key,
+        },
         `Reported $${formatDollars(amountCents)} as self-reported (unverified).`,
       );
       if (ok) {
         reportDraftKey.current = null;
         prefilledAmountRef.current = false;
         setReportRef('');
+        setReportNote('');
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Enter a valid dollar amount.');
+    }
+  }
+
+  async function handleRefundRequest(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!view) return;
+    try {
+      const amountCents = parseDollarCents(refundAmount);
+      if (amountCents === null || amountCents <= 0) {
+        setError('Refund amount must be greater than $0.00.');
+        return;
+      }
+      const note = refundNote.trim();
+      if (!note) {
+        setError('Enter a reason for your refund request.');
+        return;
+      }
+      const signature = `${view.currentVersion}|${amountCents}|${note}`;
+      if (!refundDraftKey.current || refundDraftKey.current.signature !== signature) {
+        refundDraftKey.current = { signature, key: crypto.randomUUID() };
+      }
+      const ok = await postAction(
+        '/api/guest/settlement/refund-request',
+        {
+          expectedVersion: view.currentVersion,
+          amountCents,
+          note,
+          idempotencyKey: refundDraftKey.current.key,
+        },
+        `Requested manual refund of $${formatDollars(amountCents)}.`,
+      );
+      if (ok) {
+        refundDraftKey.current = null;
+        setRefundAmount('');
+        setRefundNote('');
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Enter a valid dollar amount.');
@@ -215,6 +275,8 @@ export function GuestActionControls({
   }
 
   if (!view) return (loadError || error) ? <p className="error-text" role="alert">{loadError || error}</p> : null;
+
+  const obligation = view.settlement.yourObligation ?? null;
 
   return (
     <div className="guest-actions-panel">
@@ -289,6 +351,37 @@ export function GuestActionControls({
         </div>
       )}
 
+      {view.settlement.recipientSnapshot && (
+        <div className="guest-participants">
+          <h2>Pay {view.settlement.recipientSnapshot.recipientDisplayName}</h2>
+          <p className="prompt-muted">{PAYOUT_NOT_VERIFIED_NOTICE}. Opening a link never completes a transfer automatically.</p>
+          <ul>
+            {view.settlement.recipientSnapshot.methods.map((m, idx) => (
+              <li key={`${m.method}-${m.handle}-${idx}`}>
+                <span>{PAYOUT_METHOD_LABELS[m.method]}{m.label ? ` (${m.label})` : ''}</span>
+                <span>{formatPayoutHandle(m.method, m.handle)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {obligation && (
+        <div className="guest-participants">
+          <div className="guest-meta-row">
+            <h2>Your reimbursement status</h2>
+            <span className="guest-kind-tag">{obligationStatusLabel(obligation.status)}</span>
+          </div>
+          <p className="prompt-muted">
+            {`Owed $${formatDollars(obligation.owedCents)} · Reported $${formatDollars(obligation.reportedCents)} · Confirmed $${formatDollars(obligation.netConfirmedCents)} · Outstanding $${formatDollars(obligation.outstandingCents)}`}
+            {obligation.refundedCents > 0 ? ` · Refunded $${formatDollars(obligation.refundedCents)}` : ''}
+            {obligation.overpaidCents > 0 ? ` · Overpaid $${formatDollars(obligation.overpaidCents)}` : ''}
+          </p>
+          {obligation.disputeNote && <p className="error-text" role="status">Dispute note: {obligation.disputeNote}</p>}
+          {obligation.refundRequestNote && <p className="prompt-muted" role="status">Refund request: {obligation.refundRequestNote}</p>}
+        </div>
+      )}
+
       {view.permissions.canReportExternal && (
         <form className="guest-settlement-form" onSubmit={e => void handleExternalReport(e)}>
           <div className="guest-meta-row">
@@ -303,22 +396,51 @@ export function GuestActionControls({
             <input value={reportAmount} onChange={e => setReportAmount(e.target.value)} inputMode="decimal" required />
           </label>
           <label>
-            Payment reference
-            <input value={reportRef} onChange={e => setReportRef(e.target.value)} maxLength={120} placeholder="e.g. Venmo memo #123" required />
+            Payment method
+            <select value={reportMethod} onChange={e => setReportMethod(e.target.value as ReimbursementMethod)}>
+              {REIMBURSEMENT_METHODS.map(method => (
+                <option key={method} value={method}>{REIMBURSEMENT_METHOD_LABELS[method]}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Payment reference (optional)
+            <input value={reportRef} onChange={e => setReportRef(e.target.value)} maxLength={200} placeholder="e.g. Venmo memo #123" />
+          </label>
+          <label>
+            Note (optional)
+            <input value={reportNote} onChange={e => setReportNote(e.target.value)} maxLength={500} placeholder="Optional note" />
           </label>
           <button className="primary-button" disabled={busy}>Report payment sent</button>
         </form>
       )}
 
-      {view.settlement.yourReports.length > 0 && (
+      {obligation && obligation.netConfirmedCents > 0 && (
+        <form className="guest-settlement-form" onSubmit={e => void handleRefundRequest(e)}>
+          <h2>Request manual refund</h2>
+          <label>
+            Amount ($)
+            <input value={refundAmount} onChange={e => setRefundAmount(e.target.value)} inputMode="decimal" placeholder={formatDollars(obligation.netConfirmedCents)} required />
+          </label>
+          <label>
+            Reason
+            <input value={refundNote} onChange={e => setRefundNote(e.target.value)} maxLength={500} placeholder="Overpaid or cancelled" required />
+          </label>
+          <button className="ghost-button" disabled={busy}>Request refund</button>
+        </form>
+      )}
+
+      {(obligation?.events.length ?? 0) > 0 && (
         <div className="guest-participants">
-          <h2>Your payment reports</h2>
-          <p className="prompt-muted">{view.settlement.statusLabel}</p>
+          <h2>Your payment timeline</h2>
+          <p className="prompt-muted">{view.settlement.overallConfirmationLabel ?? view.settlement.statusLabel}</p>
           <ul>
-            {view.settlement.yourReports.map(r => (
-              <li key={r.id}>
-                <span>${formatDollars(r.amountCents)}{r.reference ? ` · ${r.reference}` : ''}</span>
-                <span className="guest-kind-tag">Self-reported (unverified)</span>
+            {obligation!.events.map(ev => (
+              <li key={ev.id}>
+                <span>
+                  ${formatDollars(ev.amountCents)} · {ev.eventType}{ev.method ? ` (${REIMBURSEMENT_METHOD_LABELS[ev.method]})` : ''}{ev.reference ? ` · ${ev.reference}` : ''}{ev.note ? ` · ${ev.note}` : ''}
+                </span>
+                <span className="guest-kind-tag">{ev.attribution === 'participant_reported' ? 'Self-reported' : 'Not bank-verified'}</span>
               </li>
             ))}
           </ul>
