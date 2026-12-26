@@ -15,7 +15,8 @@ Migration `drizzle/0016_external_reimbursement_tracking.sql` adds the append-onl
 ## Obligations & accounting
 
 - Obligations are derived per non-buyer `transaction_participant.id` (registered or guest) from the accepted immutable `proposal_version`. The buyer's own share is never an external transfer obligation.
-- `reportedCents` is tracked independently of `confirmedCents`, `recipientRecordedCents`, `adjustmentCents`, and `refundedCents`.
+- `reportedCents` is tracked independently of confirmed/adjusted/refunded cents.
+- `confirmedCents = confirmedEvents + recipientRecordedCents + adjustmentCents` (where `adjustmentCents` is credit corrections minus debit corrections).
 - `netConfirmedCents = confirmedCents - refundedCents`, `outstandingCents = Math.max(0, owedCents - netConfirmedCents)`, and `overpaidCents = Math.max(0, netConfirmedCents - owedCents)`.
 - Per-obligation status transitions: `UNPAID -> REPORTED -> CONFIRMED | DISPUTED -> REPORTED | CONFIRMED`, plus `PARTIAL`, `REFUND_REQUESTED`, and `REFUNDED`. An obligation is `CONFIRMED` only when `netConfirmedCents >= owedCents`.
 - Overall pilot proposal status is labeled `self-reported` or `recipient-confirmed` — never bank-verified. Opening a payment link never marks a payment complete.

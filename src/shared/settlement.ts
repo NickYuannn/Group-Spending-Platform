@@ -458,7 +458,7 @@ export function deriveObligationState(
   let confirmedFromReportCents = 0;
   let adjustmentCents = 0;
   let refundedCents = 0;
-  let totalRefundRequestedCents = 0;
+  let openRefundRequestedCents = 0;
 
   let isDisputed = false;
   let hasOpenRefundRequest = false;
@@ -497,14 +497,15 @@ export function deriveObligationState(
         unreviewedReportAfterAction = false;
         break;
       case 'refund_requested':
-        totalRefundRequestedCents += event.amountCents;
+        openRefundRequestedCents += event.amountCents;
         hasOpenRefundRequest = true;
         refundRequestNote = event.note;
         unreviewedReportAfterAction = false;
         break;
       case 'refunded':
         refundedCents += event.amountCents;
-        if (refundedCents >= totalRefundRequestedCents) {
+        openRefundRequestedCents = Math.max(0, openRefundRequestedCents - event.amountCents);
+        if (openRefundRequestedCents === 0) {
           hasOpenRefundRequest = false;
           refundRequestNote = null;
         }
@@ -517,14 +518,13 @@ export function deriveObligationState(
   const netConfirmedCents = confirmedCents - refundedCents;
   const outstandingCents = Math.max(0, owed - netConfirmedCents);
   const overpaidCents = Math.max(0, netConfirmedCents - owed);
-  const pendingRefundRequestedCents = hasOpenRefundRequest
-    ? Math.max(0, totalRefundRequestedCents - refundedCents)
-    : 0;
+  const effectiveOpenRefund = hasOpenRefundRequest && netConfirmedCents > 0;
+  const pendingRefundRequestedCents = effectiveOpenRefund ? openRefundRequestedCents : 0;
 
   let status: ObligationStatus;
   if (isDisputed) {
     status = 'DISPUTED';
-  } else if (hasOpenRefundRequest) {
+  } else if (effectiveOpenRefund) {
     status = 'REFUND_REQUESTED';
   } else if (owed === 0 && events.length === 0) {
     status = 'CONFIRMED';

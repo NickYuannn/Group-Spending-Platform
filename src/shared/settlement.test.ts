@@ -273,6 +273,29 @@ describe('reimbursement obligation derivation and schemas (#100)', () => {
     expect(overallConfirmationLabel('SELF_REPORTED')).toMatch(/not bank-verified/i);
   });
 
+  it('tracks open refund requests accurately across over-refunds and debit corrections', () => {
+    // Earlier refund (500) exceeded earlier request (300); a later request (100) must show 100 pending, not 0.
+    const afterSecondRequest = deriveObligationState(1000, [
+      ev('confirmed', 1000),
+      ev('refund_requested', 300, { direction: 'memo', note: 'first request' }),
+      ev('refunded', 500, { direction: 'debit', note: 'larger refund' }),
+      ev('refund_requested', 100, { direction: 'memo', note: 'second request' }),
+    ]);
+    expect(afterSecondRequest.status).toBe('REFUND_REQUESTED');
+    expect(afterSecondRequest.pendingRefundRequestedCents).toBe(100);
+    expect(afterSecondRequest.netConfirmedCents).toBe(500);
+
+    // Debit correction reducing netConfirmedCents to 0 closes an open refund request cleanly.
+    const afterDebitToZero = deriveObligationState(500, [
+      ev('confirmed', 500),
+      ev('refund_requested', 500, { direction: 'memo', note: 'cancel' }),
+      ev('corrected', 500, { direction: 'debit', note: 'reversed entry' }),
+    ]);
+    expect(afterDebitToZero.netConfirmedCents).toBe(0);
+    expect(afterDebitToZero.pendingRefundRequestedCents).toBe(0);
+    expect(afterDebitToZero.status).not.toBe('REFUND_REQUESTED');
+  });
+
   it('validates strict M7 reimbursement schemas and bounds note length', () => {
     expect(reportReimbursementSchema.safeParse({
       expectedVersion: 1,

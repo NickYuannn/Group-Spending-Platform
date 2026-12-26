@@ -1088,8 +1088,8 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
 .guest-requirements { margin: 0; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .guest-participants h2 { margin: 0 0 6px; font-size: 14px; }
 .guest-participants ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.guest-participants li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; min-width: 0; }
-.guest-participants li span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.guest-participants li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; min-width: 0; }
+.guest-participants li span { min-width: 0; overflow-wrap: anywhere; }
 .guest-kind-tag {
   flex-shrink: 0;
   padding: 2px 8px;
@@ -1143,4 +1143,5 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
 .guest-settlement-form { border-top: 1px solid var(--border); padding-top: 12px; display: grid; gap: 10px; min-width: 0; }
 .guest-settlement-form h2 { margin: 0; font-size: 15px; }
 .guest-settlement-form label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
-.guest-settlement-form input { width: 100%; min-width: 0; box-sizing: border-box; }
+.guest-settlement-form input,
+.guest-settlement-form select { width: 100%; min-width: 0; box-sizing: border-box; }
