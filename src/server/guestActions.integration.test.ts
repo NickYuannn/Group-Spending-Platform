@@ -375,4 +375,107 @@ describe('guest negotiation, approval, claim and external payment reporting (#93
     expect(v6Parts.rows).toHaveLength(3);
     expect(v6Parts.rows.reduce((sum, r) => sum + Number(r.amountCents), 0)).toBe(9900);
   }, 20000);
+
+  it('lets the group owner accept a guest counteroffer via participantId leaving exact unallocated cents', async () => {
+    const owner = await signup(20);
+    const member = await signup(21);
+    const outsider = await signup(22);
+
+    const groupRes = await app.inject({ method: 'POST', url: '/api/groups', headers: { cookie: owner.cookie, origin: baseURL }, payload: { name: 'Guest Counter Crew' } });
+    expect(groupRes.statusCode).toBe(201);
+    const groupId = groupRes.json().id as string;
+    const grpInv = await app.inject({ method: 'POST', url: `/api/groups/${groupId}/invitations`, headers: { cookie: owner.cookie, origin: baseURL } });
+    const grpTok = new URLSearchParams(new URL(grpInv.json().link).hash.slice(1)).get('invite')!;
+    expect((await app.inject({ method: 'POST', url: '/api/invitations/accept', headers: { cookie: member.cookie, origin: baseURL }, payload: { token: grpTok } })).statusCode).toBe(200);
+
+    const propRes = await app.inject({
+      method: 'POST',
+      url: `/api/groups/${groupId}/proposals`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: {
+        item: 'Cooler',
+        budgetCents: 12000,
+        requirements: 'Shared cooler',
+        productUrl: 'https://merchant.example/cooler',
+        totalCents: 9000,
+        participantIds: [owner.id, member.id],
+      },
+    });
+    expect(propRes.statusCode).toBe(201);
+    const proposalId = propRes.json().id as string;
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/submit`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 1 } })).statusCode).toBe(200);
+    expect((await app.inject({
+      method: 'PUT',
+      url: `/api/proposals/${proposalId}/revision`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: {
+        expectedVersion: 2,
+        item: 'Cooler',
+        budgetCents: 12000,
+        requirements: 'Shared cooler',
+        productUrl: 'https://merchant.example/cooler',
+        totalCents: 9000,
+        participantIds: [owner.id, member.id],
+        buyerId: owner.id,
+        allocation: { mode: 'equal' },
+      },
+    })).statusCode).toBe(200);
+
+    const slot = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/guests`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { displayName: 'Sam' } });
+    const guestPid = slot.json().participant.id as string;
+    const guestRedeem = await app.inject({ method: 'POST', url: '/api/guest/redeem', headers: { origin: baseURL }, payload: { token: tokenFromLink(slot.json().invitation.link) } });
+    const guestCookie = guestCookiePair(guestRedeem.headers);
+
+    // Assign guest equally across 3 participants ($90.00 -> $30/$30/$30) on v4.
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/guests/${guestPid}/assign`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 3 } })).statusCode).toBe(200);
+
+    // Member also submits a counteroffer so we can verify participantId never matches a registered user's decision.
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/respond`, headers: { cookie: member.cookie, origin: baseURL }, payload: { expectedVersion: 4, type: 'counteroffer', amountCents: 2500 } })).statusCode).toBe(200);
+    const memberPidRow = await pool.query<{ id: string }>(
+      'SELECT id FROM "transaction_participant" WHERE "subjectType" = \'proposal\' AND "subjectId" = $1 AND "userId" = $2',
+      [proposalId, member.id],
+    );
+    const memberPid = memberPidRow.rows[0].id;
+
+    // Guest submits a lower counteroffer ($20.00 vs $30.00 -> $10.00 unallocated).
+    expect((await app.inject({ method: 'POST', url: '/api/guest/respond', headers: { cookie: guestCookie, origin: baseURL }, payload: { expectedVersion: 4, type: 'counteroffer', amountCents: 2000 } })).statusCode).toBe(200);
+
+    // XOR validation rejects neither and both with 400.
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/accept-counteroffer`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 4 } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/accept-counteroffer`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 4, userId: member.id, participantId: guestPid } })).statusCode).toBe(400);
+
+    // Authz: unauth 401, outsider 404, non-owner member 403.
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/accept-counteroffer`, headers: { origin: baseURL }, payload: { expectedVersion: 4, participantId: guestPid } })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/accept-counteroffer`, headers: { cookie: outsider.cookie, origin: baseURL }, payload: { expectedVersion: 4, participantId: guestPid } })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/accept-counteroffer`, headers: { cookie: member.cookie, origin: baseURL }, payload: { expectedVersion: 4, participantId: guestPid } })).statusCode).toBe(403);
+
+    // Passing a registered member's participantId fails with 404 (never touches registered user rows).
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/accept-counteroffer`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 4, participantId: memberPid } })).statusCode).toBe(404);
+
+    // Owner accepts guest counteroffer -> v5 has guest at 2000 and unallocatedCents = 1000.
+    const accepted = await app.inject({
+      method: 'POST',
+      url: `/api/proposals/${proposalId}/accept-counteroffer`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { expectedVersion: 4, participantId: guestPid },
+    });
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.json()).toEqual({ id: proposalId, version: 5, status: 'NEGOTIATING', unallocatedCents: 1000 });
+
+    const detail = await app.inject({ method: 'GET', url: `/api/proposals/${proposalId}`, headers: { cookie: owner.cookie } });
+    const v5 = detail.json().versions.find((v: { version: number }) => v.version === 5);
+    expect(v5.unallocatedCents).toBe(1000);
+    expect(v5.guestParticipants[0]).toMatchObject({ participantId: guestPid, amountCents: 2000, approved: false });
+    expect(Object.keys(v5.guestParticipants[0]).sort()).toEqual(['amountCents', 'approved', 'displayName', 'participantId', 'responses']);
+
+    // Member picks up the remaining $10.00 -> v6 is fully allocated.
+    const claim = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/claim`, headers: { cookie: member.cookie, origin: baseURL }, payload: { expectedVersion: 5 } });
+    expect(claim.statusCode).toBe(200);
+    expect(claim.json()).toMatchObject({ version: 6, status: 'NEGOTIATING', unallocatedCents: 0 });
+
+    // All three re-approve v6 -> APPROVED.
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/approve`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 6 } })).json().status).toBe('NEGOTIATING');
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/approve`, headers: { cookie: member.cookie, origin: baseURL }, payload: { expectedVersion: 6 } })).json().status).toBe('NEGOTIATING');
+    expect((await app.inject({ method: 'POST', url: '/api/guest/approve', headers: { cookie: guestCookie, origin: baseURL }, payload: { expectedVersion: 6 } })).json().status).toBe('APPROVED');
+  }, 20000);
 });

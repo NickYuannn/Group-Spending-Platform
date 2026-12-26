@@ -537,22 +537,32 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Total required before accepting a counteroffer' });
       }
-      const decision = await client.query(
-        'SELECT "amountCents" FROM "proposal_decision" WHERE "versionId" = $1 AND "userId" = $2 AND type = \'counteroffer\'',
-        [row.id, input.data.userId],
-      );
+      const isGuestTarget = input.data.participantId !== undefined;
+      const decision = isGuestTarget
+        ? await client.query(
+          'SELECT "amountCents" FROM "proposal_decision" WHERE "versionId" = $1 AND "participantId" = $2 AND "userId" IS NULL AND type = \'counteroffer\'',
+          [row.id, input.data.participantId],
+        )
+        : await client.query(
+          'SELECT "amountCents" FROM "proposal_decision" WHERE "versionId" = $1 AND "userId" = $2 AND type = \'counteroffer\'',
+          [row.id, input.data.userId],
+        );
       if (!decision.rowCount || decision.rows[0].amountCents === null) {
         await client.query('ROLLBACK');
         return reply.code(404).send({ error: 'Counteroffer not found for this participant' });
       }
       const counterCents = Number(decision.rows[0].amountCents);
       const currentShares = await loadCurrentVersionShares(client, row.id as string);
-      if (!currentShares.some(share => share.userId === input.data.userId)) {
+      const matchesTarget = (share: { participantId: string; userId: string | null }) =>
+        isGuestTarget
+          ? share.participantId === input.data.participantId && share.userId === null
+          : share.userId === input.data.userId;
+      if (!currentShares.some(matchesTarget)) {
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Counteroffer author is no longer a participant' });
       }
       const totalCents = Number(row.totalCents);
-      const nextEntries = currentShares.map(share => share.userId === input.data.userId ? { ...share, amountCents: counterCents } : share);
+      const nextEntries = currentShares.map(share => matchesTarget(share) ? { ...share, amountCents: counterCents } : share);
       const nextUnallocated = unallocatedCents(totalCents, nextEntries.map(s => ({ userId: s.participantId, amountCents: s.amountCents })));
       if (nextUnallocated < 0) {
         await client.query('ROLLBACK');

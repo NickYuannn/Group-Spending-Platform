@@ -42,8 +42,12 @@ export const claimRemainingSchema = z.object({
 }).strict();
 export const acceptCounterofferSchema = z.object({
   expectedVersion: z.number().int().min(1).max(2147483646),
-  userId: z.string().min(1).max(128),
-}).strict();
+  userId: z.string().min(1).max(128).optional(),
+  participantId: z.string().min(1).max(128).optional(),
+}).strict().refine(
+  value => (value.userId !== undefined) !== (value.participantId !== undefined),
+  'Provide exactly one of userId or participantId',
+);
 export const friendRequestSchema = z.object({ email: z.email().trim().toLowerCase().max(254) }).strict();
 export const directInviteSchema = z.object({ inviteeId: z.string().min(1).max(128) }).strict();
 export const respondInviteSchema = z.object({ action: z.enum(['accept', 'decline']) }).strict();
