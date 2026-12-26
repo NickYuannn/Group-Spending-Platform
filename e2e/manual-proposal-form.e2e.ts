@@ -46,7 +46,7 @@ test('compact manual proposal form fits desktop viewport, previews live splits, 
     }
     await alice.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
     await alice.getByRole('button', { name: 'CompactTest', exact: true }).click();
-    await expect(alice.getByText('Carol', { exact: true })).toBeVisible();
+    await expect(alice.locator('.rail-member-name').getByText('Carol', { exact: true })).toBeVisible();
 
     await alice.getByRole('button', { name: 'New proposal' }).click();
     await expect(alice.getByText(/unverified estimates/i)).toBeVisible();
