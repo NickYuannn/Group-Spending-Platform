@@ -87,6 +87,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   const [busy, setBusy] = useState(false);
   const [pendingOffer, setPendingOffer] = useState<(PendingOffer & { groupId: string | null }) | null>(null);
   const [selectedOffer, setSelectedOffer] = useState<SelectedOfferDraft | null>(null);
+  const [clearOfferNonce, setClearOfferNonce] = useState(0);
   const [recentOffers, setRecentOffers] = useState<SelectedOfferDraft[]>([]);
   const [groupProposals, setGroupProposals] = useState<PurchaseDashboardItem[]>([]);
   const [groupSummaryLoading, setGroupSummaryLoading] = useState(false);
@@ -106,6 +107,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   const latest = useRef(createLatestOnly());
   const latestGroups = useRef(createLatestOnly());
   const latestProposals = useRef(createLatestOnly());
+  const summaryReqGen = useRef(0);
   const latestPreview = useRef(createLatestOnly());
   const selectedId = useRef<string | null>(null);
 
@@ -184,6 +186,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   }, [token]);
 
   const loadGroupSummary = useCallback(async (groupId: string) => {
+    const gen = ++summaryReqGen.current;
     setGroupSummaryLoading(true);
     try {
       const loaded = await latestProposals.current(async () => {
@@ -191,17 +194,19 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
         if (!response.ok) throw new Error('Could not load group summary.');
         return (await response.json()).proposals as PurchaseDashboardItem[];
       });
-      if (loaded && selectedId.current === groupId) {
+      if (loaded && selectedId.current === groupId && summaryReqGen.current === gen) {
         setGroupSummaryError('');
         setGroupProposals(loaded);
       }
     } catch {
-      if (selectedId.current === groupId) {
+      if (selectedId.current === groupId && summaryReqGen.current === gen) {
         setGroupProposals([]);
         setGroupSummaryError('Could not load group activity.');
       }
     } finally {
-      if (selectedId.current === groupId) setGroupSummaryLoading(false);
+      if (selectedId.current === groupId && summaryReqGen.current === gen) {
+        setGroupSummaryLoading(false);
+      }
     }
   }, []);
 
@@ -216,6 +221,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
     if (clearMessages) { setError(''); setNotice(''); }
     setSelected(group);
     if (changed) {
+      summaryReqGen.current += 1;
       latestProposals.current.invalidate();
       setGroupProposals([]);
       setGroupSummaryError('');
@@ -223,7 +229,6 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
       setInviteOpen(false);
       setInviteLink(''); setMembers([]); setInvites([]); setDirectInvites([]);
     }
-    void loadGroupSummary(group.id);
     try {
       const data = await latest.current(async () => {
         const response = await fetch(`/api/groups/${group.id}`);
@@ -255,7 +260,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
     } catch {
       if (selectedId.current === group.id) setLoadError('Could not load this group.');
     }
-  }, [loadGroupSummary, userId]);
+  }, [userId]);
 
   useEffect(() => {
     if (selectedId.current || !groups.length) return;
@@ -280,6 +285,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
       if (current) await select(current, false);
       else if (loaded[0]) await select(loaded[0], false);
       else {
+        summaryReqGen.current += 1;
         latest.current.invalidate();
         latestProposals.current.invalidate();
         selectedId.current = null;
@@ -625,7 +631,8 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
           actionLabel={selected ? `Send to ${selected.name}` : 'Save offer & create group'}
           onSelectOffer={handleSendOffer}
           onSelectionChange={setSelectedOffer}
-          onOfferViewed={handleOfferViewed} />
+          onOfferViewed={handleOfferViewed}
+          clearSelectionNonce={clearOfferNonce} />
       </section>
 
       <section aria-label="Account" hidden={tab !== 'account'}>
@@ -712,7 +719,10 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
         selectedOffer={selectedOffer}
         recentOffers={recentOffers}
         onSelectRecent={setSelectedOffer}
-        onClearSelection={() => setSelectedOffer(null)}
+        onClearSelection={() => {
+          setClearOfferNonce(value => value + 1);
+          setSelectedOffer(null);
+        }}
         onProposeOffer={handleSendOffer}
       />
     )}

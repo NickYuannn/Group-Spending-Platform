@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent, type MouseEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent } from 'react';
 import { compareOfferToCriteria, formatBudgetFit } from '../shared/compare.js';
 import { isDemoOffer, type CatalogBrowseResult, type Fee, type ManualOffer, type OfferSelection, type ProductOffer } from '../shared/discovery.js';
 import { CatalogBrowser } from './CatalogBrowser.js';
@@ -74,6 +74,7 @@ export function DiscoveryPanel({
   onDemoCatalog,
   onSelectionChange,
   onOfferViewed,
+  clearSelectionNonce = 0,
 }: {
   heading?: string;
   headingLevel?: 2 | 3;
@@ -85,6 +86,7 @@ export function DiscoveryPanel({
   onDemoCatalog?: (configured: boolean) => void;
   onSelectionChange?: (chosen: SelectedOfferDraft | null) => void;
   onOfferViewed?: (chosen: SelectedOfferDraft) => void;
+  clearSelectionNonce?: number;
 }) {
   const [query, setQuery] = useState('');
   const [result, setResult] = useState<DiscoveryResponse | null>(null);
@@ -101,6 +103,10 @@ export function DiscoveryPanel({
   const latest = useRef(createLatestOnly());
   const latestCatalogProduct = useRef(createLatestOnly());
   const searchGen = useRef(0);
+
+  useEffect(() => {
+    if (clearSelectionNonce > 0) latestCatalogProduct.current.invalidate();
+  }, [clearSelectionNonce]);
 
   function reportOffer(chosen: SelectedOfferDraft) {
     onSelectionChange?.(chosen);

@@ -84,10 +84,20 @@ export type LifecycleSummaryRow = {
 export type GroupLifecycleSummary = {
   totalCount: number;
   rows: LifecycleSummaryRow[];
-  unsettledOutstandingCents: number | null;
-  unsettledAllSimulated: boolean;
+  simulatedRemainingCents: number | null;
+  pilotRemainingCents: number | null;
   hasAnyActionable: boolean;
 };
+
+function sumCompleteOutstandingCents(
+  entries: readonly { outstandingCents: number | null }[],
+): number | null {
+  if (entries.length === 0 || !entries.every(entry => entry.outstandingCents !== null)) {
+    return null;
+  }
+  const sum = entries.reduce((acc, entry) => acc + (entry.outstandingCents ?? 0), 0);
+  return Number.isSafeInteger(sum) && sum > 0 ? sum : null;
+}
 
 /** Derives real actionable group counts from shared dashboard classification logic. */
 export function summarizeGroupLifecycle(
@@ -100,16 +110,12 @@ export function summarizeGroupLifecycle(
     entry => entry.settlementStatus === 'self_reported_unverified',
   ).length;
   const unsettledEntries = classified.filter(entry => entry.section === 'purchased_unsettled');
-
-  let unsettledOutstandingCents: number | null = null;
-  let unsettledAllSimulated = false;
-  if (unsettledEntries.length > 0 && unsettledEntries.every(entry => entry.outstandingCents !== null)) {
-    const sum = unsettledEntries.reduce((acc, entry) => acc + (entry.outstandingCents ?? 0), 0);
-    if (Number.isSafeInteger(sum) && sum > 0) {
-      unsettledOutstandingCents = sum;
-      unsettledAllSimulated = unsettledEntries.every(entry => entry.isSimulated);
-    }
-  }
+  const simulatedRemainingCents = sumCompleteOutstandingCents(
+    unsettledEntries.filter(entry => entry.isSimulated),
+  );
+  const pilotRemainingCents = sumCompleteOutstandingCents(
+    unsettledEntries.filter(entry => !entry.isSimulated),
+  );
 
   const candidates: LifecycleSummaryRow[] = [
     { id: 'needs_attention', label: 'Needs your action', count: counts.needs_attention, tone: 'attention' },
@@ -125,8 +131,8 @@ export function summarizeGroupLifecycle(
   return {
     totalCount: classified.length,
     rows,
-    unsettledOutstandingCents,
-    unsettledAllSimulated,
+    simulatedRemainingCents,
+    pilotRemainingCents,
     hasAnyActionable: rows.some(row => row.id !== 'completed'),
   };
 }
@@ -467,16 +473,24 @@ export function GroupsContextSidebar({
                     </li>
                   ))}
                 </ul>
-                {summary.unsettledOutstandingCents !== null && (
+                {(summary.simulatedRemainingCents !== null || summary.pilotRemainingCents !== null) && (
                   <div className="context-share-box">
-                    <div className="context-share-row">
-                      <span className="context-meta">
-                        {summary.unsettledAllSimulated ? 'Simulated remaining' : 'Unreported remaining'}
-                      </span>
-                      <span className="context-strong context-num">
-                        ${formatDollars(summary.unsettledOutstandingCents)}
-                      </span>
-                    </div>
+                    {summary.simulatedRemainingCents !== null && (
+                      <div className="context-share-row">
+                        <span className="context-meta">Simulated remaining</span>
+                        <span className="context-strong context-num">
+                          ${formatDollars(summary.simulatedRemainingCents)}
+                        </span>
+                      </div>
+                    )}
+                    {summary.pilotRemainingCents !== null && (
+                      <div className="context-share-row">
+                        <span className="context-meta">Unreported remaining</span>
+                        <span className="context-strong context-num">
+                          ${formatDollars(summary.pilotRemainingCents)}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 )}
               </>

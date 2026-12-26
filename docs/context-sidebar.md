@@ -18,7 +18,7 @@ The signed-in workspace displays a responsive right sidebar (`ContextSidebar`) t
 ### Groups
 - Loads `GET /api/groups/:id/proposals` guarded by `createLatestOnly()` and keyed by the selected group ID so switching groups clears stale counts immediately.
 - Reuses `groupDashboardItems()` from `src/shared/purchaseDashboard.ts` to show only non-zero real counts (needs your action, pending approvals, payment reports to review, ready to purchase, unsettled purchases, awaiting payment, simulated settled).
-- Shows an exact integer-cent remaining sum only when every unsettled item provides a non-null `outstandingCents`.
+- Shows separate exact integer-cent remaining totals for sandbox (**Simulated remaining**) and pilot (**Unreported remaining**) unsettled items, only when every unsettled item in that mode provides a non-null `outstandingCents`. Never conflates simulated and pilot totals.
 - Lists group members and quick actions (**View proposals**, **Invite member** for owners, **Browse offers**).
 
 ### People

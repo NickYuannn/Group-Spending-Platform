@@ -123,8 +123,8 @@ describe('summarizeGroupLifecycle', () => {
     ], 'u-a');
 
     expect(summary.totalCount).toBe(3);
-    expect(summary.unsettledOutstandingCents).toBe(3000);
-    expect(summary.unsettledAllSimulated).toBe(false);
+    expect(summary.simulatedRemainingCents).toBeNull();
+    expect(summary.pilotRemainingCents).toBe(3000);
     expect(summary.rows.map(row => [row.id, row.count])).toEqual([
       ['needs_attention', 1],
       ['pending_approvals', 1],
@@ -135,13 +135,76 @@ describe('summarizeGroupLifecycle', () => {
     ]);
   });
 
-  it('does not fabricate a summed remaining balance if any unsettled item is missing outstandingCents', () => {
+  it('does not fabricate a summed remaining balance if any unsettled item in that mode is missing outstandingCents', () => {
     const summary = summarizeGroupLifecycle([
       makeProposal('p-1', 'PURCHASE_REPORTED', { mode: 'pilot', nonBuyerRequiredCents: null, isBuyer: true }),
       makeProposal('p-2', 'EXTERNAL_SETTLEMENT_REPORTED', { mode: 'pilot', nonBuyerRequiredCents: 5000, externalReportedCents: 1000, isBuyer: true }),
     ], 'u-a');
 
-    expect(summary.unsettledOutstandingCents).toBeNull();
+    expect(summary.pilotRemainingCents).toBeNull();
+    expect(summary.simulatedRemainingCents).toBeNull();
+  });
+
+  it('separates sandbox simulated and pilot unsettled totals without conflating them', () => {
+    const mixedProposals = [
+      makeProposal('p-sim', 'PURCHASE_RECORDED', {
+        mode: 'sandbox',
+        isSimulated: true,
+        isBuyer: false,
+        nonBuyerRequiredCents: 4500,
+        sandboxSettledCents: 1000,
+      }),
+      makeProposal('p-pilot', 'EXTERNAL_SETTLEMENT_REPORTED', {
+        mode: 'pilot',
+        isSimulated: false,
+        isBuyer: true,
+        nonBuyerRequiredCents: 6000,
+        externalReportedCents: 2000,
+      }),
+    ];
+    const summary = summarizeGroupLifecycle(mixedProposals, 'u-a');
+    expect(summary.simulatedRemainingCents).toBe(3500);
+    expect(summary.pilotRemainingCents).toBe(4000);
+
+    const html = renderToStaticMarkup(
+      createElement(GroupsContextSidebar, {
+        group: { id: 'g-1', name: 'Mixed Group', ownerId: 'u-a' },
+        userId: 'u-a',
+        members: [{ id: 'u-a', name: 'Alice' }],
+        proposals: mixedProposals,
+        loading: false,
+        error: '',
+        onRetry: () => {},
+        onOpenInvite: () => {},
+        onJumpToProposals: () => {},
+        onBrowseDiscover: () => {},
+      }),
+    );
+    expect(html).toContain('Simulated remaining');
+    expect(html).toContain('$35.00');
+    expect(html).toContain('Unreported remaining');
+    expect(html).toContain('$40.00');
+    expect(html).not.toContain('$75.00');
+  });
+
+  it('omits only the incomplete mode sum while preserving the complete mode sum', () => {
+    const summary = summarizeGroupLifecycle([
+      makeProposal('p-sim', 'PURCHASE_RECORDED', {
+        mode: 'sandbox',
+        isSimulated: true,
+        isBuyer: false,
+        nonBuyerRequiredCents: 2500,
+        sandboxSettledCents: 500,
+      }),
+      makeProposal('p-pilot-missing', 'PURCHASE_REPORTED', {
+        mode: 'pilot',
+        isSimulated: false,
+        isBuyer: true,
+        nonBuyerRequiredCents: null,
+      }),
+    ], 'u-a');
+    expect(summary.simulatedRemainingCents).toBe(2000);
+    expect(summary.pilotRemainingCents).toBeNull();
   });
 });
 
