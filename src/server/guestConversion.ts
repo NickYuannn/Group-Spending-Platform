@@ -156,29 +156,17 @@ export function registerGuestConversion(
         });
       }
 
-      // Atomically convert identity while preserving stable participantId, immutable versions,
-      // exact integer-cent amounts, and prior decision attribution.
+      // Atomically link identity on transaction_participant ONLY, preserving stable participantId,
+      // immutable versions, exact integer-cent amounts, and prior decision attribution.
+      // Intentionally leaves proposal_participant.userId / proposal_decision.userId as NULL so
+      // non-member converted guests remain recognized as guests by mixed-proposal/funding guards
+      // and their Better Auth userId is never exposed to group members via GET /api/proposals/:id.
       await client.query(
         `UPDATE "transaction_participant"
          SET status = 'converted', "userId" = $2, "updatedAt" = clock_timestamp()
          WHERE id = $1`,
         [participant.id, authUserId],
       );
-
-      if (participant.subjectType === 'proposal') {
-        await client.query(
-          `UPDATE "proposal_participant"
-           SET "userId" = $2
-           WHERE "participantId" = $1 AND "userId" IS NULL`,
-          [participant.id, authUserId],
-        );
-        await client.query(
-          `UPDATE "proposal_decision"
-           SET "userId" = $2
-           WHERE "participantId" = $1 AND "userId" IS NULL`,
-          [participant.id, authUserId],
-        );
-      }
 
       await revokeActiveGuestSessions(client, participant.id, 'converted_to_account');
 

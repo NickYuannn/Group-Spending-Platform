@@ -28,12 +28,12 @@ Identities are **never** linked by display name, email guess, or read-only previ
 - Missing or non-`true` `confirm` returns `400`.
 
 ### Atomic transaction semantics
-Inside a single PostgreSQL transaction using canonical lock order (`transaction_participant FOR UPDATE`, then `guest_session` re-validation and credential revocation):
+Inside a single PostgreSQL transaction using canonical lock order (`transaction_participant FOR UPDATE` → `guest_invitation` revocation → `guest_session FOR UPDATE` re-validation and revocation):
 1. Verifies `kind = 'guest'`, matching `(subjectType, subjectId)`, and active status (`converted` returns `409 already_converted`, `removed` returns `409 participant_removed`).
 2. Re-validates the active `guest_session` (`revokedAt IS NULL AND expiresAt > clock_timestamp()`).
 3. Prevents participant collision: if the signed-in user already has a `transaction_participant` row for the same `(subjectType, subjectId)`, returns `409 already_participant` without merging rows.
 4. Updates `transaction_participant` to `status = 'converted'`, `userId = authUserId`, `updatedAt = clock_timestamp()`, keeping the original `participantId` intact.
-5. For `subjectType = 'proposal'`, backfills `userId = authUserId` on `proposal_participant` and `proposal_decision` where `participantId = tp.id AND userId IS NULL`. Immutable `proposal_version` rows, exact integer-cent `amountCents`, and prior approval/decision attribution are preserved unchanged.
+5. Intentionally leaves `proposal_participant.userId` and `proposal_decision.userId` as `NULL` so non-member converted guests remain recognized as guests by mixed-proposal and sandbox-funding guards (`proposals.ts`, `funding.ts`) and their Better Auth `userId` is never exposed to group members via `GET /api/proposals/:id`. Immutable `proposal_version` rows, exact integer-cent `amountCents`, and prior approval/decision attribution are preserved unchanged via stable `participantId`.
 6. Revokes all active `guest_session` rows (`revokedReason = 'converted_to_account'`) and unredeemed `guest_invitation` rows (`revokedBy = authUserId`) for that `participantId`.
 7. Appends an `audit_event` (`action = 'guest.converted_to_account'`, `actorId = authUserId`, `environment = 'pilot'`, `isSimulated = false`, details containing only `{ participantId, subjectType, subjectId }` with zero raw secrets or PII).
 8. Clears the `octo_guest_session` cookie on success.

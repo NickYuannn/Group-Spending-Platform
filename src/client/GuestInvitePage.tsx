@@ -69,11 +69,13 @@ export function GuestInvitePage({
   mode,
   onDone,
   onBackToAccount,
+  onRequestSignIn,
   hasSignedInUser,
 }: {
   mode: GuestPageMode;
   onDone: () => void;
   onBackToAccount?: () => void;
+  onRequestSignIn?: () => void;
   hasSignedInUser: boolean;
 }) {
   const [inviteState, setInviteState] = useState<InvitePreviewState>({ kind: 'loading' });
@@ -289,6 +291,7 @@ export function GuestInvitePage({
           </p>
           <GuestActionControls
             onSessionLost={() => { setTransaction(null); onDone(); }}
+            onActionState={hasAction => { if (hasAction) setHasCompletedAction(true); }}
             onProposalChanged={() => {
               setHasCompletedAction(true);
               void fetch('/api/guest/transaction')
@@ -301,7 +304,7 @@ export function GuestInvitePage({
           <GuestConversionCard
             hasCompletedAction={hasCompletedAction}
             hasSignedInUser={hasSignedInUser}
-            onRequestSignIn={onDone}
+            onRequestSignIn={onRequestSignIn ?? onDone}
           />
           <div className="guest-actions">
             <button type="button" className="ghost-button" disabled={busy} onClick={() => void leaveGuestSession()}>

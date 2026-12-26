@@ -22,11 +22,18 @@ function App() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
   const [guestMode, setGuestMode] = useState<GuestPageMode | null>(() => readGuestModeFromHash());
+  const [resumeGuestAfterAuth, setResumeGuestAfterAuth] = useState(false);
 
   async function refresh() {
     const response = await fetch('/api/me');
-    if (response.ok) setUser(await response.json() as User);
-    else if (response.status === 401) {
+    if (response.ok) {
+      setUser(await response.json() as User);
+      if (resumeGuestAfterAuth) {
+        setResumeGuestAfterAuth(false);
+        const guestRes = await fetch('/api/guest/session');
+        if (guestRes.ok) setGuestMode({ kind: 'session' });
+      }
+    } else if (response.status === 401) {
       setUser(null);
       if (!readGuestModeFromHash()) {
         const guestRes = await fetch('/api/guest/session');
@@ -93,6 +100,10 @@ function App() {
         hasSignedInUser={user !== null}
         onDone={dismissGuestMode}
         onBackToAccount={user ? dismissGuestMode : undefined}
+        onRequestSignIn={() => {
+          setResumeGuestAfterAuth(true);
+          dismissGuestMode();
+        }}
       />
       <footer className="site-footer">A little easier, together.</footer>
       {error && <p className="app-error" role="alert">{error}</p>}

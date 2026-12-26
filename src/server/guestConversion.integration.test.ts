@@ -264,17 +264,49 @@ describe('guest-to-account conversion and participation history (#92)', () => {
     );
     expect(tpRow.rows[0]).toEqual({ kind: 'guest', status: 'converted', userId: guestAccount.id });
 
-    const ppRow = await pool.query<{ participantId: string; userId: string; amountCents: number }>(
+    const ppRow = await pool.query<{ participantId: string; userId: string | null; amountCents: number }>(
       'SELECT "participantId", "userId", "amountCents" FROM "proposal_participant" WHERE "versionId" = $1 AND "participantId" = $2',
       [versionId, guest.participantId],
     );
-    expect(ppRow.rows[0]).toEqual({ participantId: guest.participantId, userId: guestAccount.id, amountCents: 4525 });
+    expect(ppRow.rows[0]).toEqual({ participantId: guest.participantId, userId: null, amountCents: 4525 });
 
-    const pdRow = await pool.query<{ participantId: string; userId: string; type: string; amountCents: number }>(
+    const pdRow = await pool.query<{ participantId: string; userId: string | null; type: string; amountCents: number }>(
       'SELECT "participantId", "userId", type, "amountCents" FROM "proposal_decision" WHERE "versionId" = $1 AND "participantId" = $2',
       [versionId, guest.participantId],
     );
-    expect(pdRow.rows[0]).toEqual({ participantId: guest.participantId, userId: guestAccount.id, type: 'approve', amountCents: 4525 });
+    expect(pdRow.rows[0]).toEqual({ participantId: guest.participantId, userId: null, type: 'approve', amountCents: 4525 });
+
+    // Non-member converted guest's userId MUST NOT leak in GET /api/proposals/:id,
+    // and mixed-proposal guards (revision & sandbox funding) must still reject cleanly with 409.
+    const propDetail = await app.inject({ method: 'GET', url: `/api/proposals/${proposalId}`, headers: { cookie: owner.cookie } });
+    expect(propDetail.statusCode).toBe(200);
+    expect(JSON.stringify(propDetail.json())).not.toContain(guestAccount.id);
+
+    const revAttempt = await app.inject({
+      method: 'PUT',
+      url: `/api/proposals/${proposalId}/revision`,
+      headers: { origin: baseURL, cookie: owner.cookie },
+      payload: {
+        expectedVersion: 1,
+        item: 'Converted Chair',
+        budgetCents: 10000,
+        requirements: 'Updated',
+        productUrl: 'https://merchant.example/chair',
+        totalCents: 9050,
+        participantIds: [owner.id],
+        buyerId: owner.id,
+        allocation: { mode: 'equal' },
+      },
+    });
+    expect(revAttempt.statusCode).toBe(409);
+
+    const fundAttempt = await app.inject({
+      method: 'POST',
+      url: `/api/proposals/${proposalId}/funding/start`,
+      headers: { origin: baseURL, cookie: owner.cookie },
+      payload: { expectedVersion: 1, idempotencyKey: `conv-fund-${randomUUID()}` },
+    });
+    expect(fundAttempt.statusCode).toBe(409);
 
     // Guest session revoked immediately with reason converted_to_account.
     const sessRow = await pool.query<{ revokedAt: Date | null; revokedReason: string | null }>(

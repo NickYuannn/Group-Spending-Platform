@@ -53,9 +53,11 @@ type GuestProposalView = {
 export function GuestActionControls({
   onSessionLost,
   onProposalChanged,
+  onActionState,
 }: {
   onSessionLost: () => void;
   onProposalChanged?: () => void;
+  onActionState?: (hasAction: boolean) => void;
 }) {
   const [view, setView] = useState<GuestProposalView | null>(null);
   const [counterInput, setCounterInput] = useState('');
@@ -85,11 +87,14 @@ export function GuestActionControls({
       return;
     }
     setView(outcome.data);
+    if (outcome.data.yourParticipant.decision !== null || outcome.data.settlement.yourReports.length > 0) {
+      onActionState?.(true);
+    }
     if (!prefilledAmountRef.current && outcome.data.settlement.yourRemainingCents > 0) {
       prefilledAmountRef.current = true;
       setReportAmount(formatDollars(outcome.data.settlement.yourRemainingCents));
     }
-  }, [onSessionLost]);
+  }, [onSessionLost, onActionState]);
 
   useEffect(() => {
     const runner = latest.current;
