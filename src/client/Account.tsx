@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { createLatestOnly } from './latest.js';
 import { formatDollars } from './OfferSummary.js';
+import { PayoutMethodsPanel } from './PayoutMethodsPanel.js';
 
 export type AccountUser = { id: string; name: string; email: string };
 
@@ -130,6 +131,8 @@ export function Account({
           </li>
         </ul>
       </div>
+
+      <PayoutMethodsPanel userId={user.id} />
 
       <div className="account-section space-y-2" aria-labelledby="guest-history-heading">
         <p id="guest-history-heading" className="prompt-label">Guest participation history</p>

@@ -496,3 +496,40 @@ export const affiliateLinkEvent = pgTable('affiliate_link_event', {
   check('affiliate_event_currency_chk', sql`${table.currency} = 'USD'`),
   check('affiliate_event_commission_chk', sql`(${table.eventKind} = 'click' AND ${table.commissionCents} IS NULL) OR (${table.eventKind} = 'confirmed_commission' AND ${table.commissionCents} IS NOT NULL AND ${table.commissionCents} >= 0 AND ${table.isAffiliate} = true)`),
 ]);
+
+export const userPayoutMethod = pgTable('user_payout_method', {
+  id: text('id').primaryKey(),
+  userId: text('userId').notNull().references(() => user.id),
+  method: text('method').notNull(),
+  handle: text('handle').notNull(),
+  label: text('label'),
+  isDefault: boolean('isDefault').notNull().default(false),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
+  deletedAt: timestamp('deletedAt', { withTimezone: true }),
+}, table => [
+  index('user_payout_method_user_idx').on(table.userId),
+  uniqueIndex('user_payout_method_active_default_idx').on(table.userId).where(sql`${table.deletedAt} IS NULL AND ${table.isDefault} = true`),
+  check('user_payout_method_method_chk', sql`${table.method} IN ('venmo', 'paypal', 'cashapp', 'zelle', 'paypal_pool')`),
+  check('user_payout_method_handle_chk', sql`char_length(btrim(${table.handle})) > 0 AND char_length(${table.handle}) <= 254`),
+  check('user_payout_method_label_chk', sql`${table.label} IS NULL OR char_length(${table.label}) <= 80`),
+]);
+
+export const paymentRecipientSnapshot = pgTable('payment_recipient_snapshot', {
+  id: text('id').primaryKey(),
+  subjectType: text('subjectType').notNull(),
+  subjectId: text('subjectId').notNull(),
+  versionId: text('versionId').references(() => proposalVersion.id),
+  recipientUserId: text('recipientUserId').notNull().references(() => user.id),
+  recipientDisplayName: text('recipientDisplayName').notNull(),
+  methodsJson: text('methodsJson').notNull(),
+  createdBy: text('createdBy').notNull().references(() => user.id),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  uniqueIndex('payment_recipient_snapshot_subject_version_idx').on(table.subjectType, table.subjectId, table.versionId).where(sql`${table.versionId} IS NOT NULL`),
+  index('payment_recipient_snapshot_subject_idx').on(table.subjectType, table.subjectId),
+  index('payment_recipient_snapshot_recipient_idx').on(table.recipientUserId),
+  check('payment_recipient_snapshot_subject_type_chk', sql`${table.subjectType} IN ('proposal', 'receipt')`),
+  check('payment_recipient_snapshot_name_chk', sql`char_length(btrim(${table.recipientDisplayName})) > 0`),
+  check('payment_recipient_snapshot_methods_chk', sql`char_length(btrim(${table.methodsJson})) > 0`),
+]);
