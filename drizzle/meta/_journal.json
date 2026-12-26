@@ -99,6 +99,13 @@
       "when": 1798241643365,
       "tag": "0013_guest_actions_settlement",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1798300140205,
+      "tag": "0014_private_group_invites",
+      "breakpoints": true
     }
   ]
 }
