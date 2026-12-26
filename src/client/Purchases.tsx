@@ -15,7 +15,8 @@ import { GuestInvitesPanel } from './GuestInvitesPanel.js';
 
 type Member = { id: string; name: string };
 type Share = { userId: string; amountCents: number };
-type Version = { version: number; item: string; budgetCents: number; requirements: string; productUrl: string | null; totalCents: number | null; unallocatedCents?: number | null; participantIds: string[]; allocation: { mode: 'equal' | 'custom'; shares: Share[] } | null; buyerId?: string | null; offer?: ProductOfferSnapshot | null; approvals?: { userId: string }[]; responses?: { userId: string; type: string; amountCents: number | null }[] };
+type GuestParticipantView = { participantId: string; displayName: string; amountCents: number | null; approved: boolean; responses: { type: string; amountCents: number | null }[] };
+type Version = { version: number; item: string; budgetCents: number; requirements: string; productUrl: string | null; totalCents: number | null; unallocatedCents?: number | null; participantIds: string[]; guestParticipants?: GuestParticipantView[]; allocation: { mode: 'equal' | 'custom'; shares: Share[] } | null; buyerId?: string | null; offer?: ProductOfferSnapshot | null; approvals?: { userId: string }[]; responses?: { userId: string; type: string; amountCents: number | null }[] };
 type Detail = { proposal: PurchaseListItem & { groupOwnerId?: string; createdBy?: string }; versions: Version[] };
 export type PendingOffer = SelectedOfferDraft & { nonce: string };
 
@@ -345,22 +346,39 @@ export function Purchases({
 
   const currentShare = version?.allocation?.shares.find(share => share.userId === userId)?.amountCents;
   const chartItems: SplitDatum[] = version
-    ? version.participantIds.map(id => {
-        const userResponses = version.responses?.filter(r => r.userId === id) ?? [];
-        const latestResponse = userResponses[userResponses.length - 1];
-        return {
-          userId: id,
-          label: members.find(m => m.id === id)?.name ?? id,
-          amountCents: version.allocation?.shares.find(s => s.userId === id)?.amountCents ?? 0,
-          status: version.approvals?.some(a => a.userId === id)
-            ? 'approved' as const
-            : latestResponse?.type === 'decline'
-              ? 'declined' as const
-              : latestResponse?.type === 'counteroffer'
-                ? 'counteroffer' as const
-                : 'awaiting' as const,
-        };
-      })
+    ? [
+        ...version.participantIds.map(id => {
+          const userResponses = version.responses?.filter(r => r.userId === id) ?? [];
+          const latestResponse = userResponses[userResponses.length - 1];
+          return {
+            userId: id,
+            label: members.find(m => m.id === id)?.name ?? id,
+            amountCents: version.allocation?.shares.find(s => s.userId === id)?.amountCents ?? 0,
+            status: version.approvals?.some(a => a.userId === id)
+              ? 'approved' as const
+              : latestResponse?.type === 'decline'
+                ? 'declined' as const
+                : latestResponse?.type === 'counteroffer'
+                  ? 'counteroffer' as const
+                  : 'awaiting' as const,
+          };
+        }),
+        ...(version.guestParticipants ?? []).map(g => {
+          const latestResponse = g.responses[g.responses.length - 1];
+          return {
+            userId: `guest:${g.participantId}`,
+            label: `${g.displayName} (Guest)`,
+            amountCents: g.amountCents ?? 0,
+            status: g.approved
+              ? 'approved' as const
+              : latestResponse?.type === 'decline'
+                ? 'declined' as const
+                : latestResponse?.type === 'counteroffer'
+                  ? 'counteroffer' as const
+                  : 'awaiting' as const,
+          };
+        }),
+      ]
     : [];
 
   return <section className="purchase-workspace space-y-4" aria-label="Purchases">
@@ -508,6 +526,23 @@ export function Purchases({
                 )}
               </li>;
             })}
+            {(version.guestParticipants ?? []).map(g => (
+              <li key={`guest:${g.participantId}`} className="willingness-row">
+                <div className="person-identity">
+                  <span className="member-avatar" aria-hidden="true">{Array.from(g.displayName.trim())[0]?.toLocaleUpperCase() ?? 'G'}</span>
+                  <div>
+                    <p className="person-name">
+                      {g.displayName}: {g.amountCents == null ? 'Pending' : `$${dollars(g.amountCents)}`}
+                    </p>
+                    <p className={g.approved ? 'status-approved' : 'prompt-muted'}>
+                      {g.approved ? '· Approved' : '· Awaiting approval'}
+                      {g.responses.map((r, i) => <span key={i}> · {r.type}{r.amountCents != null ? ` $${dollars(r.amountCents)}` : ''}</span>)}
+                    </p>
+                  </div>
+                </div>
+                <span className="guest-kind-tag">Guest</span>
+              </li>
+            ))}
           </ul>
           {!version.buyerId && detail.proposal.status !== 'DRAFT' && <p className="prompt-muted">Revise this proposal to select a buyer before approving.</p>}
         </div>
@@ -598,6 +633,11 @@ export function Purchases({
                           {entry.allocation.shares.map(share => (
                             <li key={share.userId}>
                               {members.find(member => member.id === share.userId)?.name ?? share.userId}: ${dollars(share.amountCents)}
+                            </li>
+                          ))}
+                          {(entry.guestParticipants ?? []).map(g => (
+                            <li key={`guest:${g.participantId}`}>
+                              {g.displayName} (Guest): {g.amountCents == null ? 'Pending' : `$${dollars(g.amountCents)}`}
                             </li>
                           ))}
                         </ul>
