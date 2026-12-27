@@ -1,0 +1,2 @@
+ALTER TABLE "receipt_revision" ADD COLUMN "claims" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint
+ALTER TABLE "receipt_revision" ADD CONSTRAINT "receipt_revision_claims_chk" CHECK (jsonb_typeof("receipt_revision"."claims") = 'array');
