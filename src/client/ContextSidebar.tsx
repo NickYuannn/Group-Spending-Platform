@@ -109,7 +109,7 @@ export function summarizeGroupLifecycle(
   const paymentReportsCount = classified.filter(
     entry => entry.settlementStatus === 'self_reported_unverified',
   ).length;
-  const unsettledEntries = classified.filter(entry => entry.section === 'purchased_unsettled');
+  const unsettledEntries = classified.filter(entry => entry.awaitingPayment && entry.item.status !== 'AWAITING_FUNDING');
   const simulatedRemainingCents = sumCompleteOutstandingCents(
     unsettledEntries.filter(entry => entry.isSimulated),
   );
@@ -120,9 +120,9 @@ export function summarizeGroupLifecycle(
   const candidates: LifecycleSummaryRow[] = [
     { id: 'needs_attention', label: 'Needs your action', count: counts.needs_attention, tone: 'attention' },
     { id: 'pending_approvals', label: 'Pending approvals', count: pendingApprovalsCount, tone: 'pending' },
-    { id: 'payment_reports', label: 'Payment reports to review', count: paymentReportsCount, tone: 'unsettled' },
+    { id: 'payment_reports', label: 'Self-reported payments', count: paymentReportsCount, tone: 'unsettled' },
     { id: 'ready_to_purchase', label: 'Ready to purchase', count: counts.ready_to_purchase, tone: 'ready' },
-    { id: 'purchased_unsettled', label: 'Unsettled purchases', count: counts.purchased_unsettled, tone: 'unsettled' },
+    { id: 'purchased_unsettled', label: 'Unsettled purchases', count: unsettledEntries.length, tone: 'unsettled' },
     { id: 'awaiting_payment', label: 'Awaiting payment', count: counts.awaiting_payment, tone: 'pending' },
     { id: 'completed', label: 'Simulated settled', count: counts.completed, tone: 'simulated' },
   ];
@@ -416,7 +416,7 @@ export function GroupsContextSidebar({
   onBrowseDiscover: () => void;
 }) {
   const isOwner = group?.ownerId === userId;
-  const summary = group ? summarizeGroupLifecycle(proposals, userId) : null;
+  const summary = group && !loading && !error ? summarizeGroupLifecycle(proposals, userId) : null;
   const badge = summary ? summary.rows.filter(row => row.id === 'needs_attention')[0]?.count : undefined;
 
   return (

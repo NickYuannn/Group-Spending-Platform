@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent } from 'react';
+import { useId, useRef, useState, type FormEvent } from 'react';
 import { compareOfferToCriteria, formatBudgetFit } from '../shared/compare.js';
-import { isDemoOffer, type CatalogBrowseResult, type Fee, type ManualOffer, type OfferSelection, type ProductOffer } from '../shared/discovery.js';
+import { isDemoOffer, type Fee, type ManualOffer, type OfferSelection, type ProductOffer } from '../shared/discovery.js';
 import { CatalogBrowser } from './CatalogBrowser.js';
 import { formatDollars, formatFee, OfferSummary } from './OfferSummary.js';
 import { createLatestOnly } from './latest.js';
@@ -74,7 +74,6 @@ export function DiscoveryPanel({
   onDemoCatalog,
   onSelectionChange,
   onOfferViewed,
-  clearSelectionNonce = 0,
 }: {
   heading?: string;
   headingLevel?: 2 | 3;
@@ -86,7 +85,6 @@ export function DiscoveryPanel({
   onDemoCatalog?: (configured: boolean) => void;
   onSelectionChange?: (chosen: SelectedOfferDraft | null) => void;
   onOfferViewed?: (chosen: SelectedOfferDraft) => void;
-  clearSelectionNonce?: number;
 }) {
   const [query, setQuery] = useState('');
   const [result, setResult] = useState<DiscoveryResponse | null>(null);
@@ -101,43 +99,11 @@ export function DiscoveryPanel({
   const [error, setError] = useState('');
   const searchInputId = useId();
   const latest = useRef(createLatestOnly());
-  const latestCatalogProduct = useRef(createLatestOnly());
   const searchGen = useRef(0);
-
-  useEffect(() => {
-    if (clearSelectionNonce > 0) latestCatalogProduct.current.invalidate();
-  }, [clearSelectionNonce]);
 
   function reportOffer(chosen: SelectedOfferDraft) {
     onSelectionChange?.(chosen);
     onOfferViewed?.(chosen);
-  }
-
-  function handleCatalogClickCapture(event: MouseEvent<HTMLDivElement>) {
-    if (!onSelectionChange && !onOfferViewed) return;
-    const target = event.target instanceof HTMLElement ? event.target : null;
-    if (!target) return;
-    if (target.closest('.catalog-back')) {
-      latestCatalogProduct.current.invalidate();
-      onSelectionChange?.(null);
-      return;
-    }
-    const titleButton = target.closest<HTMLButtonElement>('.catalog-product-title');
-    if (!titleButton) return;
-    const title = titleButton.textContent?.trim();
-    if (!title) return;
-    latestCatalogProduct.current(async () => {
-      const response = await fetch(`/api/discovery/catalog?q=${encodeURIComponent(title)}&sort=price-low&page=1`);
-      if (!response.ok) return null;
-      const body = await response.json() as { catalog: CatalogBrowseResult | null };
-      if (!body.catalog) return null;
-      const match = body.catalog.products.find(entry => entry.title === title) ?? body.catalog.products[0];
-      if (!match || match.offers.length === 0) return null;
-      const lowest = match.offers.find(item => item.priceCents === match.fromPriceCents) ?? match.offers[0];
-      return { selection: { source: 'catalog', offerId: lowest.id }, preview: lowest } satisfies SelectedOfferDraft;
-    }).then(chosen => {
-      if (chosen) reportOffer(chosen);
-    }).catch(() => {});
   }
 
   function toggleCompare(offerId: string) {
@@ -314,7 +280,7 @@ export function DiscoveryPanel({
       {browseCatalog ? (
         <div className="discovery-mode-switch" role="group" aria-label="Offer source">
           <button type="button" aria-pressed={!manualOpen} className={!manualOpen ? 'mode-tab is-active' : 'mode-tab'} onClick={() => setManualOpen(false)}>Browse products</button>
-          <button type="button" aria-pressed={manualOpen} className={manualOpen ? 'mode-tab is-active' : 'mode-tab'} onClick={() => { setManualOpen(true); latestCatalogProduct.current.invalidate(); onSelectionChange?.(null); }}>Add manually</button>
+          <button type="button" aria-pressed={manualOpen} className={manualOpen ? 'mode-tab is-active' : 'mode-tab'} onClick={() => { setManualOpen(true); onSelectionChange?.(null); }}>Add manually</button>
         </div>
       ) : (
         <button type="button" className="text-button" onClick={() => setManualOpen(open => !open)}>
@@ -324,10 +290,8 @@ export function DiscoveryPanel({
     </div>
 
     {browseCatalog && !manualOpen ? (
-      <div onClickCapture={handleCatalogClickCapture}>
-        <CatalogBrowser fallback={searchResults} onSelectOffer={onSelectOffer} onDemoCatalog={onDemoCatalog}
-          actionLabel={actionLabel} />
-      </div>
+      <CatalogBrowser fallback={searchResults} onSelectOffer={onSelectOffer} onDemoCatalog={onDemoCatalog}
+        actionLabel={actionLabel} onViewOffer={chosen => chosen ? reportOffer(chosen) : onSelectionChange?.(null)} />
     ) : !browseCatalog ? searchResults : null}
 
     {manualOpen && (

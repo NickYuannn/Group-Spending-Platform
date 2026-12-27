@@ -8,10 +8,9 @@ import {
 import { DiscoveryPanel, type SelectedOfferDraft } from './DiscoveryPanel.js';
 import { createLatestOnly } from './latest.js';
 import { useRevalidate } from './revalidate.js';
-import { Purchases, type PendingOffer } from './Purchases.js';
+import { Purchases, type PendingOffer, type PurchaseListSnapshot } from './Purchases.js';
 import { SocialPanel, type FriendEntry, type IncomingGroupInvite, type SocialSnapshot } from './SocialPanel.js';
 import { restartToastTimer } from './toast.js';
-import type { PurchaseDashboardItem } from '../shared/purchaseDashboard.js';
 
 type Group = { id: string; name: string; ownerId: string };
 type Member = { id: string; name: string };
@@ -87,11 +86,9 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   const [busy, setBusy] = useState(false);
   const [pendingOffer, setPendingOffer] = useState<(PendingOffer & { groupId: string | null }) | null>(null);
   const [selectedOffer, setSelectedOffer] = useState<SelectedOfferDraft | null>(null);
-  const [clearOfferNonce, setClearOfferNonce] = useState(0);
+  const [groupList, setGroupList] = useState<PurchaseListSnapshot | null>(null);
+  const [listRetry, setListRetry] = useState(0);
   const [recentOffers, setRecentOffers] = useState<SelectedOfferDraft[]>([]);
-  const [groupProposals, setGroupProposals] = useState<PurchaseDashboardItem[]>([]);
-  const [groupSummaryLoading, setGroupSummaryLoading] = useState(false);
-  const [groupSummaryError, setGroupSummaryError] = useState('');
   const [socialSnapshot, setSocialSnapshot] = useState<SocialSnapshot>({
     friends: [],
     incoming: [],
@@ -106,8 +103,6 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   const proposalsSectionRef = useRef<HTMLDivElement>(null);
   const latest = useRef(createLatestOnly());
   const latestGroups = useRef(createLatestOnly());
-  const latestProposals = useRef(createLatestOnly());
-  const summaryReqGen = useRef(0);
   const latestPreview = useRef(createLatestOnly());
   const selectedId = useRef<string | null>(null);
 
@@ -185,35 +180,6 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
     return () => { active = false; };
   }, [token]);
 
-  const loadGroupSummary = useCallback(async (groupId: string) => {
-    const gen = ++summaryReqGen.current;
-    setGroupSummaryLoading(true);
-    try {
-      const loaded = await latestProposals.current(async () => {
-        const response = await fetch(`/api/groups/${groupId}/proposals`, { cache: 'no-store' });
-        if (!response.ok) throw new Error('Could not load group summary.');
-        return (await response.json()).proposals as PurchaseDashboardItem[];
-      });
-      if (loaded && selectedId.current === groupId && summaryReqGen.current === gen) {
-        setGroupSummaryError('');
-        setGroupProposals(loaded);
-      }
-    } catch {
-      if (selectedId.current === groupId && summaryReqGen.current === gen) {
-        setGroupProposals([]);
-        setGroupSummaryError('Could not load group activity.');
-      }
-    } finally {
-      if (selectedId.current === groupId && summaryReqGen.current === gen) {
-        setGroupSummaryLoading(false);
-      }
-    }
-  }, []);
-
-  const refreshSelectedSummary = useCallback(async () => {
-    if (selectedId.current) await loadGroupSummary(selectedId.current);
-  }, [loadGroupSummary]);
-
   const select = useCallback(async (group: Group, clearMessages = true) => {
     const changed = selectedId.current !== group.id;
     selectedId.current = group.id;
@@ -221,11 +187,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
     if (clearMessages) { setError(''); setNotice(''); }
     setSelected(group);
     if (changed) {
-      summaryReqGen.current += 1;
-      latestProposals.current.invalidate();
-      setGroupProposals([]);
-      setGroupSummaryError('');
-      setGroupSummaryLoading(true);
+      setGroupList(null);
       setInviteOpen(false);
       setInviteLink(''); setMembers([]); setInvites([]); setDirectInvites([]);
     }
@@ -285,15 +247,11 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
       if (current) await select(current, false);
       else if (loaded[0]) await select(loaded[0], false);
       else {
-        summaryReqGen.current += 1;
         latest.current.invalidate();
-        latestProposals.current.invalidate();
         selectedId.current = null;
         setSelected(null);
+        setGroupList(null);
         setMembers([]);
-        setGroupProposals([]);
-        setGroupSummaryError('');
-        setGroupSummaryLoading(false);
         setInviteOpen(false);
         setLoadError('');
       }
@@ -303,14 +261,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   }
 
   useRevalidate(true, reloadGroups, busy);
-  useRevalidate(tab === 'groups' && !!selected, refreshSelectedSummary, busy);
   useRevalidate(tab !== 'people', async () => { await refreshBadge().catch(() => {}); });
-
-  useEffect(() => {
-    if (tab === 'groups' && selected?.id) {
-      void loadGroupSummary(selected.id);
-    }
-  }, [tab, selected?.id, groupVisit, loadGroupSummary]);
 
   function dismissInvite() {
     setToken('');
@@ -533,6 +484,9 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
     }))
     : [];
 
+  const visibleGroupList = groupList?.groupId === selected?.id ? groupList : null;
+  const groupActivityError = visibleGroupList?.error || (selected && members.length === 0 ? loadError : '');
+
   const groupRail = (
           <aside className="workspace-groups" aria-labelledby="groups-heading">
             <h2 id="groups-heading">Your groups</h2>
@@ -631,8 +585,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
           actionLabel={selected ? `Send to ${selected.name}` : 'Save offer & create group'}
           onSelectOffer={handleSendOffer}
           onSelectionChange={setSelectedOffer}
-          onOfferViewed={handleOfferViewed}
-          clearSelectionNonce={clearOfferNonce} />
+          onOfferViewed={handleOfferViewed} />
       </section>
 
       <section aria-label="Account" hidden={tab !== 'account'}>
@@ -702,6 +655,8 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
                     userId={userId}
                     pendingOffer={pendingOffer?.groupId === selected.id ? pendingOffer : null}
                     onPendingOfferConsumed={consumePendingOffer}
+                    onListChange={setGroupList}
+                    listRetry={listRetry}
                   />
                 </div>
               )}
@@ -719,10 +674,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
         selectedOffer={selectedOffer}
         recentOffers={recentOffers}
         onSelectRecent={setSelectedOffer}
-        onClearSelection={() => {
-          setClearOfferNonce(value => value + 1);
-          setSelectedOffer(null);
-        }}
+        onClearSelection={() => setSelectedOffer(null)}
         onProposeOffer={handleSendOffer}
       />
     )}
@@ -731,10 +683,10 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
         group={selected}
         userId={userId}
         members={members}
-        proposals={groupProposals}
-        loading={groupSummaryLoading}
-        error={groupSummaryError}
-        onRetry={() => void refreshSelectedSummary()}
+        proposals={visibleGroupList?.items ?? []}
+        loading={!!selected && !groupActivityError && (visibleGroupList?.loading ?? true)}
+        error={groupActivityError}
+        onRetry={() => visibleGroupList ? setListRetry(nonce => nonce + 1) : void reloadGroups()}
         onOpenInvite={() => setInviteOpen(true)}
         onJumpToProposals={() => {
           proposalsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });

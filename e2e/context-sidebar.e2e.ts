@@ -46,7 +46,13 @@ test('contextual right sidebar adapts across Discover, Groups, and People with n
   const aliceReg = await register(browser, 'Alice', run, { width: 1280, height: 800 }, async page => {
     await page.route(url => url.pathname === '/api/discovery/catalog', async route => {
       const filters = catalogBrowseSchema.parse(Object.fromEntries(new URL(route.request().url()).searchParams));
-      await route.fulfill({ json: { catalog: service.browse(filters) } });
+      const catalog = service.browse({ ...filters, q: '' });
+      const products = catalog?.products.slice(0, 2).map((entry, index) => ({
+        ...entry,
+        title: 'Identical catalog title',
+        offers: entry.offers.map(offer => ({ ...offer, merchant: index === 0 ? 'First store' : 'Selected store' })),
+      }));
+      await route.fulfill({ json: { catalog: catalog ? { ...catalog, products } : null } });
     });
   });
   const bobReg = await register(browser, 'Bob', run, { width: 1280, height: 800 });
@@ -87,12 +93,13 @@ test('contextual right sidebar adapts across Discover, Groups, and People with n
     await expect(discoverSidebar).toContainText('Synthetic catalog');
     await expect(discoverSidebar.getByRole('heading', { name: 'Shopping context' })).toBeVisible();
 
-    const firstProductTitle = alice.locator('.catalog-product-title').first();
-    await expect(firstProductTitle).toBeVisible();
-    await firstProductTitle.click();
+    const duplicateTitles = alice.getByRole('button', { name: 'Identical catalog title' });
+    await expect(duplicateTitles).toHaveCount(2);
+    await duplicateTitles.nth(1).click();
     await expect(discoverSidebar.getByRole('heading', { name: 'Selected offer' })).toBeVisible();
     await expect(discoverSidebar.getByRole('button', { name: 'Start proposal' })).toBeVisible();
-    await expect(discoverSidebar).toContainText('$');
+    await expect(discoverSidebar).toContainText('Selected store');
+    await expect(discoverSidebar).not.toContainText('First store');
     expect(await alice.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 
     // Clear selection restores browsing mode with session-local recently viewed item.
@@ -113,6 +120,16 @@ test('contextual right sidebar adapts across Discover, Groups, and People with n
     await alice.getByRole('button', { name: 'Quiet Room', exact: true }).click();
     await expect(groupsSidebar).toContainText('No proposals yet in this group.');
     await expect(groupsSidebar).not.toContainText('Pending approvals');
+    await alice.getByRole('button', { name: 'New proposal' }).click();
+    await alice.getByLabel('Item', { exact: true }).fill('Quiet Room lamp');
+    await alice.getByLabel('Item price ($)').fill('30.00');
+    await alice.getByLabel('Budget ($)').fill('35.00');
+    const saved = alice.waitForResponse(response =>
+      response.request().method() === 'POST' && response.url().endsWith('/proposals'));
+    await alice.getByRole('button', { name: 'Save', exact: true }).click();
+    expect((await saved).status()).toBe(201);
+    await expect(groupsSidebar).toContainText('Needs your action');
+    await expect(groupsSidebar).not.toContainText('No proposals yet in this group.');
 
     // 3. People context sidebar: shows real incoming request & omits emails / outgoing friend requests.
     await nav.getByRole('link', { name: /People/ }).click();

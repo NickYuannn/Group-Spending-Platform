@@ -12,11 +12,12 @@ const categoryLabels: Record<NonNullable<CatalogBrowseQuery['category']>, string
   'outdoor-equipment': 'Outdoor equipment',
 };
 
-export function CatalogBrowser({ fallback, actionLabel, onSelectOffer, onDemoCatalog }: {
+export function CatalogBrowser({ fallback, actionLabel, onSelectOffer, onDemoCatalog, onViewOffer }: {
   fallback: ReactNode;
   actionLabel: string;
   onSelectOffer: (offer: SelectedOfferDraft) => void;
   onDemoCatalog?: (configured: boolean) => void;
+  onViewOffer?: (offer: SelectedOfferDraft | null) => void;
 }) {
   const filterId = useId();
   const focusTitle = useCallback((node: HTMLHeadingElement | null) => node?.focus(), []);
@@ -50,8 +51,13 @@ export function CatalogBrowser({ fallback, actionLabel, onSelectOffer, onDemoCat
     return () => controller.abort();
   }, [key, onDemoCatalog, url]);
 
-  function changeFilters(change: Partial<CatalogBrowseQuery>) {
+  function clearSelection() {
     setSelectedId(null);
+    onViewOffer?.(null);
+  }
+
+  function changeFilters(change: Partial<CatalogBrowseQuery>) {
+    clearSelection();
     setFilters(current => ({ ...current, page: 1, ...change }));
   }
 
@@ -69,7 +75,7 @@ export function CatalogBrowser({ fallback, actionLabel, onSelectOffer, onDemoCat
 
   return <section aria-label="Product catalog" className="catalog-browser">
     {selected ? <>
-      <button type="button" className="text-button catalog-back" onClick={() => setSelectedId(null)}>← Back to catalog</button>
+      <button type="button" className="text-button catalog-back" onClick={clearSelection}>← Back to catalog</button>
       <div className="catalog-detail">
         <img src={selected.product.imagePath} alt="" width={320} height={240} />
         <div>
@@ -161,7 +167,11 @@ export function CatalogBrowser({ fallback, actionLabel, onSelectOffer, onDemoCat
                 <p className="offer-meta catalog-product-eyebrow">
                   {showBrand ? `${categoryLabels[product.category]} · ${product.brand}` : categoryLabels[product.category]}
                 </p>
-                <h3><button type="button" className="catalog-product-title" onClick={() => setSelectedId(product.id)}>{title}</button></h3>
+                <h3><button type="button" className="catalog-product-title" onClick={() => {
+                  setSelectedId(product.id);
+                  const offer = lowest ?? offers[0];
+                  onViewOffer?.(offer ? { selection: { source: 'catalog', offerId: offer.id }, preview: offer } : null);
+                }}>{title}</button></h3>
                 <div className="catalog-product-price">
                   <p className="offer-price">From ${formatDollars(fromPriceCents)}</p>
                   {lowest && <p className="catalog-product-fees">{formatFee('Shipping', lowest.shipping)} · {formatFee('Tax', lowest.tax)}</p>}

@@ -145,6 +145,22 @@ describe('summarizeGroupLifecycle', () => {
     expect(summary.simulatedRemainingCents).toBeNull();
   });
 
+  it('includes buyer settlement and participant reimbursement actions in the corresponding remaining totals', () => {
+    const summary = summarizeGroupLifecycle([
+      makeProposal('pilot-action', 'PURCHASE_REPORTED', {
+        mode: 'pilot', isBuyer: false, isParticipant: true, yourShareCents: 1000, nonBuyerRequiredCents: 1000,
+      }),
+      makeProposal('pilot-recorded', 'PURCHASE_REPORTED', {
+        mode: 'pilot', isBuyer: false, isParticipant: false, nonBuyerRequiredCents: 2000, externalReportedCents: 1000,
+      }),
+      makeProposal('simulated-action', 'PURCHASE_RECORDED', {
+        mode: 'sandbox', isBuyer: true, nonBuyerRequiredCents: 3000,
+      }),
+    ], 'u-a');
+    expect(summary.pilotRemainingCents).toBe(2000);
+    expect(summary.simulatedRemainingCents).toBe(3000);
+    expect(summary.rows.find(row => row.id === 'payment_reports')?.label).toBe('Self-reported payments');
+  });
   it('separates sandbox simulated and pilot unsettled totals without conflating them', () => {
     const mixedProposals = [
       makeProposal('p-sim', 'PURCHASE_RECORDED', {

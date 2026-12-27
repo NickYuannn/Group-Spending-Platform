@@ -1,4 +1,4 @@
-﻿import { useEffect, useState, useRef, type FormEvent } from 'react';
+import { useEffect, useState, useRef, type FormEvent } from 'react';
 import { isDemoMerchantUrl } from '../shared/discovery.js';
 import type { OfferSelection, ProductOfferSnapshot } from '../shared/discovery.js';
 import { isProposalLockedStatus } from '../shared/checkout.js';
@@ -28,6 +28,7 @@ type Share = { userId: string; amountCents: number };
 type GuestParticipantView = { participantId: string; displayName: string; amountCents: number | null; approved: boolean; responses: { type: string; amountCents: number | null }[] };
 type Version = { version: number; item: string; budgetCents: number; requirements: string; productUrl: string | null; totalCents: number | null; unallocatedCents?: number | null; participantIds: string[]; guestParticipants?: GuestParticipantView[]; allocation: { mode: 'equal' | 'custom'; shares: Share[] } | null; buyerId?: string | null; offer?: ProductOfferSnapshot | null; approvals?: { userId: string }[]; responses?: { userId: string; type: string; amountCents: number | null }[] };
 type Detail = { proposal: PurchaseListItem & { groupOwnerId?: string; createdBy?: string }; versions: Version[] };
+export type PurchaseListSnapshot = { groupId: string; items: PurchaseListItem[]; loading: boolean; error: string };
 export type PendingOffer = SelectedOfferDraft & { nonce: string };
 
 const dollars = formatDollars;
@@ -53,6 +54,8 @@ export function Purchases({
   userId,
   pendingOffer,
   onPendingOfferConsumed,
+  onListChange,
+  listRetry = 0,
 }: {
   groupId: string;
   groupName?: string;
@@ -61,6 +64,8 @@ export function Purchases({
   userId: string;
   pendingOffer?: PendingOffer | null;
   onPendingOfferConsumed?: (nonce: string) => void;
+  onListChange?: (snapshot: PurchaseListSnapshot) => void;
+  listRetry?: number;
 }) {
   const [list, setList] = useState<PurchaseListItem[]>([]);
   const [detail, setDetail] = useState<Detail | null>(null);
@@ -92,11 +97,15 @@ export function Purchases({
     let active = true;
     const loadList = latestList.current;
     loadList(() => request(`/api/groups/${groupId}/proposals`))
-      .then(data => { if (active && data) setList(data.proposals); })
+      .then(data => { if (active && data) { setList(data.proposals); setLoadError(''); } })
       .catch(() => { if (active) setLoadError('Could not load proposals.'); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [groupId]);
+  }, [groupId, listRetry]);
+
+  useEffect(() => {
+    onListChange?.({ groupId, items: list, loading, error: loadError });
+  }, [groupId, list, loading, loadError, onListChange]);
 
   useEffect(() => {
     if (!pendingOffer) return;
