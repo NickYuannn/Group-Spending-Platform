@@ -340,3 +340,38 @@ test('browses the demo catalog and sends a compared offer into a group proposal'
     await context.close();
   }
 });
+
+test('switching to Discover preserves the current scroll position', async ({ browser }) => {
+  // Better Auth allows three sign-ups per IP per ten seconds; wait for prior specs sharing 127.0.0.1.
+  await new Promise(resolve => setTimeout(resolve, 11_000));
+  const { page, context } = await register(browser, 'ScrollTester', randomUUID());
+  try {
+    await page.getByRole('link', { name: 'People', exact: true }).click();
+    await expect(page).toHaveURL(/\/people$/);
+    await page.evaluate(() => {
+      const spacer = document.createElement('div');
+      spacer.dataset.testScrollSpacer = 'true';
+      spacer.style.height = '4000px';
+      document.body.append(spacer);
+      window.scrollTo(0, 240);
+    });
+    const before = await page.evaluate(() => window.scrollY);
+    expect(before).toBeGreaterThan(0);
+    const scrollTrace = await page.evaluate(async () => {
+      const values = [window.scrollY];
+      const onScroll = () => values.push(window.scrollY);
+      window.addEventListener('scroll', onScroll);
+      document.querySelector<HTMLAnchorElement>('[aria-label="Workspace navigation"] a[href="/"]')?.click();
+      values.push(window.scrollY);
+      await new Promise(resolve => setTimeout(resolve, 200));
+      window.removeEventListener('scroll', onScroll);
+      values.push(window.scrollY);
+      return values;
+    });
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByRole('region', { name: 'Discover', exact: true })).toBeVisible();
+    expect(scrollTrace, `scroll positions during navigation: ${JSON.stringify(scrollTrace)}`).toEqual([before, before, before]);
+  } finally {
+    await context.close();
+  }
+});
