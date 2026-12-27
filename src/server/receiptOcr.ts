@@ -16,23 +16,22 @@ const moneyToken = /^(-?)(?:\$\s*)?((?:\d{1,3}(?:,\d{3})+|\d{1,10}))\.(\d{2})$/;
 const finalPrice = /^(.*?)\s+(-?\$?\s*(?:\d{1,3}(?:,\d{3})+|\d{1,10})\.\d{2})$/;
 
 const currencyCodes = new Set(Intl.supportedValuesOf('currency'));
+// These plain words can also appear as receipt labels or menu items.
+const ambiguousLeadingCodes = new Set(['ALL', 'BAM', 'COP', 'CUP', 'GEL', 'MAD', 'PEN', 'TOP', 'TRY']);
 
 function declaresUnsupportedCurrency(text: string) {
   const declaration = /^currency(?:\s*[:=]\s*|\s+)(.+)$/iu.exec(text)?.[1];
   if (declaration && !/^(?:USD|U\.?S\.? dollars?|United States dollars?)$/iu.test(declaration.trim())) return true;
   if (/\p{Sc}/u.test(text.replaceAll('$', ''))) return true;
-  const dollarQualifier = /\b([A-Z]{1,3})\$/u.exec(text)?.[1];
-  if (dollarQualifier && dollarQualifier !== 'US') return true;
-  const codes = text.matchAll(/^([A-Za-z]{3})$|\b([A-Za-z]{3})\s*(?=\$?\d[\d,]*\.\d{2}\b)|\d[\d,]*\.\d{2}\s*([A-Za-z]{3})\b/gu);
-  return [...codes].some(([, standalone, beforeAmount, afterAmount]) => {
-    const code = standalone ?? beforeAmount ?? afterAmount;
-    if (!code) return false;
-    const normalized = code.toUpperCase();
-    const prefix = beforeAmount ? text.slice(0, text.indexOf(beforeAmount)).trim() : '';
-    // A lowercase code needs a preceding item/label to disambiguate it from
-    // short ordinary words such as "top" that also happen to be ISO codes.
-    if (code === code.toLowerCase() && !afterAmount && !prefix) return false;
-    return normalized !== 'USD' && currencyCodes.has(normalized);
+  const dollarQualifier = /\b([A-Z]{1,3})\$/iu.exec(text)?.[1];
+  if (dollarQualifier && dollarQualifier.toUpperCase() !== 'US') return true;
+  const codes = text.matchAll(/^([A-Za-z]{3})$|\b([A-Za-z]{3})\s*(?=[+-]?\s*\$?\s*\d[\d,]*\.\d{2}\b)|\d[\d,]*\.\d{2}\s*([A-Za-z]{3})\b/gu);
+  return [...codes].some(match => {
+    const [, standalone, beforeAmount, afterAmount] = match;
+    const code = (standalone ?? beforeAmount ?? afterAmount).toUpperCase();
+    if (code === 'USD' || !currencyCodes.has(code)) return false;
+    if (afterAmount || !ambiguousLeadingCodes.has(code)) return true;
+    return !standalone && text.slice(0, match.index).trim().length > 0;
   });
 }
 
@@ -74,8 +73,8 @@ export function parseReceiptTsv(tsv: string): OcrReceipt {
     return { ...result, unsupportedCurrency: true };
   }
   for (const { text: unnormalized, uncertain } of lines.values()) {
-    if (/^currency\b/iu.test(unnormalized) || unnormalized === 'USD') continue;
-    const text = unnormalized.replace(/\bUS\$/gu, '$$').replace(/\bUSD\s+(?=\$?\d)/giu, '').replace(/\s+USD$/iu, '');
+    if (/^currency\b/iu.test(unnormalized) || /^USD$/iu.test(unnormalized)) continue;
+    const text = unnormalized.replace(/\bUS\$/giu, '$$').replace(/\bUSD\s+(?=[+-]?\s*\$?\s*\d)/giu, '').replace(/\s+USD$/iu, '');
     if (!isReceiptOcrText(text)) continue;
     const date = text.match(/^(?:date\s*:?\s*)?(\d{4}-\d{2}-\d{2})(?:\s+\d{2}:\d{2}(?::\d{2})?)?$/iu);
     if (date) {

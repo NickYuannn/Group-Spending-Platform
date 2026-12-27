@@ -97,9 +97,11 @@ it('does not treat ordinary uppercase menu words and footers as currency declara
 });
 
 it('recognizes lowercase foreign currency codes near amounts without misreading ordinary words', () => {
-  const foreign = parseReceiptTsv(fixture(['Cafe', 'Coffee cad 10.00', 'Total 10.00']));
-  expect(foreign).toMatchObject({ items: [], totalCents: null, unsupportedCurrency: true });
-  expect(receiptOcrWarnings(foreign)).toMatchObject({ unsupportedCurrency: true });
+  for (const foreignLine of ['Coffee cad 10.00', 'cad', 'cad 10.00', 'Coffee chf -10.00', 'a$10.00']) {
+    const foreign = parseReceiptTsv(fixture(['Cafe', foreignLine, 'Coffee 10.00', 'Total 10.00']));
+    expect(foreign, foreignLine).toMatchObject({ items: [], totalCents: null, unsupportedCurrency: true });
+    expect(receiptOcrWarnings(foreign)).toMatchObject({ unsupportedCurrency: true });
+  }
   expect(parseReceiptTsv(fixture(['Cafe', 'top 12.00', 'Total 12.00 usd']))).toMatchObject({
     items: [expect.objectContaining({ description: 'top', lineCents: 1200 })], totalCents: 1200,
   });
