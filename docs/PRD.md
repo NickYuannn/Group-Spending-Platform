@@ -36,6 +36,8 @@ P0 is required for the first usable pilot. P1 follows once the core flow is stab
 | R14 | P1 | Receipt attachment | Optional private receipt uploads with access controls, size limits and deletion; warn users to redact unnecessary personal data. |
 | R15 | P2 | Live financial and merchant integrations | Requires regulated partner approval, legal/security review and a validated business case before implementation. |
 
+M8 receipt expenses (P1) extend R14 for purchases someone already paid. Group members can record a manual USD receipt with an original payer and proposed participants. Corrections append immutable revisions. Reconciliation flags discrepancies in entered line amounts or totals. Drafts create no obligations. Receipt images are private to the group, deletable by the creator, and expire after 30 days. The planned-purchase pilot can proceed independently of the receipt pilot.
+
 ## 4. Canonical user journey
 
 1. Four roommates join a persistent group.
