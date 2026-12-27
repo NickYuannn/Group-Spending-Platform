@@ -65,7 +65,7 @@ test('contextual right sidebar adapts across Discover, Groups, and People with n
 
     // Create two groups: Active Loft (has a negotiating proposal) and Quiet Room (empty).
     const activeGroup = await postJson(aliceApi, '/api/groups', 201, { name: 'Active Loft' });
-    await postJson(aliceApi, '/api/groups', 201, { name: 'Quiet Room' });
+    const quietGroup = await postJson(aliceApi, '/api/groups', 201, { name: 'Quiet Room' });
     const { link } = await postJson(aliceApi, `/api/groups/${activeGroup.id}/invitations`, 201, {});
     const token = new URLSearchParams(new URL(link).hash.slice(1)).get('invite');
     await postJson(bob.request, '/api/invitations/accept', 200, { token });
@@ -124,12 +124,23 @@ test('contextual right sidebar adapts across Discover, Groups, and People with n
     await alice.getByLabel('Item', { exact: true }).fill('Quiet Room lamp');
     await alice.getByLabel('Item price ($)').fill('30.00');
     await alice.getByLabel('Budget ($)').fill('35.00');
+    await alice.getByLabel('Product link').fill('https://merchant.example/lamp');
     const saved = alice.waitForResponse(response =>
       response.request().method() === 'POST' && response.url().endsWith('/proposals'));
     await alice.getByRole('button', { name: 'Save', exact: true }).click();
-    expect((await saved).status()).toBe(201);
+    const savedDraft = await saved;
+    expect(savedDraft.status()).toBe(201);
+    const { id: draftId } = await savedDraft.json();
     await expect(groupsSidebar).toContainText('Needs your action');
     await expect(groupsSidebar).not.toContainText('No proposals yet in this group.');
+
+    await nav.getByRole('link', { name: 'Discover', exact: true }).click();
+    await postJson(aliceApi, `/api/proposals/${draftId}/submit`, 200, { expectedVersion: 1 });
+    const refreshed = alice.waitForResponse(response => response.request().method() === 'GET' &&
+      response.url().endsWith(`/api/groups/${quietGroup.id}/proposals`));
+    await nav.getByRole('link', { name: 'Groups', exact: true }).click();
+    expect((await refreshed).status()).toBe(200);
+    await expect(groupsSidebar).toContainText('Pending approvals');
 
     // 3. People context sidebar: shows real incoming request & omits emails / outgoing friend requests.
     await nav.getByRole('link', { name: /People/ }).click();

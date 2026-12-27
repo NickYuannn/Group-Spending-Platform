@@ -153,6 +153,9 @@ describe('summarizeGroupLifecycle', () => {
       makeProposal('pilot-recorded', 'PURCHASE_REPORTED', {
         mode: 'pilot', isBuyer: false, isParticipant: false, nonBuyerRequiredCents: 2000, externalReportedCents: 1000,
       }),
+      makeProposal('pilot-reported-fully', 'EXTERNAL_SETTLEMENT_REPORTED', {
+        mode: 'pilot', isBuyer: true, nonBuyerRequiredCents: 1500, externalReportedCents: 1500,
+      }),
       makeProposal('simulated-action', 'PURCHASE_RECORDED', {
         mode: 'sandbox', isBuyer: true, nonBuyerRequiredCents: 3000,
       }),
@@ -160,6 +163,7 @@ describe('summarizeGroupLifecycle', () => {
     expect(summary.pilotRemainingCents).toBe(2000);
     expect(summary.simulatedRemainingCents).toBe(3000);
     expect(summary.rows.find(row => row.id === 'payment_reports')?.label).toBe('Self-reported payments');
+    expect(summary.rows.find(row => row.id === 'purchased_unsettled')?.count).toBe(4);
   });
   it('separates sandbox simulated and pilot unsettled totals without conflating them', () => {
     const mixedProposals = [

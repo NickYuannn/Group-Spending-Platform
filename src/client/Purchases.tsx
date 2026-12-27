@@ -94,14 +94,16 @@ export function Purchases({
   }
 
   useEffect(() => {
-    let active = true;
+    if (!active) return;
+    let listening = true;
+    setLoading(true);
     const loadList = latestList.current;
     loadList(() => request(`/api/groups/${groupId}/proposals`))
-      .then(data => { if (active && data) { setList(data.proposals); setLoadError(''); } })
-      .catch(() => { if (active) setLoadError('Could not load proposals.'); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [groupId, listRetry]);
+      .then(data => { if (listening && data) { setList(data.proposals); setLoadError(''); } })
+      .catch(() => { if (listening) setLoadError('Could not load proposals.'); })
+      .finally(() => { if (listening) setLoading(false); });
+    return () => { listening = false; };
+  }, [active, groupId, listRetry]);
 
   useEffect(() => {
     onListChange?.({ groupId, items: list, loading, error: loadError });

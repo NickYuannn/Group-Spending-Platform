@@ -109,7 +109,9 @@ export function summarizeGroupLifecycle(
   const paymentReportsCount = classified.filter(
     entry => entry.settlementStatus === 'self_reported_unverified',
   ).length;
-  const unsettledEntries = classified.filter(entry => entry.awaitingPayment && entry.item.status !== 'AWAITING_FUNDING');
+  const unsettledEntries = classified.filter(entry =>
+    entry.settlementStatus === 'self_reported_unverified' ||
+    (entry.awaitingPayment && entry.item.status !== 'AWAITING_FUNDING'));
   const simulatedRemainingCents = sumCompleteOutstandingCents(
     unsettledEntries.filter(entry => entry.isSimulated),
   );
