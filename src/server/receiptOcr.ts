@@ -23,10 +23,16 @@ function declaresUnsupportedCurrency(text: string) {
   if (/\p{Sc}/u.test(text.replaceAll('$', ''))) return true;
   const dollarQualifier = /\b([A-Z]{1,3})\$/u.exec(text)?.[1];
   if (dollarQualifier && dollarQualifier !== 'US') return true;
-  const codes = text.matchAll(/^([A-Z]{3})$|\b([A-Z]{3})\s*(?=\$?\d[\d,]*\.\d{2}\b)|\d[\d,]*\.\d{2}\s*([A-Z]{3})\b/gu);
+  const codes = text.matchAll(/^([A-Za-z]{3})$|\b([A-Za-z]{3})\s*(?=\$?\d[\d,]*\.\d{2}\b)|\d[\d,]*\.\d{2}\s*([A-Za-z]{3})\b/gu);
   return [...codes].some(([, standalone, beforeAmount, afterAmount]) => {
     const code = standalone ?? beforeAmount ?? afterAmount;
-    return code !== 'USD' && currencyCodes.has(code);
+    if (!code) return false;
+    const normalized = code.toUpperCase();
+    const prefix = beforeAmount ? text.slice(0, text.indexOf(beforeAmount)).trim() : '';
+    // A lowercase code needs a preceding item/label to disambiguate it from
+    // short ordinary words such as "top" that also happen to be ISO codes.
+    if (code === code.toLowerCase() && !afterAmount && !prefix) return false;
+    return normalized !== 'USD' && currencyCodes.has(normalized);
   });
 }
 
@@ -69,7 +75,7 @@ export function parseReceiptTsv(tsv: string): OcrReceipt {
   }
   for (const { text: unnormalized, uncertain } of lines.values()) {
     if (/^currency\b/iu.test(unnormalized) || unnormalized === 'USD') continue;
-    const text = unnormalized.replace(/\bUS\$/gu, '$$').replace(/\bUSD\s+(?=\$?\d)/gu, '').replace(/\s+USD$/u, '');
+    const text = unnormalized.replace(/\bUS\$/gu, '$$').replace(/\bUSD\s+(?=\$?\d)/giu, '').replace(/\s+USD$/iu, '');
     if (!isReceiptOcrText(text)) continue;
     const date = text.match(/^(?:date\s*:?\s*)?(\d{4}-\d{2}-\d{2})(?:\s+\d{2}:\d{2}(?::\d{2})?)?$/iu);
     if (date) {
