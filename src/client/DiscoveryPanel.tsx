@@ -72,6 +72,8 @@ export function DiscoveryPanel({
   defaultManualOpen = false,
   initialManual,
   onDemoCatalog,
+  onSelectionChange,
+  onOfferViewed,
 }: {
   heading?: string;
   headingLevel?: 2 | 3;
@@ -81,6 +83,8 @@ export function DiscoveryPanel({
   defaultManualOpen?: boolean;
   initialManual?: ManualOffer | null;
   onDemoCatalog?: (configured: boolean) => void;
+  onSelectionChange?: (chosen: SelectedOfferDraft | null) => void;
+  onOfferViewed?: (chosen: SelectedOfferDraft) => void;
 }) {
   const [query, setQuery] = useState('');
   const [result, setResult] = useState<DiscoveryResponse | null>(null);
@@ -97,8 +101,15 @@ export function DiscoveryPanel({
   const latest = useRef(createLatestOnly());
   const searchGen = useRef(0);
 
+  function reportOffer(chosen: SelectedOfferDraft) {
+    onSelectionChange?.(chosen);
+    onOfferViewed?.(chosen);
+  }
+
   function toggleCompare(offerId: string) {
     setCompareIds(ids => ids.includes(offerId) ? ids.filter(id => id !== offerId) : ids.length >= 4 ? ids : [...ids, offerId]);
+    const offer = result?.offers.find(entry => entry.id === offerId);
+    if (offer) reportOffer({ selection: { source: 'catalog', offerId: offer.id }, preview: offer });
   }
 
   async function search(event?: FormEvent<HTMLFormElement>) {
@@ -179,7 +190,11 @@ export function DiscoveryPanel({
     {result && result.offers.length > 0 && (
       <ul className="offer-list space-y-3">
         {result.offers.map(offer => (
-          <li key={offer.id} className="offer-list-item">
+          <li
+            key={offer.id}
+            className="offer-list-item"
+            onClick={() => reportOffer({ selection: { source: 'catalog', offerId: offer.id }, preview: offer })}
+          >
             <OfferSummary offer={offer} />
             <div className="offer-actions row-actions">
               <button
@@ -265,7 +280,7 @@ export function DiscoveryPanel({
       {browseCatalog ? (
         <div className="discovery-mode-switch" role="group" aria-label="Offer source">
           <button type="button" aria-pressed={!manualOpen} className={!manualOpen ? 'mode-tab is-active' : 'mode-tab'} onClick={() => setManualOpen(false)}>Browse products</button>
-          <button type="button" aria-pressed={manualOpen} className={manualOpen ? 'mode-tab is-active' : 'mode-tab'} onClick={() => setManualOpen(true)}>Add manually</button>
+          <button type="button" aria-pressed={manualOpen} className={manualOpen ? 'mode-tab is-active' : 'mode-tab'} onClick={() => { setManualOpen(true); onSelectionChange?.(null); }}>Add manually</button>
         </div>
       ) : (
         <button type="button" className="text-button" onClick={() => setManualOpen(open => !open)}>
@@ -274,8 +289,10 @@ export function DiscoveryPanel({
       )}
     </div>
 
-    {browseCatalog && !manualOpen ? <CatalogBrowser fallback={searchResults} onSelectOffer={onSelectOffer} onDemoCatalog={onDemoCatalog}
-      actionLabel={actionLabel} /> : !browseCatalog ? searchResults : null}
+    {browseCatalog && !manualOpen ? (
+      <CatalogBrowser fallback={searchResults} onSelectOffer={onSelectOffer} onDemoCatalog={onDemoCatalog}
+        actionLabel={actionLabel} onViewOffer={chosen => chosen ? reportOffer(chosen) : onSelectionChange?.(null)} />
+    ) : !browseCatalog ? searchResults : null}
 
     {manualOpen && (
       <form className="manual-offer-form" onSubmit={submitManual}>
