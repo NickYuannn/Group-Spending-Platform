@@ -1,0 +1,126 @@
+import { execFile } from 'node:child_process';
+import { isAbsolute } from 'node:path';
+import { isReceiptOcrText, receiptOcrSchema, type OcrAmountKey, type OcrReceipt } from '../shared/receiptOcr.js';
+
+export type ReceiptOcrProvider = (image: Buffer) => Promise<unknown>;
+
+type ReceiptTextLine = { text: string; uncertain: boolean };
+const amountLabels = new Map<string, OcrAmountKey>([
+  ['subtotal', 'subtotalCents'], ['sub total', 'subtotalCents'],
+  ['discount', 'discountCents'], ['discounts', 'discountCents'], ['coupon', 'discountCents'],
+  ['sales tax', 'taxCents'], ['tax', 'taxCents'],
+  ['service fee', 'feeCents'], ['service charge', 'feeCents'], ['fees', 'feeCents'], ['fee', 'feeCents'],
+  ['gratuity', 'tipCents'], ['tip', 'tipCents'], ['grand total', 'totalCents'], ['total', 'totalCents'],
+]);
+const moneyToken = /^(-?)(?:\$\s*)?((?:\d{1,3}(?:,\d{3})+|\d{1,10}))\.(\d{2})$/;
+const finalPrice = /^(.*?)\s+(-?\$?\s*(?:\d{1,3}(?:,\d{3})+|\d{1,10})\.\d{2})$/;
+
+function parseCents(value: string, isDiscount: boolean) {
+  const matched = moneyToken.exec(value);
+  if (!matched || (matched[1] && !isDiscount)) return null;
+  const cents = Number(matched[2].replaceAll(',', '')) * 100 + Number(matched[3]);
+  return cents <= 2_147_483_647 ? cents : null;
+}
+
+export function parseReceiptTsv(tsv: string): OcrReceipt {
+  const [header, ...rows] = tsv.split(/\r?\n/u);
+  if (header !== 'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext') {
+    throw new Error('Invalid OCR format');
+  }
+  const lines = new Map<string, ReceiptTextLine>();
+  for (const row of rows) {
+    if (!row) continue;
+    const cells = row.split('\t');
+    if (cells.length !== 12) throw new Error('Invalid OCR row');
+    if (cells[0] !== '5') continue;
+    const text = cells[11].trim();
+    if (!text) continue;
+    const key = cells.slice(1, 5).join(':');
+    const confidence = Number(cells[10]);
+    if (!cells[10] || !Number.isFinite(confidence) || confidence < 0 || confidence > 100) throw new Error('Invalid OCR confidence');
+    const previous = lines.get(key);
+    lines.set(key, { text: previous ? `${previous.text} ${text}` : text, uncertain: (previous?.uncertain ?? false) || confidence < 75 });
+  }
+  const result: OcrReceipt = {
+    merchant: null, purchasedOn: null, items: [], uncertainFields: [],
+    subtotalCents: null, discountCents: null, taxCents: null, feeCents: null, tipCents: null, totalCents: null,
+  };
+  const seenAmounts = new Set<OcrAmountKey>();
+  const uncertainFields = new Set<OcrReceipt['uncertainFields'][number]>();
+  // Ignore foreign-currency receipts instead of treating an amount with a
+  // different or ambiguous currency marker as USD.
+  if ([...lines.values()].some(({ text }) => /[€£¥]|\b(?:EUR|GBP|CAD|AUD|JPY)\b/u.test(text))) return result;
+  for (const { text, uncertain } of lines.values()) {
+    if (!isReceiptOcrText(text)) continue;
+    const date = text.match(/^(?:date\s*:?\s*)?(\d{4}-\d{2}-\d{2})(?:\s+\d{2}:\d{2}(?::\d{2})?)?$/iu);
+    if (date) {
+      if (receiptOcrSchema.shape.purchasedOn.safeParse(date[1]).success) {
+        if (result.purchasedOn !== null && result.purchasedOn !== date[1]) uncertainFields.add('purchasedOn');
+        else result.purchasedOn = date[1];
+        if (uncertain) uncertainFields.add('purchasedOn');
+      }
+      continue;
+    }
+    const price = finalPrice.exec(text);
+    const label = (price?.[1] ?? text).replace(/:\s*$/u, '').trim().toLowerCase();
+    const amountKey = amountLabels.get(label);
+    if (amountKey) {
+      const amount = price ? parseCents(price[2].trim(), amountKey === 'discountCents') : null;
+      if (seenAmounts.has(amountKey)) {
+        result[amountKey] = null;
+        uncertainFields.add(amountKey);
+      } else {
+        seenAmounts.add(amountKey);
+        result[amountKey] = amount;
+        if (uncertain || amount === null || (amountKey === 'discountCents' && !seenAmounts.has('subtotalCents'))) {
+          uncertainFields.add(amountKey);
+        }
+      }
+      continue;
+    }
+    if (seenAmounts.has('totalCents')) continue;
+    const quantityMatch = /^(\d{1,5})\s*[x×]\s+(.+)$/iu.exec(price?.[1] ?? text);
+    if (price || quantityMatch) {
+      const name = quantityMatch?.[2] ?? price?.[1] ?? text;
+      const lineDiscount = /^(.*?)\s+discount\s+(-?\$?\s*(?:\d{1,3}(?:,\d{3})+|\d{1,10})\.\d{2})$/iu.exec(name);
+      const unit = /^(.*?)\s+@\s*(-?\$?\s*(?:\d{1,3}(?:,\d{3})+|\d{1,10})\.\d{2})$/u.exec(lineDiscount?.[1] ?? name);
+      const description = (unit?.[1] ?? lineDiscount?.[1] ?? name).trim();
+      if (!receiptOcrSchema.shape.merchant.safeParse(description).success) continue;
+      const quantity = quantityMatch ? Number(quantityMatch[1]) : null;
+      result.items.push({
+        description, quantity: quantity !== null && quantity >= 1 && quantity <= 10_000 ? quantity : null,
+        unitCents: unit ? parseCents(unit[2].trim(), false) : null,
+        lineCents: price ? parseCents(price[2].trim(), false) : null,
+        discountCents: lineDiscount ? parseCents(lineDiscount[2].trim(), true) : null, uncertain,
+      });
+      if (result.items.length > 200) throw new Error('Too many receipt lines');
+      continue;
+    }
+    if (result.merchant === null && !result.items.length && !seenAmounts.size && /\p{L}/u.test(text) &&
+        receiptOcrSchema.shape.merchant.safeParse(text).success) {
+      result.merchant = text;
+      if (uncertain) uncertainFields.add('merchant');
+    }
+  }
+  result.uncertainFields = [...uncertainFields];
+  return result;
+}
+
+export function localReceiptOcr(executable: string | undefined): ReceiptOcrProvider | undefined {
+  if (!executable) return undefined;
+  if (!isAbsolute(executable)) throw new Error('RECEIPT_OCR_TESSERACT_PATH must be an absolute executable path');
+  return async (image) => {
+    const tsv = await new Promise<string>((resolve, reject) => {
+      const processEnv = { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, TESSDATA_PREFIX: process.env.TESSDATA_PREFIX, OMP_THREAD_LIMIT: '1' };
+      const child = execFile(executable, ['stdin', 'stdout', '-l', 'eng', '--psm', '6', 'tsv'], {
+        env: processEnv, timeout: 12_000, maxBuffer: 256 * 1024, windowsHide: true,
+      }, (failure, stdout) => {
+        if (failure) reject(new Error('Local receipt OCR failed'));
+        else resolve(stdout);
+      });
+      child.stdin?.on('error', () => { child.kill(); });
+      child.stdin?.end(image);
+    });
+    return parseReceiptTsv(tsv);
+  };
+}

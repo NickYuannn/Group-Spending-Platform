@@ -1,0 +1,66 @@
+import { expect, it } from 'vitest';
+import { receiptOcrSchema, receiptOcrWarnings } from '../shared/receiptOcr.js';
+import { localReceiptOcr, parseReceiptTsv } from './receiptOcr.js';
+
+const headings = 'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext';
+function fixture(lines: Array<string | [string, number]>) {
+  const words = lines.flatMap((input, row) => {
+    const [line, confidence] = typeof input === 'string' ? [input, 99] : input;
+    return line.split(' ').map((word, index) => [5, 1, 1, 1, row + 1, index + 1, 0, 0, 20, 10, confidence, word].join('\t'));
+  });
+  return [headings, ...words].join('\n');
+}
+
+it('reads explicit amounts and warns about duplicate, uncertain, partial and inconsistent receipt lines', () => {
+  const suggestions = parseReceiptTsv(fixture([
+    'Corner Cafe', '2026-12-24', '2 x Tacos @ $4.50 $9.00', ['2 x Tacos @ $4.50 $9.00', 40],
+    '1 x Coffee', 'Subtotal $18.00', 'Discount -$1.00', 'Sales Tax $1.70', 'Service Charge $0.80',
+    'Tip $2.50', 'Total $20.00', 'CARD Visa 4111 1111 1111 1111', 'Customer Jane Example',
+  ]));
+  expect(receiptOcrSchema.parse(suggestions)).toMatchObject({
+    merchant: 'Corner Cafe', purchasedOn: '2026-12-24', subtotalCents: 1800, discountCents: 100,
+    taxCents: 170, feeCents: 80, tipCents: 250, totalCents: 2000,
+    items: [
+      { description: 'Tacos', quantity: 2, unitCents: 450, lineCents: 900, discountCents: null, uncertain: false },
+      { description: 'Tacos', quantity: 2, unitCents: 450, lineCents: 900, discountCents: null, uncertain: true },
+      { description: 'Coffee', quantity: 1, unitCents: null, lineCents: null, discountCents: null, uncertain: false },
+    ],
+  });
+  expect(receiptOcrWarnings(suggestions)).toMatchObject({
+    missingRows: [0, 1, 2], uncertainRows: [1], duplicateRows: [0, 1],
+    reconciliationErrors: ['Detected amounts do not match the printed total'],
+  });
+});
+
+it('preserves explicit line discounts and diagnoses the original amounts', () => {
+  const suggestions = parseReceiptTsv(fixture(['Corner Cafe', '2 x Tacos @ $5.00 discount $1.00 $8.99']));
+  expect(suggestions.items[0]).toMatchObject({
+    description: 'Tacos', quantity: 2, unitCents: 500, lineCents: 899, discountCents: 100,
+  });
+  expect(receiptOcrWarnings(suggestions).reconciliationErrors).toEqual(['Line 1 does not reconcile']);
+});
+it('preserves unknown values and flags ambiguous totals and blurry text', () => {
+  const suggestions = parseReceiptTsv(fixture([
+    ['Corner Cafe', 20], 'Soup $1.25', 'Tax 1.OO', ['Total $4.00', 55], 'Total $5.00',
+  ]));
+  expect(suggestions).toMatchObject({
+    merchant: 'Corner Cafe', purchasedOn: null, totalCents: null, taxCents: null, tipCents: null,
+    uncertainFields: expect.arrayContaining(['merchant', 'totalCents']),
+    items: [expect.objectContaining({ description: 'Soup', quantity: null, unitCents: null, lineCents: 125 })],
+  });
+  expect(receiptOcrWarnings(parseReceiptTsv(fixture([])))).toMatchObject({ noItems: true });
+  expect(parseReceiptTsv(fixture(['Cafe', 'Soup €2.00', 'Total 2.00']))).toMatchObject({ merchant: null, items: [], totalCents: null });
+  expect(() => parseReceiptTsv('not TSV')).toThrow('Invalid OCR format');
+  expect(() => parseReceiptTsv(`${headings}\n5\tbad`)).toThrow('Invalid OCR row');
+});
+
+it('rejects untrusted provider fields and returns an error when a local executable is missing', async () => {
+  const valid = parseReceiptTsv(fixture(['Cafe', 'Soup $1.25']));
+  expect(receiptOcrSchema.safeParse({ ...valid, totalCents: 100.3 }).success).toBe(false);
+  expect(receiptOcrSchema.safeParse({ ...valid, rawText: 'private' }).success).toBe(false);
+  expect(receiptOcrSchema.safeParse({ ...valid, merchant: 'CARD Visa **** 1234' }).success).toBe(false);
+  expect(localReceiptOcr(undefined)).toBeUndefined();
+  expect(() => localReceiptOcr('arbitrary-command')).toThrow('absolute executable path');
+  const missing = process.platform === 'win32' ? 'C:/missing-ocr-fixture/tesseract.exe' : '/missing-ocr-fixture/tesseract';
+  await expect(localReceiptOcr(missing)!(Buffer.from('mock image'))).rejects.toThrow();
+});

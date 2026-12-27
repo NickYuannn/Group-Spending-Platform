@@ -176,3 +176,9 @@ Once all units are claimed, POST /api/receipt-expenses/:id/split-preview with th
 Use the split preview to review the item shares and adjustments for the current version. Each participant confirms that version and its split key. The original payer also confirms their role. Only a unanimously confirmed receipt creates reimbursement obligations, and the original payer owes no transfer. If someone corrects the receipt before reimbursement activity starts, everyone must confirm the new version.
 
 Participants can report partial payments made outside the app. The original payer can confirm or dispute reports and record corrections. The activity appears as self-reported and unverified, and the app never moves money. To protect that history, receipts can be cancelled or revised only before reimbursement activity begins.
+
+### Optional local receipt OCR
+
+Install Tesseract 5 with the English language data and set `RECEIPT_OCR_TESSERACT_PATH` to its absolute executable path in the API environment. The [Tesseract installation guide](https://tesseract-ocr.github.io/tessdoc/Installation.html) covers the engine and language data. An unset path keeps manual entry available.
+
+POST the same redacted PNG payload to `/api/groups/:id/receipt-expenses/extract` before creating a receipt. The API decodes the image within the same bounds as attachments, passes it to the local process through standard input, and returns structured suggestions and warnings. The extraction request creates no database record. The input and raw OCR text are discarded. The worker returns English-language USD suggestions for recognized fields, including explicitly printed quantities and amounts. Missing values remain empty. Review all suggestions, resolve highlighted rows, and submit the corrected values through the manual receipt API. If OCR is unavailable, busy, or fails, enter the receipt manually.

@@ -10,7 +10,9 @@ const databaseURL = process.env.DATABASE_URL;
 if (!databaseURL) throw new Error('DATABASE_URL is required for receipt integration tests');
 const pool = new pg.Pool({ connectionString: databaseURL });
 const baseURL = 'http://localhost:5173';
-const app = buildApp(createAuth(pool, { baseURL, secret: 'test-only-secret-123456789012345678901234567890' }), baseURL, pool);
+const auth = createAuth(pool, { baseURL, secret: 'test-only-secret-123456789012345678901234567890' });
+let mockExtraction: (image: Buffer) => Promise<unknown> = async () => null;
+const app = buildApp(auth, baseURL, pool, undefined, undefined, undefined, image => mockExtraction(image));
 const users: string[] = [];
 const reimbursementFixture = new Set<string>();
 
@@ -372,4 +374,68 @@ it('requires everyone to confirm the current split and records only unverified r
   });
   expect((await send(payer, 'cancel', { expectedVersion: 6 })).statusCode).toBe(409);
   expect((await send(payer, 'revision', { expectedVersion: 6, receipt }, 'PUT')).statusCode).toBe(409);
+});
+
+it('scopes receipt extraction to the group, validates suggestions and keeps manual creation separate', async () => {
+  const [creator, outsider] = await Promise.all([11, 12].map(signup));
+  const group = await app.inject({ method: 'POST', url: '/api/groups', headers: creator.headers, payload: { name: 'Receipt OCR' } });
+  expect(group.statusCode).toBe(201);
+  const collection = `/api/groups/${group.json().id}/receipt-expenses`;
+  const url = `${collection}/extract`;
+  const image = Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    pngChunk('IHDR', Buffer.from('00000001000000010802000000', 'hex')),
+    pngChunk('tEXt', Buffer.from('Comment\0private marker')),
+    pngChunk('IDAT', deflateSync(Buffer.from([0, 0, 0, 0]))),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+  const payload = { redacted: true, pngBase64: image.toString('base64') };
+  const extract = (headers = creator.headers, body = payload) => app.inject({ method: 'POST', url, headers, payload: body });
+  let calls = 0;
+  const suggestions = {
+    merchant: 'Corner Cafe', purchasedOn: null, subtotalCents: null,
+    items: [{ description: 'Coffee', quantity: null, unitCents: null, lineCents: 350, discountCents: null, uncertain: true }],
+    discountCents: null, taxCents: null, feeCents: null, tipCents: null, totalCents: 400, uncertainFields: [],
+  };
+  mockExtraction = async sanitized => {
+    calls += 1;
+    expect(sanitized.includes(Buffer.from('private marker'))).toBe(false);
+    return suggestions;
+  };
+  expect((await app.inject({ method: 'POST', url, payload })).statusCode).toBe(401);
+  expect((await extract(outsider.headers)).statusCode).toBe(404);
+  expect((await extract({ ...creator.headers, origin: 'https://other.example' })).statusCode).toBe(403);
+  expect((await extract(creator.headers, { ...payload, redacted: false })).statusCode).toBe(400);
+  expect((await extract(creator.headers, { ...payload, pngBase64: 'bm90IGEgcG5n' })).statusCode).toBe(400);
+  expect(calls).toBe(0);
+
+  const preview = await extract();
+  expect(preview.statusCode).toBe(200);
+  expect(preview.headers['cache-control']).toBe('private, no-store');
+  expect(preview.json()).toMatchObject({ status: 'review_required', suggestions, warnings: { uncertainRows: [0], missingRows: [0] } });
+  expect(calls).toBe(1);
+  expect((await app.inject({ url: collection, headers: creator.headers })).json()).toEqual({ expenses: [] });
+
+  mockExtraction = async () => ({ ...suggestions, totalCents: '400' });
+  expect((await extract()).json()).toEqual({ status: 'manual_entry', reason: 'provider_failed' });
+  mockExtraction = async () => { throw new Error('private provider failure'); };
+  const failure = await extract();
+  expect(failure.statusCode).toBe(503);
+  expect(failure.json()).toEqual({ status: 'manual_entry', reason: 'provider_failed' });
+  const disabledApp = buildApp(auth, baseURL, pool);
+  try {
+    const disabled = await disabledApp.inject({ method: 'POST', url, headers: creator.headers, payload });
+    expect(disabled.statusCode).toBe(503);
+    expect(disabled.json()).toEqual({ status: 'manual_entry', reason: 'provider_unavailable' });
+  } finally {
+    await disabledApp.close();
+  }
+  const draft = {
+    merchant: 'Corner Cafe', purchasedOn: '2026-12-24', currency: 'USD', payerId: creator.id, participantIds: [creator.id],
+    items: [{ description: 'Coffee', quantity: 1, unitCents: 350, lineCents: 350, discountCents: 0 }],
+    discountCents: 0, taxCents: 50, feeCents: 0, tipCents: 0, totalCents: 400,
+  };
+  const saved = await app.inject({ method: 'POST', url: collection, headers: creator.headers, payload: draft });
+  expect(saved.statusCode).toBe(201);
+  expect(saved.json().revision.reconciliation.errors).toEqual([]);
 });
