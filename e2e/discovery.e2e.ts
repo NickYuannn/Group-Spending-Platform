@@ -306,9 +306,30 @@ test('browses the demo catalog and sends a compared offer into a group proposal'
     expect(firstOfferMetaBox.width).toBeGreaterThan(firstOfferBox.width * 0.7);
     expect(firstOfferEstimateBox.width).toBeGreaterThan(firstOfferBox.width * 0.7);
     await expect(comparison.getByRole('link')).toHaveCount(0);
-    await comparison.getByText('Offer details').first().click();
+    const offerCards = comparison.locator('.catalog-offer');
+    const offerCardPositions = await offerCards.evaluateAll(cards => cards.map(card => {
+      const { x, y } = card.getBoundingClientRect();
+      return { x, y };
+    }));
+    const lowerRowIndex = offerCardPositions.findIndex(position => position.y > firstOfferBox.y + 1);
+    expect(lowerRowIndex, 'comparison should include an offer in a later grid row').toBeGreaterThan(0);
+    const lowerRowOffer = offerCards.nth(lowerRowIndex);
+    const lowerRowOfferBefore = await lowerRowOffer.boundingBox();
+    expect(lowerRowOfferBefore).not.toBeNull();
+    const detailsTrigger = firstOffer.getByRole('button', { name: 'Offer details' });
+    await detailsTrigger.click();
+    await expect(detailsTrigger).toHaveAttribute('aria-expanded', 'true');
     await expect(comparison.getByText(/Availability:/).first()).toBeVisible();
+    const lowerRowOfferAfter = await lowerRowOffer.boundingBox();
+    expect(lowerRowOfferAfter).not.toBeNull();
+    expect(lowerRowOfferAfter!.y).toBeCloseTo(lowerRowOfferBefore!.y, 0);
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(detailsTrigger).toHaveAttribute('aria-expanded', 'false');
+    await detailsTrigger.click();
+    await expect(detailsTrigger).toHaveAttribute('aria-expanded', 'true');
+    await detailsTrigger.click();
+    await expect(detailsTrigger).toHaveAttribute('aria-expanded', 'false');
 
     await comparison.getByRole('button', { name: 'Send to Catalog group' }).first().click();
     await expect(page.getByLabel('Item', { exact: true })).toHaveValue(title);
