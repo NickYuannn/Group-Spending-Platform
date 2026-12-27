@@ -23,18 +23,22 @@ function declaresUnsupportedCurrency(text: string) {
   const declaration = /^currency(?:\s*[:=]\s*|\s+)(.+)$/iu.exec(text)?.[1];
   if (declaration && !/^(?:USD|U\.?S\.? dollars?|United States dollars?)$/iu.test(declaration.trim())) return true;
   if (/\p{Sc}/u.test(text.replaceAll('$', ''))) return true;
-  const dollarQualifier = /\b([A-Z]{1,3})\$/iu.exec(text)?.[1];
-  if (dollarQualifier && dollarQualifier.toUpperCase() !== 'US') return true;
-  // Currency markers are evidence even when the amount uses a format this
-  // USD parser cannot extract. Inspect adjacent text without parsing cents.
-  for (const marker of text.matchAll(/(?<!\p{L})[A-Za-z]{3}(?!\p{L})/gu)) {
+  for (const [, qualifier] of text.matchAll(/\b([A-Z]{1,3})\$/giu)) {
+    if (qualifier.toUpperCase() !== 'US') return true;
+  }
+  // A currency marker can be printed in brackets between a label and its
+  // amount. Unwrap marker-shaped tokens before inspecting their neighbors.
+  const markers = text.replace(/\(\s*([A-Za-z]{3})\s*\)|\[\s*([A-Za-z]{3})\s*\]|\{\s*([A-Za-z]{3})\s*\}/gu,
+    (_match, parens, brackets, braces) => ' ' + (parens ?? brackets ?? braces) + ' ');
+  // Inspect currency markers independently of the supported USD amount format.
+  for (const marker of markers.matchAll(/(?<!\p{L})[A-Za-z]{3}(?!\p{L})/gu)) {
     const code = marker[0].toUpperCase();
     if (code === 'USD' || !currencyCodes.has(code)) continue;
-    const left = text.slice(0, marker.index).trimEnd();
-    const right = text.slice(marker.index + marker[0].length).trimStart();
+    const left = markers.slice(0, marker.index).trimEnd();
+    const right = markers.slice(marker.index + marker[0].length).trimStart();
     const beforeAmount = /^[:=,]?\s*[(+\-\u2212]?\s*\$?\s*\p{Nd}/u.test(right);
-    const afterAmount = /\p{Nd}\s*[)]?$/u.test(left);
-    const currencyLabel = /\b(?:currency|denominated in|amounts? in|prices? in)\s*[:=]?\s*$/iu.test(left);
+    const afterAmount = /\p{Nd}\s*[):;,=]?\s*$/u.test(left);
+    const currencyLabel = /\b(?:currency|(?:denominated|paid|billed|charged)\s+in|(?:amounts?|prices?|totals?)\s+(?:(?:are|is)\s+)?in)\s*[:=]?\s*$/iu.test(left);
     if (currencyLabel) return true;
     if (ambiguousLeadingCodes.has(code)) {
       // A bare word such as CUP also appears as a product or a unit.

@@ -112,6 +112,8 @@ it.each([
   'CAD: 10.00', 'JPY 500', 'CHF 10,00', 'MXN $10',
   'Total 1.234,50 EUR', '1 000 JPY', 'NZD (12.5)', 'DISCOUNT CHF \u221210',
   'CAD10', 'Total 500JPY', 'CAD, 12.00', 'VAT 1,00 CHF', 'All amounts in CAD', 'GEL 500',
+  'TOTAL (CAD) 12.00', 'TOTAL 12.00 [JPY]', 'Total (CHF): 12.00',
+  'US$12.00 A$5.00', 'Prices are in CAD', 'Paid in NZD', 'Total 10.00: CHF',
 ])('withholds all amounts when the receipt names a foreign currency in %s', marker => {
   const receipt = parseReceiptTsv(fixture(['Cafe', marker, 'Coffee 10.00', 'Total 10.00']));
   expect(receipt).toMatchObject({ items: [], totalCents: null, unsupportedCurrency: true });
