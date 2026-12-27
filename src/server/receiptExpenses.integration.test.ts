@@ -1,3 +1,4 @@
+import { MAX_RECEIPT_CLAIMS } from '../shared/receiptClaims.js';
 import { randomUUID } from 'node:crypto';
 import { crc32, deflateSync } from 'node:zlib';
 import pg from 'pg';
@@ -144,4 +145,87 @@ it('keeps already-paid receipts group-scoped, reconciled by revision, and separa
   expect((await upload(png.toString('base64'))).statusCode).toBe(200);
   expect((await app.inject({ method: 'DELETE', url: attachment, headers: creator.headers })).statusCode).toBe(200);
   expect((await app.inject({ url: attachment, headers: payer.headers })).statusCode).toBe(404);
+});
+
+
+it('serializes quantity claims, requires shared consent, and leaves unclaimed units open', async () => {
+  const [payer, guest, observer, outsider] = await Promise.all([3, 4, 5, 6].map(signup));
+  const group = await app.inject({
+    method: 'POST', url: '/api/groups', headers: payer.headers, payload: { name: 'Receipt claims' },
+  });
+  expect(group.statusCode).toBe(201);
+  const groupId = group.json().id;
+  await pool.query('INSERT INTO membership ("groupId", "userId") SELECT $1, unnest($2::text[])',
+    [groupId, [guest.id, observer.id]]);
+  const draft = {
+    merchant: 'Dinner', purchasedOn: '2026-12-24', currency: 'USD', payerId: payer.id,
+    participantIds: [payer.id, guest.id],
+    items: [
+      { description: 'Taco', quantity: 2, unitCents: 501, lineCents: 1001, discountCents: 1 },
+      { description: 'Taco', quantity: 1, unitCents: 300, lineCents: 300, discountCents: 0 },
+    ],
+    discountCents: 0, taxCents: 0, feeCents: 0, tipCents: 0, totalCents: 1301,
+  };
+  const created = await app.inject({
+    method: 'POST', url: '/api/groups/' + groupId + '/receipt-expenses', headers: payer.headers, payload: draft,
+  });
+  expect(created.statusCode).toBe(201);
+  const url = '/api/receipt-expenses/' + created.json().id;
+  type Actor = typeof payer;
+  const post = (actor: Actor, payload: object) =>
+    app.inject({ method: 'POST', url: url + '/claims', headers: actor.headers, payload });
+  const request = { action: 'claim', expectedVersion: 1, claimId: randomUUID(), lineIndex: 0, quantity: 1, shareWith: [guest.id] };
+  expect((await post(outsider, request)).statusCode).toBe(404);
+  expect((await post(observer, request)).statusCode).toBe(403);
+  expect((await post(payer, { ...request, shareWith: [observer.id] })).statusCode).toBe(400);
+  expect((await post(payer, request)).json().revision).toMatchObject({
+    version: 2,
+    claimSummary: [
+      { claimedQuantity: 0, reservedQuantity: 1, remainingCents: 1001,
+        assignments: [{ amountCents: 501, pendingIds: [guest.id], shares: [] }] },
+      { availableQuantity: 1, assignments: [] },
+    ],
+  });
+  expect((await post(payer, request)).json().revision.version).toBe(2);
+  const decision = { action: 'accept', claimId: request.claimId, expectedVersion: 2 };
+  expect((await post(payer, decision)).statusCode).toBe(403);
+  expect((await post(guest, decision)).json().revision.claimSummary[0]).toMatchObject({
+    claimedQuantity: 1, remainingCents: 500, assignments: [{ pendingIds: [], shares: [
+      { userId: expect.any(String), amountCents: 251 }, { userId: expect.any(String), amountCents: 250 },
+    ] }],
+  });
+  const last = { action: 'claim', expectedVersion: 3, lineIndex: 0, quantity: 1, shareWith: [] };
+  const race = await Promise.all([payer, guest].map(person => post(person, { ...last, claimId: randomUUID() })));
+  expect(race.map(result => result.statusCode).sort()).toEqual([200, 409]);
+  const current = race.find(result => result.statusCode === 200)?.json().revision;
+  expect(current).toMatchObject({ version: 4, claimSummary: [
+    { claimedQuantity: 2, remainingCents: 0 }, { claimedQuantity: 0, remainingCents: 300 },
+  ] });
+  expect((await post(payer, { ...last, expectedVersion: 4, claimId: randomUUID() })).statusCode).toBe(409);
+  expect((await post(guest, { action: 'decline', expectedVersion: 4, claimId: request.claimId })).json().revision)
+    .toMatchObject({ version: 5, claimSummary: [{ claimedQuantity: 1, remainingCents: 501 }, { remainingCents: 300 }] });
+  const historical = await app.inject({ url: url + '/revisions/4', headers: payer.headers });
+  expect(historical.json().revision.claimSummary[0]).toMatchObject({ claimedQuantity: 2, remainingCents: 0 });
+  const corrected = await app.inject({
+    method: 'PUT', url: url + '/revision', headers: payer.headers, payload: { expectedVersion: 5, receipt: draft },
+  });
+  expect(corrected.json().revision).toMatchObject({ version: 6, claims: [] });
+
+  const claims = Array.from({ length: MAX_RECEIPT_CLAIMS }, () => ({
+    id: randomUUID(), lineIndex: 0, quantity: 1, ownerId: payer.id, extraCentUnits: 0,
+    invitedIds: [], acceptedIds: [],
+  }));
+  await pool.query(
+    `INSERT INTO receipt_revision ("expenseId", version, merchant, "purchasedOn", currency, "payerId",
+        "participantIds", items, claims, "discountCents", "taxCents", "feeCents", "tipCents", "totalCents", "createdBy")
+     SELECT "expenseId", 7, merchant, "purchasedOn", currency, "payerId", "participantIds",
+        $2, $3, 0, 0, 0, 0, 0, "createdBy"
+     FROM receipt_revision WHERE "expenseId" = $1 AND version = 6`,
+    [created.json().id, JSON.stringify([{ ...draft.items[0], quantity: MAX_RECEIPT_CLAIMS + 1, unitCents: 0, lineCents: 0, discountCents: 0 }]), JSON.stringify(claims)],
+  );
+  const oneMore = { action: 'claim', expectedVersion: 7, claimId: randomUUID(), lineIndex: 0, quantity: 1, shareWith: [] };
+  expect((await post(payer, oneMore)).statusCode).toBe(409);
+  expect((await post(payer, { ...oneMore, claimId: claims[0].id })).statusCode).toBe(200);
+  expect((await post(payer, { action: 'unclaim', expectedVersion: 7, claimId: claims[0].id })).json().revision.version).toBe(8);
+  expect((await post(payer, { ...oneMore, expectedVersion: 8 })).json().revision.version).toBe(9);
 });

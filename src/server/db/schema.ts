@@ -53,6 +53,7 @@ export const receiptRevision = pgTable('receipt_revision', {
   payerId: text('payerId').notNull().references(() => user.id),
   participantIds: text('participantIds').array().notNull(),
   items: jsonb('items').notNull(),
+  claims: jsonb('claims').notNull().default(sql`'[]'::jsonb`),
   discountCents: integer('discountCents').notNull(),
   taxCents: integer('taxCents').notNull(),
   feeCents: integer('feeCents').notNull(),
@@ -66,6 +67,7 @@ export const receiptRevision = pgTable('receipt_revision', {
   check('receipt_revision_usd_chk', sql`${table.currency} = 'USD'`),
   check('receipt_revision_amounts_chk', sql`least(${table.discountCents}, ${table.taxCents}, ${table.feeCents}, ${table.tipCents}, ${table.totalCents}) >= 0`),
   check('receipt_revision_items_chk', sql`jsonb_typeof(${table.items}) = 'array'`),
+  check('receipt_revision_claims_chk', sql`jsonb_typeof(${table.claims}) = 'array'`),
   check('receipt_revision_participants_chk', sql`cardinality(${table.participantIds}) BETWEEN 1 AND 100 AND ${table.payerId} = ANY(${table.participantIds})`),
 ]);
 

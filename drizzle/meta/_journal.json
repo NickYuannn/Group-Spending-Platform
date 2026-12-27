@@ -134,6 +134,13 @@
       "when": 1798323116787,
       "tag": "0018_receipt_expenses",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798340263018,
+      "tag": "0019_receipt_claims",
+      "breakpoints": true
     }
   ]
 }

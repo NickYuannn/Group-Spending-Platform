@@ -1,3 +1,4 @@
+import { MAX_RECEIPT_CLAIMS, receiptClaimActionSchema, summarizeReceiptClaims, type ReceiptClaim } from '../shared/receiptClaims.js';
 import { randomUUID } from 'node:crypto';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -14,7 +15,7 @@ const attachmentInput = z.strictObject({
 });
 const versionParams = idParamsSchema.extend({ version: z.coerce.number().int().min(1).max(2_147_483_647) });
 
-type Revision = ReceiptDraft & { expenseId: string; version: number; createdBy: string; createdAt: Date };
+type Revision = ReceiptDraft & { expenseId: string; version: number; createdBy: string; createdAt: Date; claims: ReceiptClaim[] };
 type Expense = { id: string; groupId: string; createdBy: string };
 type ErrorStatus = 400 | 403 | 404 | 409;
 
@@ -22,21 +23,25 @@ function error(reply: FastifyReply, status: ErrorStatus, message: string) {
   reply.code(status).send({ error: message });
 }
 
-async function saveRevision(client: PoolClient, expenseId: string, version: number, userId: string, draft: ReceiptDraft) {
+async function saveRevision(client: PoolClient, expenseId: string, version: number, userId: string, draft: ReceiptDraft, claims: ReceiptClaim[] = []) {
   const { merchant, purchasedOn, currency, payerId, participantIds, items, discountCents, taxCents, feeCents, tipCents, totalCents } = draft;
   const result = await client.query<Revision>(
     `INSERT INTO receipt_revision ("expenseId", version, merchant, "purchasedOn", currency, "payerId", "participantIds",
-       items, "discountCents", "taxCents", "feeCents", "tipCents", "totalCents", "createdBy")
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+       items, "discountCents", "taxCents", "feeCents", "tipCents", "totalCents", "createdBy", claims)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
      RETURNING *, "purchasedOn"::text`,
     [expenseId, version, merchant, purchasedOn, currency, payerId, participantIds, JSON.stringify(items),
-      discountCents, taxCents, feeCents, tipCents, totalCents, userId],
+      discountCents, taxCents, feeCents, tipCents, totalCents, userId, JSON.stringify(claims)],
   );
   return withReconciliation(result.rows[0]);
 }
 
 function withReconciliation(revision: Revision) {
-  return { ...revision, reconciliation: reconcileReceipt(revision) };
+  return {
+    ...revision,
+    reconciliation: reconcileReceipt(revision),
+    claimSummary: summarizeReceiptClaims(revision, revision.claims),
+  };
 }
 
 async function transaction<T>(pool: Pool, action: (client: PoolClient) => Promise<T>) {
@@ -96,6 +101,7 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
     id: string,
     userId: string,
     action: (client: PoolClient, expense: Expense) => Promise<unknown>,
+    access: 'creator' | 'member' = 'creator',
   ) {
     return transaction(pool, async client => {
       const locked = await client.query<Expense>(
@@ -106,7 +112,7 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
       if (!expense || !await isMember(client, expense.groupId, userId)) {
         return error(reply, 404, 'Not found');
       }
-      if (expense.createdBy !== userId) return error(reply, 403, 'Only the receipt creator may edit it');
+      if (access === 'creator' && expense.createdBy !== userId) return error(reply, 403, 'Only the receipt creator may edit it');
       return action(client, expense);
     });
   }
@@ -192,6 +198,74 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
       }
       return { id: expense.id, revision: await saveRevision(client, expense.id, edit.data.expectedVersion + 1, expense.createdBy, edit.data.receipt) };
     });
+  });
+
+  app.post('/api/receipt-expenses/:id/claims', { onRequest: authorize }, async (request, reply) => {
+    const params = idParamsSchema.safeParse(request.params);
+    if (!params.success) return error(reply, 404, 'Not found');
+    const input = receiptClaimActionSchema.safeParse(request.body);
+    if (!input.success) return error(reply, 400, 'Invalid receipt claim');
+    const userId = actor(request);
+    return mutate(reply, params.data.id, userId, async (client, expense) => {
+      const { rows: [current] } = await client.query<Revision>(
+        'SELECT *, "purchasedOn"::text FROM receipt_revision WHERE "expenseId" = $1 ORDER BY version DESC LIMIT 1',
+        [expense.id],
+      );
+      if (!current?.participantIds.includes(userId)) return error(reply, 403, 'Only receipt participants may edit claims');
+      const action = input.data;
+      const existing = current.claims.find(claim => claim.id === action.claimId);
+      if (action.action === 'claim' && existing) {
+        const identical = existing.ownerId === userId && existing.lineIndex === action.lineIndex &&
+          existing.quantity === action.quantity && existing.invitedIds.length === action.shareWith.length &&
+          action.shareWith.every(id => existing.invitedIds.includes(id)) &&
+          new Set(action.shareWith).size === action.shareWith.length;
+        return identical
+          ? { id: expense.id, revision: withReconciliation(current) }
+          : error(reply, 409, 'Claim ID already used');
+      }
+      if (action.expectedVersion !== current.version) return error(reply, 409, 'Receipt version changed');
+
+      let claims = current.claims;
+      if (action.action === 'claim') {
+        if (claims.length >= MAX_RECEIPT_CLAIMS) {
+          return error(reply, 409, 'This receipt has reached its claim limit. Release a claim before adding another.');
+        }
+        if (new Set(action.shareWith).size !== action.shareWith.length ||
+          action.shareWith.some(id => id === userId || !current.participantIds.includes(id)) ||
+          (action.shareWith.length && !await participantsAreMembers(client, expense.groupId, action.shareWith))) {
+          return error(reply, 400, 'Select distinct current participants to share this item');
+        }
+        const line = summarizeReceiptClaims(current, claims)[action.lineIndex];
+        if (!line) return error(reply, 400, 'Receipt line does not exist');
+        if (action.quantity > line.availableQuantity) return error(reply, 409, 'That quantity is no longer available');
+        claims = [...claims, {
+          id: action.claimId, lineIndex: action.lineIndex, quantity: action.quantity, ownerId: userId,
+          extraCentUnits: Math.min(action.quantity, line.availableExtraCentUnits),
+          invitedIds: action.shareWith, acceptedIds: [],
+        }];
+      } else {
+        if (!existing) return error(reply, 404, 'Claim not found');
+        if (action.action === 'unclaim') {
+          if (existing.ownerId !== userId) return error(reply, 403, 'Only the owner may unclaim this item');
+          claims = claims.filter(claim => claim.id !== existing.id);
+        } else {
+          if (!existing.invitedIds.includes(userId)) return error(reply, 403, 'You were not invited to share this item');
+          if (action.action === 'decline') {
+            claims = claims.filter(claim => claim.id !== existing.id);
+          } else {
+            if (existing.acceptedIds.includes(userId)) return { id: expense.id, revision: withReconciliation(current) };
+            claims = claims.map(claim => claim.id === existing.id
+              ? { ...claim, acceptedIds: [...claim.acceptedIds, userId] }
+              : claim);
+          }
+        }
+      }
+
+      return {
+        id: expense.id,
+        revision: await saveRevision(client, expense.id, current.version + 1, userId, current, claims),
+      };
+    }, 'member');
   });
 
   app.put('/api/receipt-expenses/:id/attachment', {
