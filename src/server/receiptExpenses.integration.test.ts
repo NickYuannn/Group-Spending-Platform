@@ -12,6 +12,7 @@ const pool = new pg.Pool({ connectionString: databaseURL });
 const baseURL = 'http://localhost:5173';
 const app = buildApp(createAuth(pool, { baseURL, secret: 'test-only-secret-123456789012345678901234567890' }), baseURL, pool);
 const users: string[] = [];
+const reimbursementFixture = new Set<string>();
 
 async function signup(index: number) {
   const response = await app.inject({
@@ -30,8 +31,9 @@ async function signup(index: number) {
 
 afterAll(async () => {
   try {
-    await pool.query('DELETE FROM "group" WHERE "ownerId" = ANY($1::text[])', [users]);
-    await pool.query('DELETE FROM "user" WHERE id = ANY($1::text[])', [users]);
+    const removableUsers = users.filter(id => !reimbursementFixture.has(id));
+    await pool.query('DELETE FROM "group" WHERE "ownerId" = ANY($1::text[])', [removableUsers]);
+    await pool.query('DELETE FROM "user" WHERE id = ANY($1::text[])', [removableUsers]);
   } finally {
     await app.close();
     await pool.end();
@@ -270,4 +272,88 @@ it('previews exact current receipt splits without persisting an obligation', asy
     ready: true, totalCents: 580, participants: [{ userId: payer.id, itemCents: 500, totalCents: 580 }],
   } });
   expect((await app.inject({ url, headers: payer.headers })).json().revision.version).toBe(2);
+  const cancel = await app.inject({
+    method: 'POST', url: url + '/cancel', headers: payer.headers, payload: { expectedVersion: 2 },
+  });
+  expect(cancel.json()).toMatchObject({ cancelled: true, version: 2 });
+  expect((await app.inject({
+    method: 'POST', url: url + '/confirm', headers: payer.headers,
+    payload: { expectedVersion: 2, splitKey: response.json().splitKey, acceptPayerRole: true },
+  })).statusCode).toBe(409);
+
+});
+
+
+it('requires everyone to confirm the current split and records only unverified reimbursement activity', async () => {
+  const [payer, member, stranger] = await Promise.all([8, 9, 10].map(signup));
+  const group = await app.inject({ method: 'POST', url: '/api/groups', headers: payer.headers, payload: { name: 'Confirmed dinner' } });
+  expect(group.statusCode).toBe(201);
+  const groupId = group.json().id;
+  await pool.query('INSERT INTO membership ("groupId", "userId") VALUES ($1, $2)', [groupId, member.id]);
+  const receipt = {
+    merchant: 'Dinner', purchasedOn: '2026-12-24', currency: 'USD', payerId: payer.id,
+    participantIds: [member.id, payer.id],
+    items: [{ description: 'Taco', quantity: 2, unitCents: 500, lineCents: 1000, discountCents: 0 }],
+    discountCents: 0, taxCents: 0, feeCents: 0, tipCents: 0, totalCents: 1000,
+  };
+  const created = await app.inject({
+    method: 'POST', url: '/api/groups/' + groupId + '/receipt-expenses', headers: payer.headers, payload: receipt,
+  });
+  expect(created.statusCode).toBe(201);
+  const url = '/api/receipt-expenses/' + created.json().id;
+  const send = (person: typeof payer, path: string, payload: object, method: 'POST' | 'PUT' = 'POST') =>
+    app.inject({ method, url: url + '/' + path, headers: person.headers, payload });
+  const claim = (person: typeof payer, expectedVersion: number) => send(person, 'claims', {
+    action: 'claim', expectedVersion, claimId: randomUUID(), lineIndex: 0, quantity: 1, shareWith: [],
+  });
+  expect((await claim(payer, 1)).statusCode).toBe(200);
+  expect((await claim(member, 2)).statusCode).toBe(200);
+  const preview = (person: typeof payer, expectedVersion: number) => send(person, 'split-preview', { expectedVersion });
+  const first = (await preview(payer, 3)).json();
+  const confirm = (person: typeof payer, expectedVersion: number, splitKey: string, acceptPayerRole: boolean) =>
+    send(person, 'confirm', { expectedVersion, splitKey, acceptPayerRole });
+  expect((await confirm(stranger, 3, first.splitKey, false)).statusCode).toBe(404);
+  expect((await confirm(payer, 3, first.splitKey, false)).statusCode).toBe(400);
+  expect((await confirm(payer, 3, first.splitKey, true)).json().finalized).toBe(false);
+  const initialReport = { action: 'report', expectedVersion: 3, amountCents: 200, method: 'cash', idempotencyKey: randomUUID() };
+  expect((await send(member, 'reimbursements', initialReport)).statusCode).toBe(409);
+  expect((await send(payer, 'revision', { expectedVersion: 3, receipt }, 'PUT')).statusCode).toBe(200);
+  expect((await confirm(member, 3, first.splitKey, false)).statusCode).toBe(409);
+  expect((await claim(payer, 4)).statusCode).toBe(200);
+  expect((await claim(member, 5)).statusCode).toBe(200);
+  const current = (await preview(payer, 6)).json();
+  expect(current.confirmations).toEqual([]);
+  expect((await confirm(member, 6, current.splitKey, false)).json().finalized).toBe(false);
+  expect((await confirm(payer, 6, current.splitKey, true)).json().finalized).toBe(true);
+  expect((await preview(payer, 6)).json().reimbursements).toMatchObject([
+    { userId: member.id, recipientUserId: payer.id, owedCents: 500, outstandingCents: 500, bankVerified: false },
+  ]);
+  const report = { ...initialReport, expectedVersion: 6 };
+  expect((await send(payer, 'reimbursements', report)).statusCode).toBe(400);
+  for (const person of [payer, member]) reimbursementFixture.add(person.id);
+  const recorded = await send(member, 'reimbursements', report);
+  expect(recorded.statusCode).toBe(201);
+  const replay = await send(member, 'reimbursements', report);
+  expect(replay.json().id).toBe(recorded.json().id);
+  expect((await send(member, 'reimbursements', { ...report, amountCents: 201 })).statusCode).toBe(409);
+
+  const dispute = { action: 'dispute', expectedVersion: 6, payerId: member.id, note: 'Please check the amount', idempotencyKey: randomUUID() };
+  expect((await send(member, 'reimbursements', dispute)).statusCode).toBe(403);
+  expect((await send(payer, 'reimbursements', dispute)).statusCode).toBe(201);
+  expect((await preview(member, 6)).json().reimbursements[0]).toMatchObject({ status: 'DISPUTED', netConfirmedCents: 0 });
+  expect((await send(member, 'reimbursements', { ...report, idempotencyKey: randomUUID() })).statusCode).toBe(201);
+  const received = { action: 'confirm', expectedVersion: 6, payerId: member.id, confirmedAmountCents: 200, idempotencyKey: randomUUID() };
+  expect((await send(payer, 'reimbursements', received)).statusCode).toBe(201);
+  expect((await preview(member, 6)).json().reimbursements[0]).toMatchObject({
+    netConfirmedCents: 200, outstandingCents: 300, bankVerified: false,
+  });
+  const correction = { action: 'correct', expectedVersion: 6, payerId: member.id, direction: 'debit', amountCents: 50,
+    note: 'Corrected observed amount', idempotencyKey: randomUUID() };
+  expect((await send(payer, 'reimbursements', { ...correction, amountCents: 201 })).statusCode).toBe(409);
+  expect((await send(payer, 'reimbursements', correction)).statusCode).toBe(201);
+  expect((await preview(member, 6)).json().reimbursements[0]).toMatchObject({
+    netConfirmedCents: 150, outstandingCents: 350,
+  });
+  expect((await send(payer, 'cancel', { expectedVersion: 6 })).statusCode).toBe(409);
+  expect((await send(payer, 'revision', { expectedVersion: 6, receipt }, 'PUT')).statusCode).toBe(409);
 });

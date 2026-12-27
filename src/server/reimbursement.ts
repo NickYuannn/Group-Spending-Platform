@@ -32,6 +32,7 @@ type SettlementEventDbRow = {
   subjectId: string;
   proposalId: string | null;
   versionId: string | null;
+  receiptVersion?: number | null;
   settlementId: string | null;
   recipientSnapshotId: string | null;
   payerParticipantId: string;
@@ -277,12 +278,20 @@ export function buildGuestObligationView(
   };
 }
 
+export async function readReceiptReimbursementEvents(client: QueryableClient, expenseId: string, version: number) {
+  const { rows } = await client.query<SettlementEventDbRow>(
+    'SELECT * FROM settlement_event WHERE "subjectType" = $1 AND "subjectId" = $2 AND "receiptVersion" = $3 ORDER BY seq',
+    ['receipt', expenseId, version],
+  );
+  return rows.map(mapEventRow);
+}
+
 export async function findSettlementEventByKey(
   client: QueryableClient,
   idempotencyKey: string,
 ): Promise<StoredEventRow | null> {
   const res = await client.query<SettlementEventDbRow>(
-    `SELECT id, seq, "subjectType", "subjectId", "proposalId", "versionId",
+    `SELECT id, seq, "subjectType", "subjectId", "proposalId", "versionId", "receiptVersion",
             "settlementId", "recipientSnapshotId", "payerParticipantId", "recipientUserId",
             "eventType", attribution, direction, "amountCents", currency, mode,
             "isSimulated", "bankVerified", method, reference, note, "occurredAt",
@@ -294,9 +303,10 @@ export async function findSettlementEventByKey(
   return res.rowCount === 1 ? res.rows[0] : null;
 }
 
-export type InsertSettlementEventInput = {
-  proposalId: string;
-  versionId: string;
+export type InsertSettlementEventInput = (
+  { proposalId: string; versionId: string; receiptId?: never; receiptVersion?: never }
+  | { receiptId: string; receiptVersion: number; proposalId?: never; versionId?: never }
+) & {
   settlementId?: string | null;
   recipientSnapshotId?: string | null;
   payerParticipantId: string;
@@ -321,14 +331,14 @@ export async function insertSettlementEvent(
 ): Promise<ReimbursementEventView> {
   const res = await client.query<SettlementEventDbRow>(
     `INSERT INTO "settlement_event" (
-      id, "subjectType", "subjectId", "proposalId", "versionId",
+      id, "subjectType", "subjectId", "proposalId", "versionId", "receiptVersion",
       "settlementId", "recipientSnapshotId", "payerParticipantId", "recipientUserId",
       "eventType", attribution, direction, "amountCents", currency, mode,
       "isSimulated", "bankVerified", method, reference, note, "occurredAt",
       "actorUserId", "actorParticipantId", "idempotencyKey", "requestHash"
     )
     VALUES (
-      $1, 'proposal', $2, $2, $3,
+      $1, $20, $2, $21, $3, $22,
       $4, $5, $6, $7,
       $8, $9, $10, $11, 'USD', 'pilot',
       false, false, $12, $13, $14, $15,
@@ -341,8 +351,8 @@ export async function insertSettlementEvent(
               "actorUserId", "actorParticipantId", "idempotencyKey", "requestHash", "createdAt"`,
     [
       randomUUID(),
-      input.proposalId,
-      input.versionId,
+      input.proposalId ?? input.receiptId,
+      input.versionId ?? null,
       input.settlementId ?? null,
       input.recipientSnapshotId ?? null,
       input.payerParticipantId,
@@ -359,6 +369,9 @@ export async function insertSettlementEvent(
       input.actorParticipantId ?? null,
       input.idempotencyKey,
       input.requestHash,
+      input.receiptId ? 'receipt' : 'proposal',
+      input.proposalId ?? null,
+      input.receiptVersion ?? null,
     ],
   );
   return mapEventRow(res.rows[0]);

@@ -1,4 +1,4 @@
-import { type AnyPgColumn, bigint, boolean, check, customType, date, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
+import { type AnyPgColumn, bigint, boolean, check, customType, date, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
 export const user = pgTable('user', {
@@ -41,6 +41,7 @@ export const receiptExpense = pgTable('receipt_expense', {
   id: text('id').primaryKey(),
   groupId: text('groupId').notNull().references(() => group.id, { onDelete: 'cascade' }),
   createdBy: text('createdBy').notNull().references(() => user.id),
+  cancelledAt: timestamp('cancelledAt', { withTimezone: true }),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [index('receipt_expense_group_idx').on(table.groupId, table.createdAt, table.id)]);
 
@@ -69,6 +70,37 @@ export const receiptRevision = pgTable('receipt_revision', {
   check('receipt_revision_items_chk', sql`jsonb_typeof(${table.items}) = 'array'`),
   check('receipt_revision_claims_chk', sql`jsonb_typeof(${table.claims}) = 'array'`),
   check('receipt_revision_participants_chk', sql`cardinality(${table.participantIds}) BETWEEN 1 AND 100 AND ${table.payerId} = ANY(${table.participantIds})`),
+]);
+
+export const receiptSplit = pgTable('receipt_split', {
+  expenseId: text('expenseId').notNull(),
+  version: integer('version').notNull(),
+  splitKey: text('splitKey').notNull(),
+  allocations: jsonb('allocations').notNull(),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  primaryKey({ columns: [table.expenseId, table.version] }),
+  foreignKey({
+    name: 'receipt_split_revision_fk',
+    columns: [table.expenseId, table.version],
+    foreignColumns: [receiptRevision.expenseId, receiptRevision.version],
+  }).onDelete('cascade'),
+  check('receipt_split_allocations_chk', sql`jsonb_typeof(${table.allocations}) = 'array'`),
+]);
+
+export const receiptSplitConfirmation = pgTable('receipt_split_confirmation', {
+  expenseId: text('expenseId').notNull(),
+  version: integer('version').notNull(),
+  userId: text('userId').notNull().references(() => user.id),
+  acceptedPayerRole: boolean('acceptedPayerRole').notNull(),
+  confirmedAt: timestamp('confirmedAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  primaryKey({ columns: [table.expenseId, table.version, table.userId] }),
+  foreignKey({
+    name: 'receipt_split_confirmation_split_fk',
+    columns: [table.expenseId, table.version],
+    foreignColumns: [receiptSplit.expenseId, receiptSplit.version],
+  }).onDelete('cascade'),
 ]);
 
 const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
@@ -509,6 +541,7 @@ export const settlementEvent = pgTable('settlement_event', {
   subjectId: text('subjectId').notNull(),
   proposalId: text('proposalId').references(() => proposal.id),
   versionId: text('versionId').references(() => proposalVersion.id),
+  receiptVersion: integer('receiptVersion'),
   settlementId: text('settlementId').references(() => settlement.id),
   recipientSnapshotId: text('recipientSnapshotId').references(() => paymentRecipientSnapshot.id),
   payerParticipantId: text('payerParticipantId').notNull().references(() => transactionParticipant.id),
@@ -531,6 +564,11 @@ export const settlementEvent = pgTable('settlement_event', {
   requestHash: text('requestHash').notNull(),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [
+  foreignKey({
+    name: 'settlement_event_receipt_split_fk',
+    columns: [table.subjectId, table.receiptVersion],
+    foreignColumns: [receiptSplit.expenseId, receiptSplit.version],
+  }),
   index('settlement_event_proposal_version_idx').on(table.proposalId, table.versionId, table.seq),
   index('settlement_event_subject_idx').on(table.subjectType, table.subjectId, table.seq),
   index('settlement_event_payer_idx').on(table.payerParticipantId, table.seq),
@@ -538,7 +576,7 @@ export const settlementEvent = pgTable('settlement_event', {
   check('settlement_event_subject_type_chk', sql`${table.subjectType} IN ('proposal', 'receipt')`),
   check(
     'settlement_event_subject_proposal_chk',
-    sql`(${table.subjectType} = 'proposal' AND ${table.proposalId} IS NOT NULL AND ${table.versionId} IS NOT NULL AND ${table.proposalId} = ${table.subjectId}) OR (${table.subjectType} = 'receipt' AND ${table.proposalId} IS NULL)`,
+    sql`(${table.subjectType} = 'proposal' AND ${table.receiptVersion} IS NULL AND ${table.proposalId} IS NOT NULL AND ${table.versionId} IS NOT NULL AND ${table.proposalId} = ${table.subjectId}) OR (${table.subjectType} = 'receipt' AND ${table.proposalId} IS NULL AND ${table.versionId} IS NULL AND ${table.receiptVersion} IS NOT NULL)`,
   ),
   check('settlement_event_mode_chk', sql`${table.mode} = 'pilot' AND ${table.isSimulated} = false AND ${table.bankVerified} = false`),
   check('settlement_event_currency_chk', sql`${table.currency} = 'USD'`),
