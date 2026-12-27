@@ -99,7 +99,9 @@ export function parseReceiptTsv(tsv: string): OcrReceipt {
     }
     if (seenAmounts.has('totalCents')) continue;
     const quantityMatch = /^(\d{1,5})\s*[x×]\s+(.+)$/iu.exec(price?.[1] ?? text);
-    if (price || quantityMatch) {
+    const isUnpricedLine = !price && !quantityMatch && result.merchant !== null &&
+      !/^(?:thank(?:s|\s+you)?|you\s+saved|cash|change|balance|subtotal|discount|tax|fee|tip|total|order\s*(?:no\.?|number|#)|receipt\s*(?:no\.?|number|#))\b/iu.test(text);
+    if (price || quantityMatch || isUnpricedLine) {
       const name = quantityMatch?.[2] ?? price?.[1] ?? text;
       const lineDiscount = /^(.*?)\s+discount\s+(-?\$?\s*(?:\d{1,3}(?:,\d{3})+|\d{1,10})\.\d{2})$/iu.exec(name);
       const unit = /^(.*?)\s+@\s*(-?\$?\s*(?:\d{1,3}(?:,\d{3})+|\d{1,10})\.\d{2})$/u.exec(lineDiscount?.[1] ?? name);
@@ -110,7 +112,7 @@ export function parseReceiptTsv(tsv: string): OcrReceipt {
         description, quantity: quantity !== null && quantity >= 1 && quantity <= 10_000 ? quantity : null,
         unitCents: unit ? parseCents(unit[2].trim(), false) : null,
         lineCents: price ? parseCents(price[2].trim(), false) : null,
-        discountCents: lineDiscount ? parseCents(lineDiscount[2].trim(), true) : null, uncertain,
+        discountCents: lineDiscount ? parseCents(lineDiscount[2].trim(), true) : null, uncertain: uncertain || isUnpricedLine,
       });
       if (result.items.length > 200) throw new Error('Too many receipt lines');
       continue;

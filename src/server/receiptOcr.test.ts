@@ -54,6 +54,17 @@ it('preserves unknown values and flags ambiguous totals and blurry text', () => 
   expect(() => parseReceiptTsv(`${headings}\n5\tbad`)).toThrow('Invalid OCR row');
 });
 
+it('preserves unpriced item names as uncertain editable rows without inventing amounts', () => {
+  const draft = parseReceiptTsv(fixture(['Corner Cafe', 'Soup', '2 x Bagel @ $2.50 $5.00', 'THANK YOU ALL']));
+  expect(draft.items).toEqual([
+    { description: 'Soup', quantity: null, unitCents: null, lineCents: null, discountCents: null, uncertain: true },
+    { description: 'Bagel', quantity: 2, unitCents: 250, lineCents: 500, discountCents: null, uncertain: false },
+  ]);
+  const warnings = receiptOcrWarnings(draft);
+  expect(warnings.missingRows).toContain(0);
+  expect(warnings).toMatchObject({ uncertainRows: [0], noItems: false });
+});
+
 it('rejects untrusted provider fields and returns an error when a local executable is missing', async () => {
   const valid = parseReceiptTsv(fixture(['Cafe', 'Soup $1.25']));
   expect(receiptOcrSchema.safeParse({ ...valid, totalCents: 100.3 }).success).toBe(false);
@@ -68,6 +79,7 @@ it('rejects untrusted provider fields and returns an error when a local executab
 it('omits values when the receipt declares a non-USD currency', () => {
   const draft = parseReceiptTsv(fixture(['Cafe', 'Currency: CHF', 'Tea 12.00', 'Total 12.00']));
   expect(draft).toMatchObject({ items: [], totalCents: null, unsupportedCurrency: true });
+  expect(receiptOcrWarnings(draft)).toMatchObject({ unsupportedCurrency: true });
   expect(parseReceiptTsv(fixture(['Cafe', 'Tea A$12.00']))).toMatchObject({ unsupportedCurrency: true });
   expect(parseReceiptTsv(fixture(['Cafe', 'Currency: USD', 'Tea US$12.00', 'Total 12.00 USD'])))
     .toMatchObject({ items: [expect.objectContaining({ description: 'Tea', lineCents: 1200 })], totalCents: 1200 });

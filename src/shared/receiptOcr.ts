@@ -77,5 +77,13 @@ export function receiptOcrWarnings(receipt: OcrReceipt) {
       tipCents !== null && totalCents !== null && subtotal - discountCents + taxCents + feeCents + tipCents !== totalCents) {
     reconciliationErrors.push('Detected amounts do not match the printed total');
   }
-  return { missingFields, missingRows, noItems: receipt.items.length === 0, uncertainRows, duplicateRows, reconciliationErrors };
+  return {
+    missingFields,
+    missingRows,
+    noItems: receipt.items.length === 0,
+    uncertainRows,
+    duplicateRows,
+    reconciliationErrors,
+    unsupportedCurrency: receipt.unsupportedCurrency === true,
+  };
 }
