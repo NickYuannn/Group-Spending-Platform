@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { allocate } from './allocation.js';
 import type { ReceiptDraft } from './receiptExpenses.js';
 
+export const MAX_RECEIPT_CLAIMS = 400;
+
 const participantId = z.string().min(1).max(128);
 const version = z.number().int().min(1).max(2_147_483_647);
 export const receiptClaimSchema = z.strictObject({

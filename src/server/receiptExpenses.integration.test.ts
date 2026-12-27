@@ -1,3 +1,4 @@
+import { MAX_RECEIPT_CLAIMS } from '../shared/receiptClaims.js';
 import { randomUUID } from 'node:crypto';
 import { crc32, deflateSync } from 'node:zlib';
 import pg from 'pg';
@@ -209,4 +210,22 @@ it('serializes quantity claims, requires shared consent, and leaves unclaimed un
     method: 'PUT', url: url + '/revision', headers: payer.headers, payload: { expectedVersion: 5, receipt: draft },
   });
   expect(corrected.json().revision).toMatchObject({ version: 6, claims: [] });
+
+  const claims = Array.from({ length: MAX_RECEIPT_CLAIMS }, () => ({
+    id: randomUUID(), lineIndex: 0, quantity: 1, ownerId: payer.id, extraCentUnits: 0,
+    invitedIds: [], acceptedIds: [],
+  }));
+  await pool.query(
+    `INSERT INTO receipt_revision ("expenseId", version, merchant, "purchasedOn", currency, "payerId",
+        "participantIds", items, claims, "discountCents", "taxCents", "feeCents", "tipCents", "totalCents", "createdBy")
+     SELECT "expenseId", 7, merchant, "purchasedOn", currency, "payerId", "participantIds",
+        $2, $3, 0, 0, 0, 0, 0, "createdBy"
+     FROM receipt_revision WHERE "expenseId" = $1 AND version = 6`,
+    [created.json().id, JSON.stringify([{ ...draft.items[0], quantity: MAX_RECEIPT_CLAIMS + 1, unitCents: 0, lineCents: 0, discountCents: 0 }]), JSON.stringify(claims)],
+  );
+  const oneMore = { action: 'claim', expectedVersion: 7, claimId: randomUUID(), lineIndex: 0, quantity: 1, shareWith: [] };
+  expect((await post(payer, oneMore)).statusCode).toBe(409);
+  expect((await post(payer, { ...oneMore, claimId: claims[0].id })).statusCode).toBe(200);
+  expect((await post(payer, { action: 'unclaim', expectedVersion: 7, claimId: claims[0].id })).json().revision.version).toBe(8);
+  expect((await post(payer, { ...oneMore, expectedVersion: 8 })).json().revision.version).toBe(9);
 });

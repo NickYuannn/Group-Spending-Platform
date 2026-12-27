@@ -1,4 +1,4 @@
-import { receiptClaimActionSchema, summarizeReceiptClaims, type ReceiptClaim } from '../shared/receiptClaims.js';
+import { MAX_RECEIPT_CLAIMS, receiptClaimActionSchema, summarizeReceiptClaims, type ReceiptClaim } from '../shared/receiptClaims.js';
 import { randomUUID } from 'node:crypto';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -227,6 +227,9 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
 
       let claims = current.claims;
       if (action.action === 'claim') {
+        if (claims.length >= MAX_RECEIPT_CLAIMS) {
+          return error(reply, 409, 'This receipt has reached its claim limit. Release a claim before adding another.');
+        }
         if (new Set(action.shareWith).size !== action.shareWith.length ||
           action.shareWith.some(id => id === userId || !current.participantIds.includes(id)) ||
           (action.shareWith.length && !await participantsAreMembers(client, expense.groupId, action.shareWith))) {

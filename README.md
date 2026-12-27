@@ -166,6 +166,6 @@ The receipt API records expenses someone already paid. It stores the named origi
 
 ### Claim items on a recorded receipt
 
-Receipt participants can use POST /api/receipt-expenses/:id/claims with the current receipt version. The claim action takes a client UUID as claimId, the zero-based lineIndex, a quantity, and a shareWith array of other receipt participant IDs. The unclaim, accept, and decline actions take the claimId. Read the latest receipt for available quantities, shares proposed for each invitation, and accepted item shares. Declining a shared claim releases all of its units for another claim. Correcting the receipt clears the claims for the new version so participants can review the corrected amounts.
+Receipt participants can use POST /api/receipt-expenses/:id/claims with the current receipt version. The claim action takes a client UUID as claimId, the zero-based lineIndex, a quantity, and a shareWith array of other receipt participant IDs. The unclaim, accept, and decline actions take the claimId. Read the latest receipt for available quantities, shares proposed for each invitation, and accepted item shares. Declining a shared claim releases all of its units for another claim. Each receipt supports up to 400 active claims. Correcting the receipt clears the claims for the new version so participants can review the corrected amounts.
 
 These are draft item shares. Receipt-wide tax, discounts, fees, tip, and reimbursement obligations are handled in subsequent steps.
