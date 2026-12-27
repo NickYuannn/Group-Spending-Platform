@@ -1711,6 +1711,9 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
     grid-template-columns: minmax(168px, 184px) minmax(0, 1fr) minmax(220px, 240px);
     gap: 16px;
   }
+  .workspace.workspace-layout .proposal-form-card {
+    padding: 8px 14px;
+  }
   .workspace.workspace-layout .proposal-form-layout {
     grid-template-columns: minmax(0, 1.85fr) minmax(192px, 212px);
     gap: 12px;
