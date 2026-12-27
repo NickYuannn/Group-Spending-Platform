@@ -1751,11 +1751,14 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.workspace-rail,
+.context-sidebar {
   position: sticky;
   top: 16px;
   max-height: calc(100vh - 32px);
   overflow-y: auto;
-  overflow-wrap: anywhere;
 }
 .context-sidebar[hidden] {
   display: none;
@@ -2127,6 +2130,7 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
     grid-template-columns: minmax(142px, 180px) minmax(0, 1fr);
     grid-template-areas: "groups people" "groups content" "groups context";
   }
+  .workspace-rail,
   .context-sidebar {
     position: static;
     max-height: none;

@@ -93,6 +93,17 @@ test('contextual right sidebar adapts across Discover, Groups, and People with n
     await expect(discoverSidebar).toContainText('Synthetic catalog');
     await expect(discoverSidebar.getByRole('heading', { name: 'Shopping context' })).toBeVisible();
 
+    const leftRail = alice.locator('.workspace-rail');
+    const mainColumn = alice.locator('.workspace-content');
+    // Ensure enough page scroll for both rails to reach their sticky inset.
+    await mainColumn.evaluate(element => { element.style.minHeight = '1800px'; });
+    await alice.evaluate(() => window.scrollTo(0, 350));
+    await expect.poll(() => alice.evaluate(() => window.scrollY)).toBe(350);
+    await expect.poll(async () => (await discoverSidebar.boundingBox())?.y).toBe(16);
+    await expect.poll(async () => (await leftRail.boundingBox())?.y).toBe(16);
+    await mainColumn.evaluate(element => { element.style.minHeight = ''; });
+    await alice.evaluate(() => window.scrollTo(0, 0));
+
     const duplicateTitles = alice.getByRole('button', { name: 'Identical catalog title' });
     await expect(duplicateTitles).toHaveCount(2);
     await duplicateTitles.nth(1).click();
@@ -158,6 +169,7 @@ test('contextual right sidebar adapts across Discover, Groups, and People with n
 
     // 4. Mobile 390x844: sidebar collapses cleanly and toggles open with zero horizontal overflow.
     await alice.setViewportSize({ width: 390, height: 844 });
+    await expect(alice.getByRole('complementary', { name: 'Your groups' })).toHaveCSS('position', 'static');
     const toggle = peopleSidebar.getByRole('button', { name: /Show Person details/ });
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(await alice.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
