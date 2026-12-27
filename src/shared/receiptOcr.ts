@@ -30,8 +30,11 @@ export const receiptOcrSchema = z.strictObject({
   purchasedOn: draft.purchasedOn.nullable(),
   items: z.array(ocrLineSchema).max(200),
   ...amountFields,
+  unsupportedCurrency: z.literal(true).optional(),
   uncertainFields: z.array(z.enum(['merchant', 'purchasedOn', ...ocrAmountKeys])).max(8),
-});
+}).refine(receipt => !receipt.unsupportedCurrency || (
+  receipt.items.length === 0 && ocrAmountKeys.every(key => receipt[key] === null)
+), 'Unsupported currency cannot include amount suggestions');
 
 export type OcrReceipt = z.infer<typeof receiptOcrSchema>;
 export type OcrLine = z.infer<typeof ocrLineSchema>;
@@ -61,7 +64,9 @@ export function receiptOcrWarnings(receipt: OcrReceipt) {
   });
   const { subtotalCents, discountCents, taxCents, feeCents, tipCents, totalCents } = receipt;
   const completeLines = receipt.items.length > 0 && receipt.items.every(item => item.lineCents !== null);
-  if (completeLines && subtotalCents !== null && knownSubtotal !== subtotalCents) {
+  if (subtotalCents !== null && knownSubtotal > subtotalCents) {
+    reconciliationErrors.push('Detected lines exceed the printed subtotal');
+  } else if (completeLines && subtotalCents !== null && knownSubtotal !== subtotalCents) {
     reconciliationErrors.push('Detected lines do not match the printed subtotal');
   }
   const subtotal = subtotalCents ?? (completeLines ? knownSubtotal : null);

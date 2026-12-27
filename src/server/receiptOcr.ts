@@ -15,6 +15,18 @@ const amountLabels = new Map<string, OcrAmountKey>([
 const moneyToken = /^(-?)(?:\$\s*)?((?:\d{1,3}(?:,\d{3})+|\d{1,10}))\.(\d{2})$/;
 const finalPrice = /^(.*?)\s+(-?\$?\s*(?:\d{1,3}(?:,\d{3})+|\d{1,10})\.\d{2})$/;
 
+const currencyCodes = new Set(Intl.supportedValuesOf('currency'));
+
+function declaresUnsupportedCurrency(text: string) {
+  const declaredCode = /\bcurrency\s*[:=]?\s*([a-z]{3})\b/iu.exec(text)?.[1];
+  if (declaredCode && declaredCode.toUpperCase() !== 'USD') return true;
+  if (/\p{Sc}/u.test(text.replaceAll('$', ''))) return true;
+  const dollarQualifier = /\b([A-Z]{1,3})\$/u.exec(text)?.[1];
+  if (dollarQualifier && dollarQualifier !== 'US') return true;
+  const codes = text.match(/\b[A-Z]{3}\b/gu) ?? [];
+  return codes.some(code => code !== 'USD' && currencyCodes.has(code));
+}
+
 function parseCents(value: string, isDiscount: boolean) {
   const matched = moneyToken.exec(value);
   if (!matched || (matched[1] && !isDiscount)) return null;
@@ -49,8 +61,12 @@ export function parseReceiptTsv(tsv: string): OcrReceipt {
   const uncertainFields = new Set<OcrReceipt['uncertainFields'][number]>();
   // Ignore foreign-currency receipts instead of treating an amount with a
   // different or ambiguous currency marker as USD.
-  if ([...lines.values()].some(({ text }) => /[€£¥]|\b(?:EUR|GBP|CAD|AUD|JPY)\b/u.test(text))) return result;
-  for (const { text, uncertain } of lines.values()) {
+  if ([...lines.values()].some(({ text }) => declaresUnsupportedCurrency(text))) {
+    return { ...result, unsupportedCurrency: true };
+  }
+  for (const { text: unnormalized, uncertain } of lines.values()) {
+    if (/^currency\b/iu.test(unnormalized) || unnormalized === 'USD') continue;
+    const text = unnormalized.replace(/\bUS\$/gu, '$$').replace(/\bUSD\s+(?=\$?\d)/gu, '').replace(/\s+USD$/u, '');
     if (!isReceiptOcrText(text)) continue;
     const date = text.match(/^(?:date\s*:?\s*)?(\d{4}-\d{2}-\d{2})(?:\s+\d{2}:\d{2}(?::\d{2})?)?$/iu);
     if (date) {
@@ -107,8 +123,7 @@ export function parseReceiptTsv(tsv: string): OcrReceipt {
 }
 
 export function localReceiptOcr(executable: string | undefined): ReceiptOcrProvider | undefined {
-  if (!executable) return undefined;
-  if (!isAbsolute(executable)) throw new Error('RECEIPT_OCR_TESSERACT_PATH must be an absolute executable path');
+  if (!executable || !isAbsolute(executable)) return undefined;
   return async (image) => {
     const tsv = await new Promise<string>((resolve, reject) => {
       const processEnv = { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, TESSDATA_PREFIX: process.env.TESSDATA_PREFIX, OMP_THREAD_LIMIT: '1' };

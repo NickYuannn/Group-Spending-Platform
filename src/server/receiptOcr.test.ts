@@ -60,7 +60,20 @@ it('rejects untrusted provider fields and returns an error when a local executab
   expect(receiptOcrSchema.safeParse({ ...valid, rawText: 'private' }).success).toBe(false);
   expect(receiptOcrSchema.safeParse({ ...valid, merchant: 'CARD Visa **** 1234' }).success).toBe(false);
   expect(localReceiptOcr(undefined)).toBeUndefined();
-  expect(() => localReceiptOcr('arbitrary-command')).toThrow('absolute executable path');
+  expect(localReceiptOcr('arbitrary-command')).toBeUndefined();
   const missing = process.platform === 'win32' ? 'C:/missing-ocr-fixture/tesseract.exe' : '/missing-ocr-fixture/tesseract';
   await expect(localReceiptOcr(missing)!(Buffer.from('mock image'))).rejects.toThrow();
+});
+
+it('omits values when the receipt declares a non-USD currency', () => {
+  const draft = parseReceiptTsv(fixture(['Cafe', 'Currency: CHF', 'Tea 12.00', 'Total 12.00']));
+  expect(draft).toMatchObject({ items: [], totalCents: null, unsupportedCurrency: true });
+  expect(parseReceiptTsv(fixture(['Cafe', 'Tea A$12.00']))).toMatchObject({ unsupportedCurrency: true });
+  expect(parseReceiptTsv(fixture(['Cafe', 'Currency: USD', 'Tea US$12.00', 'Total 12.00 USD'])))
+    .toMatchObject({ items: [expect.objectContaining({ description: 'Tea', lineCents: 1200 })], totalCents: 1200 });
+});
+
+it('flags a printed subtotal already exceeded by known lines on a partial receipt', () => {
+  const draft = parseReceiptTsv(fixture(['Cafe', 'Soup $8.00', '2 x Bagel', 'Subtotal $6.00']));
+  expect(receiptOcrWarnings(draft).reconciliationErrors).toContain('Detected lines exceed the printed subtotal');
 });
