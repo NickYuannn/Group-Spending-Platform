@@ -25,14 +25,30 @@ function declaresUnsupportedCurrency(text: string) {
   if (/\p{Sc}/u.test(text.replaceAll('$', ''))) return true;
   const dollarQualifier = /\b([A-Z]{1,3})\$/iu.exec(text)?.[1];
   if (dollarQualifier && dollarQualifier.toUpperCase() !== 'US') return true;
-  const codes = text.matchAll(/^([A-Za-z]{3})$|\b([A-Za-z]{3})\s*(?=[+-]?\s*\$?\s*\d[\d,]*\.\d{2}\b)|\d[\d,]*\.\d{2}\s*([A-Za-z]{3})\b/gu);
-  return [...codes].some(match => {
-    const [, standalone, beforeAmount, afterAmount] = match;
-    const code = (standalone ?? beforeAmount ?? afterAmount).toUpperCase();
-    if (code === 'USD' || !currencyCodes.has(code)) return false;
-    if (afterAmount || !ambiguousLeadingCodes.has(code)) return true;
-    return !standalone && text.slice(0, match.index).trim().length > 0;
-  });
+  // Currency markers are evidence even when the amount uses a format this
+  // USD parser cannot extract. Inspect adjacent text without parsing cents.
+  for (const marker of text.matchAll(/(?<!\p{L})[A-Za-z]{3}(?!\p{L})/gu)) {
+    const code = marker[0].toUpperCase();
+    if (code === 'USD' || !currencyCodes.has(code)) continue;
+    const left = text.slice(0, marker.index).trimEnd();
+    const right = text.slice(marker.index + marker[0].length).trimStart();
+    const beforeAmount = /^[:=,]?\s*[(+\-\u2212]?\s*\$?\s*\p{Nd}/u.test(right);
+    const afterAmount = /\p{Nd}\s*[)]?$/u.test(left);
+    const currencyLabel = /\b(?:currency|denominated in|amounts? in|prices? in)\s*[:=]?\s*$/iu.test(left);
+    if (currencyLabel) return true;
+    if (ambiguousLeadingCodes.has(code)) {
+      // A bare word such as CUP also appears as a product or a unit.
+      const explicitPrefix = /^(?:[:=])/u.test(right) || /\b(?:total|amount|price)\s*:?\s*$/iu.test(left);
+      const pricedSuffix = /\p{Nd}[.,]\p{Nd}{2}\s*\)?$/u.test(left);
+      const standaloneForeignFormat = !left && beforeAmount &&
+        /^(?:[:=,]?\s*)?[(+\-\u2212]?\s*\p{Nd}[\p{Nd}.,\s]*\)?$/u.test(right) &&
+        !moneyToken.test(right);
+      if ((beforeAmount && explicitPrefix) || (afterAmount && pricedSuffix) || standaloneForeignFormat) return true;
+    } else if ((!left && !right) || beforeAmount || afterAmount) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function parseCents(value: string, isDiscount: boolean) {

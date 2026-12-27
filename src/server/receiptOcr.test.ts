@@ -102,7 +102,17 @@ it('recognizes lowercase foreign currency codes near amounts without misreading 
     expect(foreign, foreignLine).toMatchObject({ items: [], totalCents: null, unsupportedCurrency: true });
     expect(receiptOcrWarnings(foreign)).toMatchObject({ unsupportedCurrency: true });
   }
-  expect(parseReceiptTsv(fixture(['Cafe', 'top 12.00', 'Total 12.00 usd']))).toMatchObject({
-    items: [expect.objectContaining({ description: 'top', lineCents: 1200 })], totalCents: 1200,
+  expect(parseReceiptTsv(fixture(['Cafe', 'top 12.00', 'Tea Cup 2.00', 'Total 14.00 usd']))).toMatchObject({
+    items: [expect.objectContaining({ description: 'top', lineCents: 1200 }), expect.objectContaining({ description: 'Tea Cup', lineCents: 200 })], totalCents: 1400,
   });
+});
+
+
+it.each([
+  'CAD: 10.00', 'JPY 500', 'CHF 10,00', 'MXN $10',
+  'Total 1.234,50 EUR', '1 000 JPY', 'NZD (12.5)', 'DISCOUNT CHF \u221210',
+  'CAD10', 'Total 500JPY', 'CAD, 12.00', 'VAT 1,00 CHF', 'All amounts in CAD', 'GEL 500',
+])('withholds all amounts when the receipt names a foreign currency in %s', marker => {
+  const receipt = parseReceiptTsv(fixture(['Cafe', marker, 'Coffee 10.00', 'Total 10.00']));
+  expect(receipt).toMatchObject({ items: [], totalCents: null, unsupportedCurrency: true });
 });
