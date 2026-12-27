@@ -1,4 +1,4 @@
-import { type AnyPgColumn, bigint, boolean, check, index, integer, pgTable, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
+import { type AnyPgColumn, bigint, boolean, check, customType, date, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
 export const user = pgTable('user', {
@@ -36,6 +36,48 @@ export const membership = pgTable('membership', {
   userId: text('userId').notNull().references(() => user.id),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [uniqueIndex('membership_group_user_idx').on(table.groupId, table.userId), index('membership_user_idx').on(table.userId)]);
+
+export const receiptExpense = pgTable('receipt_expense', {
+  id: text('id').primaryKey(),
+  groupId: text('groupId').notNull().references(() => group.id, { onDelete: 'cascade' }),
+  createdBy: text('createdBy').notNull().references(() => user.id),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [index('receipt_expense_group_idx').on(table.groupId, table.createdAt, table.id)]);
+
+export const receiptRevision = pgTable('receipt_revision', {
+  expenseId: text('expenseId').notNull().references(() => receiptExpense.id, { onDelete: 'cascade' }),
+  version: integer('version').notNull(),
+  merchant: text('merchant').notNull(),
+  purchasedOn: date('purchasedOn').notNull(),
+  currency: text('currency').notNull(),
+  payerId: text('payerId').notNull().references(() => user.id),
+  participantIds: text('participantIds').array().notNull(),
+  items: jsonb('items').notNull(),
+  discountCents: integer('discountCents').notNull(),
+  taxCents: integer('taxCents').notNull(),
+  feeCents: integer('feeCents').notNull(),
+  tipCents: integer('tipCents').notNull(),
+  totalCents: integer('totalCents').notNull(),
+  createdBy: text('createdBy').notNull().references(() => user.id),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  primaryKey({ columns: [table.expenseId, table.version] }),
+  check('receipt_revision_version_chk', sql`${table.version} > 0`),
+  check('receipt_revision_usd_chk', sql`${table.currency} = 'USD'`),
+  check('receipt_revision_amounts_chk', sql`least(${table.discountCents}, ${table.taxCents}, ${table.feeCents}, ${table.tipCents}, ${table.totalCents}) >= 0`),
+  check('receipt_revision_items_chk', sql`jsonb_typeof(${table.items}) = 'array'`),
+  check('receipt_revision_participants_chk', sql`cardinality(${table.participantIds}) BETWEEN 1 AND 100 AND ${table.payerId} = ANY(${table.participantIds})`),
+]);
+
+const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
+export const receiptAttachment = pgTable('receipt_attachment', {
+  expenseId: text('expenseId').primaryKey().references(() => receiptExpense.id, { onDelete: 'cascade' }),
+  image: bytea('image').notNull(),
+  expiresAt: timestamp('expiresAt', { withTimezone: true }).notNull(),
+}, table => [
+  check('receipt_attachment_size_chk', sql`octet_length(${table.image}) BETWEEN 1 AND 1048576`),
+  index('receipt_attachment_expiry_idx').on(table.expiresAt),
+]);
 export const invitation = pgTable('invitation', {
   id: text('id').primaryKey(),
   groupId: text('groupId').notNull().references(() => group.id, { onDelete: 'cascade' }),

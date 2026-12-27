@@ -127,6 +127,13 @@
       "when": 1798318481968,
       "tag": "0017_purchase_readiness_reminders",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798323116787,
+      "tag": "0018_receipt_expenses",
+      "breakpoints": true
     }
   ]
 }

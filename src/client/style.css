@@ -1120,7 +1120,7 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   min-width: 0;
 }
 .generated-link-label { margin: 0; font-size: 13px; font-weight: 600; }
-.generated-link-row { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.generated-link-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .generated-link-row input { flex: 1 1 200px; min-width: 0; font-family: ui-monospace, monospace; font-size: 12px; }
 .guest-slots-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .guest-slot-row {
@@ -1134,6 +1134,7 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   border-radius: 10px;
   min-width: 0;
 }
+.guest-slot-row > .generated-link-box { flex: 1 0 100%; box-sizing: border-box; }
 .guest-slot-info { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .guest-slot-name { font-weight: 600; overflow-wrap: anywhere; }
 .guest-slot-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
