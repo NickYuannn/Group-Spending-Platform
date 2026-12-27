@@ -141,6 +141,27 @@
       "when": 1798340263018,
       "tag": "0019_receipt_claims",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798389330221,
+      "tag": "0020_receipt_split_confirmations",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798389425538,
+      "tag": "0021_receipt_reimbursement_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1798389535590,
+      "tag": "0022_receipt_cancellation",
+      "breakpoints": true
     }
   ]
 }

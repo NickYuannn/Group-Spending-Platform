@@ -1,0 +1,1 @@
+ALTER TABLE "receipt_expense" ADD COLUMN "cancelledAt" timestamp with time zone;
