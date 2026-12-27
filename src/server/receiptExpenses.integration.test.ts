@@ -325,17 +325,33 @@ it('requires everyone to confirm the current split and records only unverified r
   expect(current.confirmations).toEqual([]);
   expect((await confirm(member, 6, current.splitKey, false)).json().finalized).toBe(false);
   expect((await confirm(payer, 6, current.splitKey, true)).json().finalized).toBe(true);
+  const receiptId = created.json().id;
+  await expect(pool.query(
+    'UPDATE receipt_split SET allocations = $2 WHERE "expenseId" = $1 AND version = 6',
+    [receiptId, '[]'],
+  )).rejects.toMatchObject({ code: '23514' });
+  await expect(pool.query(
+    'DELETE FROM receipt_split_confirmation WHERE "expenseId" = $1 AND version = 6',
+    [receiptId],
+  )).rejects.toMatchObject({ code: '23514' });
+
   expect((await preview(payer, 6)).json().reimbursements).toMatchObject([
     { userId: member.id, recipientUserId: payer.id, owedCents: 500, outstandingCents: 500, bankVerified: false },
   ]);
   const report = { ...initialReport, expectedVersion: 6 };
   expect((await send(payer, 'reimbursements', report)).statusCode).toBe(400);
   for (const person of [payer, member]) reimbursementFixture.add(person.id);
+  expect((await send(member, 'reimbursements', { ...report, reference: 'Invalid\u0000reference' })).statusCode).toBe(400);
   const recorded = await send(member, 'reimbursements', report);
   expect(recorded.statusCode).toBe(201);
   const replay = await send(member, 'reimbursements', report);
   expect(replay.json().id).toBe(recorded.json().id);
   expect((await send(member, 'reimbursements', { ...report, amountCents: 201 })).statusCode).toBe(409);
+
+  expect((await send(payer, 'reimbursements', {
+    action: 'correct', expectedVersion: 6, payerId: member.id, direction: 'credit', amountCents: 400,
+    note: 'Would exceed the balance after pending reports', idempotencyKey: randomUUID(),
+  })).statusCode).toBe(409);
 
   const dispute = { action: 'dispute', expectedVersion: 6, payerId: member.id, note: 'Please check the amount', idempotencyKey: randomUUID() };
   expect((await send(member, 'reimbursements', dispute)).statusCode).toBe(403);

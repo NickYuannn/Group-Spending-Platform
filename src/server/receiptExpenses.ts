@@ -10,7 +10,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { idParamsSchema } from '../shared/contracts.js';
-import { receiptDraftSchema, receiptEditSchema, reconcileReceipt, type ReceiptDraft } from '../shared/receiptExpenses.js';
+import { isDatabaseText, receiptDraftSchema, receiptEditSchema, reconcileReceipt, type ReceiptDraft } from '../shared/receiptExpenses.js';
 import type { Auth } from './auth.js';
 import { receiptImageLimit, sanitizeReceiptPng } from './receiptAttachment.js';
 
@@ -355,6 +355,10 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
     const parsed = reimbursementAction.safeParse(request.body);
     if (!parsed.success) return error(reply, 400, 'Invalid reimbursement action');
     const input = parsed.data;
+    const textFields = [input.note, 'reference' in input ? input.reference : undefined];
+    if (textFields.some(value => value && !isDatabaseText(value))) {
+      return error(reply, 400, 'Reimbursement notes and references contain invalid characters');
+    }
     const userId = actor(request);
     return mutate(reply, params.data.id, userId, async (client, expense) => {
       if (expense.cancelledAt) return error(reply, 409, 'Receipt was cancelled');
@@ -402,7 +406,9 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
       if (input.action === 'correct') {
         if (events.length === 0) return error(reply, 409, 'There is no reimbursement history to correct');
         const adjusted = metrics.netConfirmedCents + (input.direction === 'credit' ? input.amountCents : -input.amountCents);
-        if (adjusted < 0 || adjusted > share.totalCents) return error(reply, 409, 'Correction exceeds the reimbursement bounds');
+        if (adjusted < 0 || adjusted + unreviewed > share.totalCents) {
+          return error(reply, 409, 'Correction exceeds the balance after pending reports');
+        }
       }
 
       const attribution = {

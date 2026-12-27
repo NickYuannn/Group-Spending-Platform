@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 const cents = z.number().int().min(0).max(2_147_483_647);
-const isDatabaseText = (value: string) => !value.includes('\0') && !/[\uD800-\uDFFF]/u.test(value);
+export const isDatabaseText = (value: string) => !value.includes('\0') && !/[\uD800-\uDFFF]/u.test(value);
 const receiptUserId = z.string().min(1).max(128).refine(isDatabaseText, 'Invalid participant ID');
 // Receipt descriptions only. Reject apparent card numbers even when spaced or hyphenated.
 const receiptText = z.string().trim().min(1).max(160)
