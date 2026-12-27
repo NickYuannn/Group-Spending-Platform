@@ -1,3 +1,4 @@
+import { calculateReceiptSplit, receiptSplitOverridesSchema } from '../shared/receiptSplits.js';
 import { MAX_RECEIPT_CLAIMS, receiptClaimActionSchema, summarizeReceiptClaims, type ReceiptClaim } from '../shared/receiptClaims.js';
 import { randomUUID } from 'node:crypto';
 import { fromNodeHeaders } from 'better-auth/node';
@@ -179,6 +180,33 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
   }
   app.get('/api/receipt-expenses/:id', { onRequest: authorize }, readRevision);
   app.get('/api/receipt-expenses/:id/revisions/:version', { onRequest: authorize }, readRevision);
+
+  app.post('/api/receipt-expenses/:id/split-preview', { onRequest: authorize }, async (request, reply) => {
+    const params = idParamsSchema.safeParse(request.params);
+    if (!params.success) return error(reply, 404, 'Not found');
+    const input = z.strictObject({
+      expectedVersion: receiptEditSchema.shape.expectedVersion,
+      overrides: receiptSplitOverridesSchema.optional(),
+    }).safeParse(request.body);
+    if (!input.success) return error(reply, 400, 'Invalid receipt split');
+    const userId = actor(request);
+    const { rows: [revision] } = await pool.query<Revision>(
+      `SELECT r.*, r."purchasedOn"::text
+       FROM receipt_expense e
+       JOIN membership m ON m."groupId" = e."groupId" AND m."userId" = $2
+       JOIN receipt_revision r ON r."expenseId" = e.id
+       WHERE e.id = $1 ORDER BY r.version DESC LIMIT 1`,
+      [params.data.id, userId],
+    );
+    if (!revision) return error(reply, 404, 'Not found');
+    if (!revision.participantIds.includes(userId)) return error(reply, 403, 'Only receipt participants may preview a split');
+    if (revision.version !== input.data.expectedVersion) return error(reply, 409, 'Receipt version changed');
+    return {
+      id: params.data.id,
+      version: revision.version,
+      split: calculateReceiptSplit(revision, revision.claims, input.data.overrides),
+    };
+  });
 
   app.put('/api/receipt-expenses/:id/revision', { onRequest: authorize }, async (request, reply) => {
     const params = idParamsSchema.safeParse(request.params);
