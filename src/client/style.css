@@ -813,9 +813,11 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
 .offer-title-wrap { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .demo-offer-badge { display: inline-flex; align-items: center; min-height: 20px; padding: 1px 7px; border: 1px solid #dedbd4; border-radius: 999px; color: #685c4b; font-size: 10px; font-weight: 700; }
 .offer-estimate { margin: 0; color: var(--ink); font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.offer-details { color: var(--muted); font-size: 12px; }
-.offer-details summary { width: fit-content; cursor: pointer; }
-.offer-details-copy { display: grid; gap: 4px; padding-top: 6px; }
+.offer-details { position: relative; color: var(--muted); font-size: 12px; }
+.catalog-offer:has(.offer-details.is-open) { position: relative; z-index: 1; }
+.offer-details.is-open { z-index: 1; }
+.offer-details-trigger { width: fit-content; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.offer-details-copy { position: absolute; top: calc(100% + 5px); right: 0; left: 0; z-index: 2; display: grid; gap: 4px; box-sizing: border-box; max-width: min(360px, calc(100vw - 40px)); padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); box-shadow: 0 8px 24px rgb(0 0 0 / 14%); }
 .offer-details-copy p { margin: 0; }
 .offer-link { width: fit-content; min-height: 36px; align-items: center; padding: 0 11px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink); text-decoration: none; font-size: 12px; font-weight: 600; }
 .offer-link:hover { border-color: var(--ink); background: var(--bg); }
