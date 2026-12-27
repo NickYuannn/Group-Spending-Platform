@@ -77,3 +77,9 @@ it('flags a printed subtotal already exceeded by known lines on a partial receip
   const draft = parseReceiptTsv(fixture(['Cafe', 'Soup $8.00', '2 x Bagel', 'Subtotal $6.00']));
   expect(receiptOcrWarnings(draft).reconciliationErrors).toContain('Detected lines exceed the printed subtotal');
 });
+it('does not treat ordinary uppercase menu words and footers as currency declarations', () => {
+  const draft = parseReceiptTsv(fixture(['CAFE', 'TOP SIRLOIN $12.00', 'TOTAL 12.00', 'THANK YOU ALL']));
+  expect(draft).toMatchObject({ totalCents: 1200, items: [expect.objectContaining({ description: 'TOP SIRLOIN' })] });
+  expect(draft.unsupportedCurrency).toBeUndefined();
+  expect(parseReceiptTsv(fixture(['CAFE', 'TOTAL 12.00 CHF']))).toMatchObject({ unsupportedCurrency: true });
+});

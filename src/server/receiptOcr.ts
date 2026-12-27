@@ -18,13 +18,16 @@ const finalPrice = /^(.*?)\s+(-?\$?\s*(?:\d{1,3}(?:,\d{3})+|\d{1,10})\.\d{2})$/;
 const currencyCodes = new Set(Intl.supportedValuesOf('currency'));
 
 function declaresUnsupportedCurrency(text: string) {
-  const declaredCode = /\bcurrency\s*[:=]?\s*([a-z]{3})\b/iu.exec(text)?.[1];
-  if (declaredCode && declaredCode.toUpperCase() !== 'USD') return true;
+  const declaration = /^currency(?:\s*[:=]\s*|\s+)(.+)$/iu.exec(text)?.[1];
+  if (declaration && !/^(?:USD|U\.?S\.? dollars?|United States dollars?)$/iu.test(declaration.trim())) return true;
   if (/\p{Sc}/u.test(text.replaceAll('$', ''))) return true;
   const dollarQualifier = /\b([A-Z]{1,3})\$/u.exec(text)?.[1];
   if (dollarQualifier && dollarQualifier !== 'US') return true;
-  const codes = text.match(/\b[A-Z]{3}\b/gu) ?? [];
-  return codes.some(code => code !== 'USD' && currencyCodes.has(code));
+  const codes = text.matchAll(/^([A-Z]{3})$|\b([A-Z]{3})\s*(?=\$?\d[\d,]*\.\d{2}\b)|\d[\d,]*\.\d{2}\s*([A-Z]{3})\b/gu);
+  return [...codes].some(([, standalone, beforeAmount, afterAmount]) => {
+    const code = standalone ?? beforeAmount ?? afterAmount;
+    return code !== 'USD' && currencyCodes.has(code);
+  });
 }
 
 function parseCents(value: string, isDiscount: boolean) {
