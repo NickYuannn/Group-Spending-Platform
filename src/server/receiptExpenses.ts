@@ -13,11 +13,14 @@ import { idParamsSchema } from '../shared/contracts.js';
 import { isDatabaseText, receiptDraftSchema, receiptEditSchema, reconcileReceipt, type ReceiptDraft } from '../shared/receiptExpenses.js';
 import type { Auth } from './auth.js';
 import { receiptImageLimit, sanitizeReceiptPng } from './receiptAttachment.js';
+import { receiptOcrSchema, receiptOcrWarnings } from '../shared/receiptOcr.js';
+import type { ReceiptOcrProvider } from './receiptOcr.js';
 
-const attachmentInput = z.strictObject({
+const receiptImageInput = z.strictObject({
   redacted: z.literal(true),
   pngBase64: z.base64().min(1).max(4 * Math.ceil(receiptImageLimit / 3)),
 });
+const receiptImageBodyLimit = 4 * Math.ceil(receiptImageLimit / 3) + 128;
 const versionParams = idParamsSchema.extend({ version: z.coerce.number().int().min(1).max(2_147_483_647) });
 
 const reimbursementAction = z.discriminatedUnion('action', [
@@ -148,7 +151,16 @@ async function participantsAreMembers(client: PoolClient, groupId: string, parti
   return membership.rowCount === participantIds.length;
 }
 
-export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: Pool, baseURL: string) {
+async function readReceiptSuggestions(ocr: ReceiptOcrProvider, image: Buffer) {
+  try {
+    const result = receiptOcrSchema.safeParse(await ocr(image));
+    return result.success ? result.data : null;
+  } catch {
+    return null;
+  }
+}
+
+export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: Pool, baseURL: string, ocr?: ReceiptOcrProvider) {
   const origin = new URL(baseURL).origin;
   const actors = new WeakMap<FastifyRequest, string>();
   async function authorize(request: FastifyRequest, reply: FastifyReply) {
@@ -210,6 +222,35 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
       [params.data.id, actor(request)],
     );
     return result.rows[0] ?? error(reply, 404, 'Not found');
+  });
+
+  let extractionActive = false;
+  app.post('/api/groups/:id/receipt-expenses/extract', {
+    onRequest: authorize, bodyLimit: receiptImageBodyLimit,
+  }, async (request, reply) => {
+    const params = idParamsSchema.safeParse(request.params);
+    if (!params.success) return error(reply, 404, 'Not found');
+    const viewer = actor(request);
+    const groupId = params.data.id;
+    const canAccess = async () => (await pool.query(
+      'SELECT 1 FROM membership WHERE "groupId" = $1 AND "userId" = $2', [groupId, viewer],
+    )).rowCount === 1;
+    if (!await canAccess()) return error(reply, 404, 'Not found');
+    const input = receiptImageInput.safeParse(request.body);
+    if (!input.success) return error(reply, 400, 'Provide a redacted PNG attachment up to 1 MiB');
+    if (!ocr) return reply.code(503).send({ status: 'manual_entry', reason: 'provider_unavailable' });
+    if (extractionActive) return reply.code(503).send({ status: 'manual_entry', reason: 'provider_busy' });
+    extractionActive = true;
+    try {
+      const image = await sanitizeReceiptPng(Buffer.from(input.data.pngBase64, 'base64'));
+      if (!image) return error(reply, 400, 'Invalid PNG attachment');
+      const suggestions = await readReceiptSuggestions(ocr, image);
+      if (!await canAccess()) return error(reply, 404, 'Not found');
+      if (!suggestions) return reply.code(503).send({ status: 'manual_entry', reason: 'provider_failed' });
+      return { status: 'review_required', suggestions, warnings: receiptOcrWarnings(suggestions) };
+    } finally {
+      extractionActive = false;
+    }
   });
 
   app.post('/api/groups/:id/receipt-expenses', { onRequest: authorize }, async (request, reply) => {
@@ -563,12 +604,12 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
 
   app.put('/api/receipt-expenses/:id/attachment', {
     onRequest: authorize,
-    bodyLimit: 4 * Math.ceil(receiptImageLimit / 3) + 128,
+    bodyLimit: receiptImageBodyLimit,
   }, async (request, reply) => {
     const params = idParamsSchema.safeParse(request.params);
     if (!params.success) return error(reply, 404, 'Not found');
     return mutate(reply, params.data.id, actor(request), async (client, expense) => {
-      const input = attachmentInput.safeParse(request.body);
+      const input = receiptImageInput.safeParse(request.body);
       if (!input.success) return error(reply, 400, 'Provide a redacted PNG attachment up to 1 MiB');
       const image = await sanitizeReceiptPng(Buffer.from(input.data.pngBase64, 'base64'));
       if (!image) return error(reply, 400, 'Invalid PNG attachment');
