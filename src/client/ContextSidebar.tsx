@@ -399,6 +399,8 @@ export function GroupsContextSidebar({
   userId,
   members,
   proposals,
+  joinNoticeCount = 0,
+  onViewProposalNotifications,
   loading,
   error,
   onRetry,
@@ -410,6 +412,8 @@ export function GroupsContextSidebar({
   userId: string;
   members: readonly { id: string; name: string }[];
   proposals: readonly PurchaseDashboardItem[];
+  joinNoticeCount?: number;
+  onViewProposalNotifications?: () => void;
   loading: boolean;
   error: string;
   onRetry: () => void;
@@ -449,6 +453,14 @@ export function GroupsContextSidebar({
               </button>
             </div>
           </section>
+
+          {joinNoticeCount > 0 && onViewProposalNotifications && (
+            <section className="context-section" aria-label="Join request activity">
+              <button type="button" className="ghost-button context-compact-button" onClick={onViewProposalNotifications}>
+                View proposal notifications ({joinNoticeCount})
+              </button>
+            </section>
+          )}
 
           <section className="context-section" aria-label="Lifecycle summary">
             <h3 className="context-section-title">Activity</h3>

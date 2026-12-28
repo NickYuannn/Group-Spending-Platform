@@ -1,3 +1,4 @@
+import { allocate } from '../shared/allocation.js';
 import { useEffect, useState, useRef, type FormEvent } from 'react';
 import { isDemoMerchantUrl } from '../shared/discovery.js';
 import type { OfferSelection, ProductOfferSnapshot } from '../shared/discovery.js';
@@ -28,8 +29,17 @@ type Member = { id: string; name: string };
 type Share = { userId: string; amountCents: number };
 type GuestParticipantView = { participantId: string; displayName: string; amountCents: number | null; approved: boolean; responses: { type: string; amountCents: number | null }[] };
 type Version = { version: number; item: string; budgetCents: number; requirements: string; productUrl: string | null; totalCents: number | null; unallocatedCents?: number | null; participantIds: string[]; guestParticipants?: GuestParticipantView[]; allocation: { mode: 'equal' | 'custom'; shares: Share[] } | null; buyerId?: string | null; offer?: ProductOfferSnapshot | null; approvals?: { userId: string }[]; responses?: { userId: string; type: string; amountCents: number | null }[] };
-type Detail = { proposal: PurchaseListItem & { groupOwnerId?: string; createdBy?: string }; versions: Version[] };
-export type PurchaseListSnapshot = { groupId: string; items: PurchaseListItem[]; loading: boolean; error: string };
+type JoinRequest = {
+  id: string;
+  requesterUserId: string;
+  requesterName: string;
+  status: 'pending' | 'withdrawn' | 'rejected' | 'accepted' | 'stale';
+  current: boolean;
+};
+type JoinNotice = { id: string; proposalId: string; title: string; body: string };
+type Detail = { proposal: PurchaseListItem & { groupOwnerId?: string; createdBy?: string }; versions: Version[]; joinRequests: JoinRequest[]; alreadyLinkedAsGuest?: boolean };
+export const PROPOSAL_NOTIFICATIONS_ID = 'proposal-notifications';
+export type PurchaseListSnapshot = { groupId: string; items: PurchaseListItem[]; loading: boolean; error: string; joinNoticeCount: number };
 export type PendingOffer = SelectedOfferDraft & { nonce: string };
 
 const dollars = formatDollars;
@@ -68,6 +78,7 @@ export function Purchases({
   onListChange?: (snapshot: PurchaseListSnapshot) => void;
   listRetry?: number;
 }) {
+  const [joinNotices, setJoinNotices] = useState<JoinNotice[]>([]);
   const [list, setList] = useState<PurchaseListItem[]>([]);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -107,8 +118,8 @@ export function Purchases({
   }, [active, groupId, listRetry]);
 
   useEffect(() => {
-    onListChange?.({ groupId, items: list, loading, error: loadError });
-  }, [groupId, list, loading, loadError, onListChange]);
+    onListChange?.({ groupId, items: list, loading, error: loadError, joinNoticeCount: joinNotices.length });
+  }, [groupId, list, loading, loadError, joinNotices.length, onListChange]);
 
   useEffect(() => {
     if (!pendingOffer) return;
@@ -134,7 +145,25 @@ export function Purchases({
     setLoadError('');
   }
 
+  const latestJoinNotices = useRef(createLatestOnly());
+  async function refreshJoinNotices() {
+    const data = await latestJoinNotices.current(() => request('/api/groups/' + groupId + '/proposal-join-notifications'));
+    if (data) setJoinNotices(data.notifications);
+  }
+
+  useEffect(() => {
+    const runner = latestJoinNotices.current;
+    setJoinNotices([]);
+    if (active) {
+      void runner(() => request('/api/groups/' + groupId + '/proposal-join-notifications'))
+        .then(data => { if (data) setJoinNotices(data.notifications); })
+        .catch(() => {});
+    }
+    return () => { runner.invalidate(); };
+  }, [active, groupId]);
+
   async function reload() {
+    void refreshJoinNotices().catch(() => {});
     try { await refresh(selection.current ?? undefined); }
     catch { setLoadError('Could not load the latest purchases.'); }
   }
@@ -194,6 +223,16 @@ export function Purchases({
     if (!detail || !version) return;
     await action(async () => { await request(`/api/proposals/${detail.proposal.id}/${path}`, json('POST', { expectedVersion: version.version, ...body })); await refresh(detail.proposal.id); });
   }
+  async function openPurchase(id: string) {
+    setCreating(false);
+    setEditBase(null);
+    setStagedOffer(null);
+    setShowHistory(false);
+    selection.current = id;
+    returnCard.current = id;
+    await loadDetail(id);
+  }
+
   const formVisible = creating || editing;
   const viewKey = creating ? 'create' : editing ? 'edit' : detail?.proposal.id;
 
@@ -263,15 +302,31 @@ export function Purchases({
         <PurchaseList
           proposals={list}
           busy={busy}
-          onOpen={id => action(async () => {
-            setCreating(false); setEditBase(null); setStagedOffer(null); setShowHistory(false);
-            selection.current = id;
-            returnCard.current = id;
-            await loadDetail(id);
-          })}
+          onOpen={id => action(() => openPurchase(id))}
         />
       )}
     </div>
+
+    {joinNotices.length > 0 && (
+      <section id={PROPOSAL_NOTIFICATIONS_ID} tabIndex={-1} className="proposal-section space-y-2" aria-label="Proposal notifications">
+        <h5 className="prompt-label">Proposal notifications</h5>
+        <ul className="space-y-2">
+          {joinNotices.map(notice => (
+            <li key={notice.id}>
+              <p><strong>{notice.title}</strong></p>
+              <p>{notice.body}</p>
+              <button type="button" className="ghost-button" disabled={busy} onClick={() => void action(async () => {
+                await openPurchase(notice.proposalId);
+                await request('/api/notifications/' + notice.id + '/read', { method: 'POST' });
+                setJoinNotices(current => current.filter(entry => entry.id !== notice.id));
+              })}>
+                Review proposal
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+    )}
 
     {!viewKey && import.meta.env.VITE_RECEIPT_PILOT === 'true' && <ReceiptExpensesPanel key={groupId} groupId={groupId} members={members} userId={userId} active={active} />}
 
@@ -320,6 +375,19 @@ export function Purchases({
           {version.requirements && <p className="split-requirements">{version.requirements}</p>}
           <p className="split-buyer">Buyer: {members.find(m => m.id === version.buyerId)?.name ?? 'Not selected'}</p>
         </header>
+
+        {!proposalLocked && !detail.alreadyLinkedAsGuest && ['NEGOTIATING', 'APPROVED'].includes(detail.proposal.status) && (
+          <ProposalJoinControls
+            key={detail.proposal.id + ':' + version.version}
+            userId={userId}
+            version={version}
+            members={members}
+            requests={detail.joinRequests ?? []}
+            busy={busy}
+            mutate={mutate}
+            reportError={setError}
+          />
+        )}
 
         <div className="proposal-section split-legend-section">
           <p className="prompt-label">Split breakdown</p>
@@ -553,4 +621,126 @@ export function Purchases({
     {loadError && <p role="alert" className="error-text">{loadError} <button type="button" className="ghost-button" onClick={() => void reload()}>Try again</button></p>}
     {error && <p role="alert" className="error-text">{error}</p>}
   </section>;
+}
+
+
+function ProposalJoinControls({ userId, version, members, requests, busy, mutate, reportError }: {
+  userId: string;
+  version: Version;
+  members: Member[];
+  requests: JoinRequest[];
+  busy: boolean;
+  mutate: (path: string, body: object) => Promise<void>;
+  reportError: (message: string) => void;
+}) {
+  const participants = [
+    ...version.participantIds.map(id => ({
+      id,
+      name: members.find(member => member.id === id)?.name ?? 'Group member',
+      amount: version.allocation?.shares.find(share => share.userId === id)?.amountCents ?? null,
+    })),
+    ...(version.guestParticipants ?? []).map(guest => ({
+      id: guest.participantId, name: guest.displayName, amount: guest.amountCents,
+    })),
+  ];
+  const isParticipant = version.participantIds.includes(userId);
+  const ownRequest = requests.find(entry => entry.requesterUserId === userId);
+  const activeRequests = requests.filter(entry => entry.status === 'pending' && entry.current);
+  if (isParticipant && activeRequests.length === 0) return null;
+  const total = version.totalCents;
+  const custom = version.allocation?.mode === 'custom';
+  function estimateShare(requesterId: string) {
+    if (version.allocation?.mode !== 'equal' || total === null || participants.length >= 100) return null;
+    return allocate(total, [...participants.map(person => person.id), requesterId])
+      .find(share => share.userId === requesterId)?.amountCents ?? null;
+  }
+  const estimate = isParticipant ? null : estimateShare(userId);
+  return (
+    <section className="proposal-section space-y-3" aria-label="Join requests">
+      <h5 className="prompt-label">Join requests</h5>
+      {!isParticipant && (ownRequest?.status === 'pending' ? (
+        <>
+          <p role="status">Your request is pending.</p>
+          <button type="button" className="ghost-button" disabled={busy}
+            onClick={() => void mutate('join-requests/' + ownRequest.id + '/withdraw', {})}>
+            Withdraw request
+          </button>
+        </>
+      ) : (
+        <>
+          {ownRequest?.status === 'stale' && <p role="status">The proposal changed. Review the current terms before requesting again.</p>}
+          {ownRequest?.status === 'rejected' && <p role="status">Your previous request was declined.</p>}
+          {estimate !== null && <p>Estimated equal share {'$' + dollars(estimate)}</p>}
+          <p className="prompt-muted">Requesting to join creates no obligation. If accepted, everyone will review the revised split.</p>
+          <button type="button" className="ink-button-small" disabled={busy || participants.length >= 100}
+            onClick={() => void mutate('join-requests', {})}>
+            Request to join
+          </button>
+        </>
+      ))}
+      {isParticipant && activeRequests.map(entry => {
+        const people = [...participants, { id: entry.requesterUserId, name: entry.requesterName, amount: null }];
+        const revisedShares = version.allocation?.mode === 'equal' && total !== null && people.length <= 100
+          ? allocate(total, people.map(person => person.id))
+          : [];
+        const path = 'join-requests/' + entry.id + '/decision';
+        return (
+          <form key={entry.id} className="space-y-2" onSubmit={event => {
+            event.preventDefault();
+            if (!custom) {
+              void mutate(path, { action: 'accept' });
+              return;
+            }
+            const form = new FormData(event.currentTarget);
+            try {
+              const shares = people.map(person => ({
+                participantKey: person.id, amountCents: cents(form.get(person.id)),
+              }));
+              if (shares.some(share => share.amountCents === null) ||
+                shares.reduce((sum, share) => sum + (share.amountCents ?? 0), 0) !== total) {
+                throw new Error('Enter every revised share and make sure they add up to the proposal total.');
+              }
+              void mutate(path, { action: 'accept', customShares: shares });
+            } catch (cause) {
+              reportError(cause instanceof Error ? cause.message : 'Check the revised shares.');
+            }
+          }}>
+            <p><strong>{entry.requesterName}</strong> requested to join.</p>
+            {revisedShares.length > 0 && (
+              <ul aria-label="Revised equal shares">
+                {people.map(person => (
+                  <li key={person.id}>
+                    {person.name} {'$' + dollars(revisedShares.find(share => share.userId === person.id)?.amountCents)}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="prompt-muted">Accepting creates a new version and everyone must approve it again.</p>
+            {custom && (
+              <fieldset className="space-y-2" disabled={busy}>
+                <legend>Revised shares in dollars (total {'$' + dollars(total ?? 0)})</legend>
+                {people.map(person => (
+                  <label className="block" key={person.id}>
+                    {person.name}
+                    <input name={person.id} inputMode="decimal" required
+                      defaultValue={person.amount === null ? '' : (person.amount / 100).toFixed(2)} />
+                  </label>
+                ))}
+              </fieldset>
+            )}
+            <div className="row-actions">
+              <button type="submit" className="ink-button-small"
+                disabled={busy || total === null || !version.allocation || participants.length >= 100}>
+                Accept join request
+              </button>
+              <button type="button" className="ghost-button" disabled={busy}
+                onClick={() => void mutate(path, { action: 'reject' })}>
+                Decline join request
+              </button>
+            </div>
+          </form>
+        );
+      })}
+    </section>
+  );
 }

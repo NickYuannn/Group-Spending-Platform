@@ -169,6 +169,13 @@
       "when": 1798413405759,
       "tag": "0023_square_timeslip",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798479617939,
+      "tag": "0024_proposal_join_requests",
+      "breakpoints": true
     }
   ]
 }

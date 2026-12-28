@@ -1,3 +1,4 @@
+import { loadProposalJoinRequests } from './proposalJoinRequests.js';
 import { randomUUID } from 'node:crypto';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -223,8 +224,19 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
         (SELECT json_agg(json_build_object('userId', pp."userId", 'amountCents', pp."amountCents") ORDER BY pp."userId" COLLATE "C")
         FROM "proposal_participant" pp WHERE pp."versionId" = v.id AND pp."userId" IS NOT NULL)) END AS allocation
       FROM "proposal_version" v LEFT JOIN "product_offer" po ON po.id = v."offerId" WHERE v."proposalId" = $1 ORDER BY v.version`, [params.data.id]);
+    const current = versions.rows.find(version => version.version === result.rows[0].currentVersion);
+    const joinRequests = current
+      ? await loadProposalJoinRequests(pool, params.data.id, current.id, { userId })
+      : [];
+    const linkedParticipant = current && await pool.query(
+      `SELECT 1 FROM "proposal_participant" pp JOIN "transaction_participant" tp ON tp.id = pp."participantId"
+       WHERE pp."versionId" = $1 AND pp."userId" IS NULL AND tp."userId" = $2`,
+      [current.id, userId],
+    );
     return {
       proposal: result.rows[0],
+      joinRequests,
+      alreadyLinkedAsGuest: Boolean(linkedParticipant && linkedParticipant.rowCount),
       versions: versions.rows.map(({ totalAllocatedCents, ...v }) => ({
         ...v,
         unallocatedCents: v.totalCents === null ? null : Number(v.totalCents) - Number(totalAllocatedCents ?? 0),

@@ -1,3 +1,4 @@
+import { joinDecisionSchema, loadProposalJoinRequests, respondToProposalJoinRequest } from './proposalJoinRequests.js';
 import { randomUUID } from 'node:crypto';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -109,9 +110,10 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
       totalCents: number | null;
       currency: string;
       buyerId: string | null;
+      allocationMode: 'equal' | 'custom' | null;
     }>(
       `SELECT p.id, p.status, p.mode, p."currentVersion",
-              v.id AS "versionId", v.item, v.requirements, v."productUrl", v."totalCents", v.currency, v."buyerId"
+              v.id AS "versionId", v.item, v.requirements, v."productUrl", v."totalCents", v.currency, v."buyerId", v."allocationMode"
        FROM "proposal" p
        JOIN "proposal_version" v ON v."proposalId" = p.id AND v.version = p."currentVersion"
        WHERE p.id = $1`,
@@ -228,9 +230,30 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
       && ['NEGOTIATING', 'APPROVED'].includes(p.status)
       && !isProposalLockedStatus(p.status);
 
+    const joinRequests = canDecide
+      ? await loadProposalJoinRequests(client, p.id, p.versionId, { participantId: guest.participantId })
+      : [];
     return {
       subjectType: 'proposal' as const,
       subjectId: p.id,
+      joinRequests: joinRequests.map(({ id, requesterName, requesterUserId }) => {
+        if (p.allocationMode !== 'equal' || totalCents === null || partsRes.rows.length >= 100) {
+          return { id, requesterName, revisedShares: [] };
+        }
+        const people = [
+          ...partsRes.rows.map(row => ({ key: row.userId ?? row.participantId, name: row.displayName })),
+          { key: requesterUserId, name: requesterName },
+        ];
+        const revised = new Map(allocate(totalCents, people.map(person => person.key))
+          .map(share => [share.userId, share.amountCents]));
+        return { id, requesterName, revisedShares: people.map(({ key, name }) => ({ name, amountCents: revised.get(key)! })) };
+      }),
+      joinAllocationMode: p.allocationMode,
+      ...(p.allocationMode === 'custom' && joinRequests.length > 0 ? {
+        customJoinShares: partsRes.rows.map(({ participantId, displayName, amountCents }) => ({
+          participantId, displayName, amountCents,
+        })),
+      } : {}),
       status: p.status,
       mode: p.mode,
       currentVersion: p.currentVersion,
@@ -474,6 +497,25 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
   });
 
   // Scoped guest proposal details (including own share, decision, approvals count, and own external reports).
+  app.post('/api/guest/proposal/join-requests/:requestId/decision', async (request, reply) => {
+    const guest = await requireProposalGuest(request);
+    if (!guest) return reply.code(401).send({ error: 'Guest session required' });
+    const params = z.object({ requestId: z.uuid() }).safeParse(request.params);
+    const input = joinDecisionSchema.safeParse(request.body);
+    if (!params.success) return reply.code(404).send({ error: 'Not found' });
+    if (!input.success) return reply.code(400).send({ error: 'Invalid join request decision' });
+    const result = await respondToProposalJoinRequest(pool, {
+      proposalId: guest.subjectId,
+      requestId: params.data.requestId,
+      expectedVersion: input.data.expectedVersion,
+      decision: input.data,
+      actorParticipantId: guest.participantId,
+      guestSessionId: guest.sessionId,
+    });
+    if (result.status !== 200) return reply.code(result.status).send({ error: result.error });
+    return result.body;
+  });
+
   app.get('/api/guest/proposal', async (request, reply) => {
     const guest = await requireProposalGuest(request);
     if (!guest) return reply.code(401).send({ error: 'Guest session required' });

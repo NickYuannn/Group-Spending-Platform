@@ -248,7 +248,10 @@ export const proposalVersion = pgTable('proposal_version', {
   offerId: text('offerId').references(() => productOffer.id),
   createdBy: text('createdBy').notNull().references(() => user.id),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
-}, table => [uniqueIndex('proposal_version_number_idx').on(table.proposalId, table.version)]);
+}, table => [
+  uniqueIndex('proposal_version_number_idx').on(table.proposalId, table.version),
+  uniqueIndex('proposal_version_id_proposal_idx').on(table.id, table.proposalId),
+]);
 
 export const transactionParticipant = pgTable('transaction_participant', {
   id: text('id').primaryKey(),
@@ -356,6 +359,29 @@ export const proposalDecision = pgTable('proposal_decision', {
   uniqueIndex('proposal_decision_version_user_idx').on(table.versionId, table.userId),
   uniqueIndex('proposal_decision_version_participant_idx').on(table.versionId, table.participantId),
   check('proposal_decision_identity_chk', sql`${table.userId} IS NOT NULL OR ${table.participantId} IS NOT NULL`),
+]);
+
+export const proposalJoinRequest = pgTable('proposal_join_request', {
+  id: text('id').primaryKey(),
+  proposalId: text('proposalId').notNull().references(() => proposal.id, { onDelete: 'cascade' }),
+  requesterUserId: text('requesterUserId').notNull().references(() => user.id, { onDelete: 'cascade' }),
+  versionId: text('versionId').notNull(),
+  status: text('status').notNull().default('pending'),
+  resolvedByUserId: text('resolvedByUserId').references(() => user.id),
+  resolvedByParticipantId: text('resolvedByParticipantId').references(() => transactionParticipant.id),
+  resolvedVersion: integer('resolvedVersion'),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  foreignKey({
+    name: 'proposal_join_request_version_proposal_fk',
+    columns: [table.versionId, table.proposalId],
+    foreignColumns: [proposalVersion.id, proposalVersion.proposalId],
+  }).onDelete('cascade'),
+  uniqueIndex('proposal_join_request_pending_idx').on(table.proposalId, table.requesterUserId).where(sql`${table.status} = 'pending'`),
+  index('proposal_join_request_proposal_created_idx').on(table.proposalId, table.createdAt, table.id),
+  check('proposal_join_request_status_chk', sql`${table.status} IN ('pending', 'withdrawn', 'rejected', 'accepted', 'stale')`),
+  check('proposal_join_request_resolved_version_chk', sql`${table.resolvedVersion} IS NULL OR ${table.resolvedVersion} > 0`),
 ]);
 
 export const friendship = pgTable('friendship', {
@@ -709,7 +735,7 @@ export const inAppNotification = pgTable('in_app_notification', {
   index('in_app_notification_proposal_idx').on(table.proposalId),
   check(
     'in_app_notification_type_chk',
-    sql`${table.type} IN ('payment_reported', 'payment_confirmed', 'payment_disputed', 'unreviewed_report_reminder', 'refund_requested', 'refunded')`,
+    sql`${table.type} IN ('payment_reported', 'payment_confirmed', 'payment_disputed', 'unreviewed_report_reminder', 'refund_requested', 'refunded', 'proposal_join_requested', 'proposal_join_accepted', 'proposal_join_rejected', 'proposal_join_stale')`,
   ),
   check('in_app_notification_title_chk', sql`char_length(btrim(${table.title})) > 0 AND char_length(${table.title}) <= 200`),
   check('in_app_notification_body_chk', sql`char_length(btrim(${table.body})) > 0 AND char_length(${table.body}) <= 1000`),
