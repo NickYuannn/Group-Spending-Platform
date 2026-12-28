@@ -90,6 +90,8 @@ describe('guest negotiation, approval, claim and external payment reporting (#93
     const fresh = await post(requester.cookie, url + '/join-requests', { expectedVersion: 4 });
     expect(fresh.statusCode).toBe(201);
     const view = await app.inject({ url: '/api/guest/proposal', headers: { cookie: guest } });
+    expect(view.json().participants.every((person: object) => !('amountCents' in person))).toBe(true);
+    expect(view.json()).not.toHaveProperty('customJoinShares');
     expect(view.json().joinRequests).toEqual([{
       id: fresh.json().id,
       requesterName: 'Member 24',

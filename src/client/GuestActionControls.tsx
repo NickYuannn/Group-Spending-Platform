@@ -19,6 +19,7 @@ type GuestProposalView = {
   currentVersion: number;
   joinRequests: { id: string; requesterName: string; revisedShares: { name: string; amountCents: number }[] }[];
   joinAllocationMode: 'equal' | 'custom' | null;
+  customJoinShares?: { participantId: string; displayName: string; amountCents: number | null }[];
   item: string;
   requirements: string;
   productUrl: string | null;
@@ -35,7 +36,7 @@ type GuestProposalView = {
     amountCents: number | null;
     decision: { type: string; amountCents: number | null; createdAt: string | null } | null;
   };
-  participants: { participantId: string; displayName: string; kind: string; amountCents: number | null; approved: boolean }[];
+  participants: { participantId: string; displayName: string; kind: string; approved: boolean }[];
   permissions: {
     canApprove: boolean;
     canRespond: boolean;
@@ -312,22 +313,26 @@ export function GuestActionControls({
       {(view.joinRequests ?? []).map(entry => {
         const custom = view.joinAllocationMode === 'custom';
         const path = '/api/guest/proposal/join-requests/' + entry.id + '/decision';
-        const people = [...view.participants, { participantId: entry.id, displayName: entry.requesterName, amountCents: null }];
+        const people = [...(custom ? view.customJoinShares ?? [] : view.participants.map(person => ({ ...person, amountCents: null }))), { participantId: entry.id, displayName: entry.requesterName, amountCents: null }];
         return (
           <form key={entry.id + ':' + view.currentVersion} className="space-y-2" onSubmit={event => {
             event.preventDefault();
             const fields = new FormData(event.currentTarget);
-            const shares = custom ? people.map(person => ({
-              participantKey: person.participantId,
-              amountCents: parseDollarCents(String(fields.get(person.participantId) ?? '')),
-            })) : undefined;
-            if (shares && (shares.some(share => share.amountCents === null) ||
-              shares.reduce((sum, share) => sum + (share.amountCents ?? 0), 0) !== view.totalCents)) {
-              setError('Enter every revised share and make sure they add up to the proposal total.');
-              return;
+            try {
+              const shares = custom ? people.map(person => ({
+                participantKey: person.participantId,
+                amountCents: parseDollarCents(fields.get(person.participantId)),
+              })) : undefined;
+              if (shares && (shares.some(share => share.amountCents === null) ||
+                shares.reduce((sum, share) => sum + (share.amountCents ?? 0), 0) !== view.totalCents)) {
+                setError('Enter every revised share and make sure they add up to the proposal total.');
+                return;
+              }
+              void postAction(path, { action: 'accept', expectedVersion: view.currentVersion, customShares: shares },
+                'Join request accepted. Review and approve the revised split.');
+            } catch (cause) {
+              setError(cause instanceof Error ? cause.message : 'Enter valid dollar amounts for the revised shares.');
             }
-            void postAction(path, { action: 'accept', expectedVersion: view.currentVersion, customShares: shares },
-              'Join request accepted. Review and approve the revised split.');
           }}>
             <p><strong>{entry.requesterName}</strong> requested to join.</p>
             <p>Accepting creates a new version that everyone must approve again.</p>
@@ -348,7 +353,7 @@ export function GuestActionControls({
             </fieldset>}
             <div className="row-actions">
               <button type="submit" className="ink-button-small"
-                disabled={busy || view.totalCents === null || !view.joinAllocationMode || people.length > 100}>
+                disabled={busy || view.totalCents === null || !view.joinAllocationMode || (custom && !view.customJoinShares) || people.length > 100}>
                 Accept join request
               </button>
               <button type="button" className="ghost-button" disabled={busy} onClick={() => void postAction(

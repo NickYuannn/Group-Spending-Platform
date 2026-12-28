@@ -249,6 +249,11 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
         return { id, requesterName, revisedShares: people.map(({ key, name }) => ({ name, amountCents: revised.get(key)! })) };
       }),
       joinAllocationMode: p.allocationMode,
+      ...(p.allocationMode === 'custom' && joinRequests.length > 0 ? {
+        customJoinShares: partsRes.rows.map(({ participantId, displayName, amountCents }) => ({
+          participantId, displayName, amountCents,
+        })),
+      } : {}),
       status: p.status,
       mode: p.mode,
       currentVersion: p.currentVersion,
@@ -278,7 +283,6 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
         participantId: r.participantId,
         displayName: r.displayName,
         kind: r.kind,
-        amountCents: r.amountCents,
         approved: approvedIds.has(r.participantId),
       })),
       permissions: {

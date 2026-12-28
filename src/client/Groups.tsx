@@ -8,7 +8,7 @@ import {
 import { DiscoveryPanel, type SelectedOfferDraft } from './DiscoveryPanel.js';
 import { createLatestOnly } from './latest.js';
 import { useRevalidate } from './revalidate.js';
-import { Purchases, type PendingOffer, type PurchaseListSnapshot } from './Purchases.js';
+import { PROPOSAL_NOTIFICATIONS_ID, Purchases, type PendingOffer, type PurchaseListSnapshot } from './Purchases.js';
 import { SocialPanel, type FriendEntry, type IncomingGroupInvite, type SocialSnapshot } from './SocialPanel.js';
 import { restartToastTimer } from './toast.js';
 
@@ -684,6 +684,12 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
         userId={userId}
         members={members}
         proposals={visibleGroupList?.items ?? []}
+        joinNoticeCount={visibleGroupList?.joinNoticeCount}
+        onViewProposalNotifications={() => {
+          const notifications = document.getElementById(PROPOSAL_NOTIFICATIONS_ID);
+          notifications?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          notifications?.focus({ preventScroll: true });
+        }}
         loading={!!selected && !groupActivityError && (visibleGroupList?.loading ?? true)}
         error={groupActivityError}
         onRetry={() => visibleGroupList ? setListRetry(nonce => nonce + 1) : void reloadGroups()}

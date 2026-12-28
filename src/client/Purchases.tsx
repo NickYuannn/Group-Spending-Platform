@@ -38,7 +38,8 @@ type JoinRequest = {
 };
 type JoinNotice = { id: string; proposalId: string; title: string; body: string };
 type Detail = { proposal: PurchaseListItem & { groupOwnerId?: string; createdBy?: string }; versions: Version[]; joinRequests: JoinRequest[]; alreadyLinkedAsGuest?: boolean };
-export type PurchaseListSnapshot = { groupId: string; items: PurchaseListItem[]; loading: boolean; error: string };
+export const PROPOSAL_NOTIFICATIONS_ID = 'proposal-notifications';
+export type PurchaseListSnapshot = { groupId: string; items: PurchaseListItem[]; loading: boolean; error: string; joinNoticeCount: number };
 export type PendingOffer = SelectedOfferDraft & { nonce: string };
 
 const dollars = formatDollars;
@@ -77,6 +78,7 @@ export function Purchases({
   onListChange?: (snapshot: PurchaseListSnapshot) => void;
   listRetry?: number;
 }) {
+  const [joinNotices, setJoinNotices] = useState<JoinNotice[]>([]);
   const [list, setList] = useState<PurchaseListItem[]>([]);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -116,8 +118,8 @@ export function Purchases({
   }, [active, groupId, listRetry]);
 
   useEffect(() => {
-    onListChange?.({ groupId, items: list, loading, error: loadError });
-  }, [groupId, list, loading, loadError, onListChange]);
+    onListChange?.({ groupId, items: list, loading, error: loadError, joinNoticeCount: joinNotices.length });
+  }, [groupId, list, loading, loadError, joinNotices.length, onListChange]);
 
   useEffect(() => {
     if (!pendingOffer) return;
@@ -143,7 +145,6 @@ export function Purchases({
     setLoadError('');
   }
 
-  const [joinNotices, setJoinNotices] = useState<JoinNotice[]>([]);
   const latestJoinNotices = useRef(createLatestOnly());
   async function refreshJoinNotices() {
     const data = await latestJoinNotices.current(() => request('/api/groups/' + groupId + '/proposal-join-notifications'));
@@ -297,26 +298,6 @@ export function Purchases({
         <h4 id="purchases-heading" className="purchase-heading">Purchases</h4>
         <button data-new-proposal className="ink-button-small" disabled={busy} onClick={() => { returnCard.current = null; clearDetail(); setEditBase(null); setStagedOffer(null); setFormKey(`new-${Date.now()}`); setCreating(true); }}>New proposal</button>
       </div>
-      {joinNotices.length > 0 && (
-        <section className="proposal-section space-y-2" aria-label="Proposal notifications">
-          <h5 className="prompt-label">Proposal notifications</h5>
-          <ul className="space-y-2">
-            {joinNotices.map(notice => (
-              <li key={notice.id}>
-                <p><strong>{notice.title}</strong></p>
-                <p>{notice.body}</p>
-                <button type="button" className="ghost-button" disabled={busy} onClick={() => void action(async () => {
-                  await openPurchase(notice.proposalId);
-                  await request('/api/notifications/' + notice.id + '/read', { method: 'POST' });
-                  setJoinNotices(current => current.filter(entry => entry.id !== notice.id));
-                })}>
-                  Review proposal
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
       {loading ? <p className="prompt-muted">Loading proposals…</p> : (
         <PurchaseList
           proposals={list}
@@ -325,6 +306,27 @@ export function Purchases({
         />
       )}
     </div>
+
+    {joinNotices.length > 0 && (
+      <section id={PROPOSAL_NOTIFICATIONS_ID} tabIndex={-1} className="proposal-section space-y-2" aria-label="Proposal notifications">
+        <h5 className="prompt-label">Proposal notifications</h5>
+        <ul className="space-y-2">
+          {joinNotices.map(notice => (
+            <li key={notice.id}>
+              <p><strong>{notice.title}</strong></p>
+              <p>{notice.body}</p>
+              <button type="button" className="ghost-button" disabled={busy} onClick={() => void action(async () => {
+                await openPurchase(notice.proposalId);
+                await request('/api/notifications/' + notice.id + '/read', { method: 'POST' });
+                setJoinNotices(current => current.filter(entry => entry.id !== notice.id));
+              })}>
+                Review proposal
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+    )}
 
     {!viewKey && import.meta.env.VITE_RECEIPT_PILOT === 'true' && <ReceiptExpensesPanel key={groupId} groupId={groupId} members={members} userId={userId} active={active} />}
 
