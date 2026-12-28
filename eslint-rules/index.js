@@ -8,9 +8,11 @@
  * ("Custom ESLint rules") for the rule-to-lesson index and test command.
  */
 import requireTimestamptz from './require-timestamptz.js';
+import requireSignupRatelimitGuard from './require-signup-ratelimit-guard.js';
 
 export const rules = {
   'require-timestamptz': requireTimestamptz,
+  'require-signup-ratelimit-guard': requireSignupRatelimitGuard,
 };
 
 export default { rules };

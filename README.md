@@ -69,6 +69,7 @@ Project-specific ESLint rules that enforce verified safeguards from [docs/lesson
 | Rule | Safeguard / lesson | Prohibited pattern |
 |---|---|---|
 | `local/require-timestamptz` | Lesson #28 — auth/expiry instants must be stored as PostgreSQL `timestamptz`, or offsets are silently dropped and expiry shifts on a non-UTC host, accepting expired sessions. | A Drizzle `timestamp('col')` column declared without `{ withTimezone: true }` (no options object, missing `withTimezone`, or `withTimezone: false`). Scoped to `src/server/db/schema.ts`. |
+| `local/require-signup-ratelimit-guard` | Lesson #79 — a Playwright E2E spec that registers accounts must begin with the shared rate-limit guard, or the serialized single-IP suite trips Better Auth's three-sign-ups-per-IP-per-ten-seconds limit (HTTP 429) depending on run order. | A spec file that registers accounts (the `Create an account` sign-up button appears anywhere in the file, inline or via a module-scope helper) whose first `test(...)`/`test.beforeEach/beforeAll(...)` callback does not begin with `await new Promise(resolve => setTimeout(resolve, 11_000))`. Scoped to `e2e/**/*.e2e.ts`. |
 
 Developers and coding agents should start with [AGENTS.md](AGENTS.md) and the [workflow and skill onboarding guide](docs/workflow.md). Lessons are recorded in [docs/lessons.md](docs/lessons.md). The review and merge gates described there are currently instruction-only.
 
