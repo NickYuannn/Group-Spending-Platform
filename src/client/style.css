@@ -574,6 +574,49 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
 .group-overview .group-title { font-size: clamp(28px, 4vw, 38px); overflow-wrap: anywhere; }
 .purchase-heading { margin: 0; font-size: 24px; font-weight: 650; }
 .purchase-index[hidden] { display: none; }
+.receipt-expenses-panel { border-top: 1px solid var(--line); padding-top: 16px; min-width: 0; }
+.receipt-expenses-panel .group-detail-header { align-items: flex-start; }
+.receipt-expenses-panel .group-detail-header > div { min-width: 0; }
+.receipt-expenses-panel .group-detail-header .prompt-muted { margin: 4px 0 0; max-width: 60ch; }
+.receipt-expense-list, .receipt-split-list { margin: 0; padding: 0; list-style: none; }
+.receipt-expense-list { display: grid; gap: 8px; }
+.receipt-expense-card { width: 100%; min-width: 0; display: flex; justify-content: space-between; gap: 12px; text-align: start; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); }
+.receipt-expense-card:hover { border-color: #b7aea0; background: var(--blue-soft); }
+.receipt-expense-card > span:first-child { min-width: 0; display: grid; gap: 3px; }
+.receipt-expense-card small { color: var(--muted); }
+.receipt-expense-card > span:last-child { flex: 0 0 auto; font-weight: 650; }
+.receipt-editor, .receipt-detail { min-width: 0; padding-top: 12px; border-top: 1px solid var(--line); }
+.receipt-upload-panel, .receipt-participants, .receipt-lines, .receipt-adjustments, .receipt-split-section, .receipt-reimbursements { min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.receipt-form-controls { min-width: 0; margin: 0; padding: 0; border: 0; }
+.receipt-upload-panel legend, .receipt-participants legend, .receipt-lines legend, .receipt-adjustments legend { padding-inline: 5px; font-weight: 650; }
+.receipt-upload-panel > label, .receipt-form-grid label, .receipt-line-editor label, .receipt-adjustments label, .receipt-claim-controls > label, .receipt-reimbursements label { display: grid; gap: 5px; min-width: 0; font-size: 13px; font-weight: 600; }
+.receipt-upload-panel input[type="file"] { max-width: 100%; }
+.receipt-checkbox { display: inline-flex; align-items: flex-start; gap: 8px; font-size: 13px; }
+.receipt-checkbox input { flex: 0 0 auto; margin-top: 3px; }
+.receipt-form-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.receipt-form-grid label:first-child { grid-column: 1 / -1; }
+.receipt-form-grid input, .receipt-form-grid select, .receipt-line-editor input, .receipt-adjustments input, .receipt-claim-controls input, .receipt-reimbursements input { min-width: 0; width: 100%; }
+.receipt-participants { display: flex; flex-wrap: wrap; gap: 8px 14px; }
+.receipt-participants legend { width: 100%; }
+.receipt-line-editor { display: grid; grid-template-columns: minmax(0, 2fr) minmax(70px, .7fr) minmax(90px, 1fr) minmax(90px, 1fr); gap: 8px; align-items: end; padding-block: 10px; border-bottom: 1px solid var(--line); }
+.receipt-adjustments { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.receipt-adjustments legend { grid-column: 1 / -1; }
+.receipt-adjustments label:last-child { grid-column: 1 / -1; }
+.receipt-detail-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.receipt-detail-header h5, .receipt-detail-header p { margin: 0; }
+.receipt-detail-header p { margin-top: 4px; color: var(--muted); }
+.receipt-mode-badge { display: inline-flex; padding: 3px 9px; border-radius: 999px; background: var(--blue-soft); color: var(--ink); font-size: 12px; font-weight: 650; }
+.receipt-detail-lines h6, .receipt-split-section h6, .receipt-reimbursements h6 { margin: 0 0 8px; font-size: 16px; font-weight: 650; }
+.receipt-detail-lines > ul, .receipt-reimbursements > ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.receipt-line-card, .receipt-reimbursement-card { min-width: 0; display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.receipt-line-card p, .receipt-reimbursement-card p { margin: 0; overflow-wrap: anywhere; }
+.receipt-claim-controls { display: grid; grid-template-columns: minmax(0, 110px) minmax(0, 1fr) auto; align-items: end; gap: 8px; }
+.receipt-claim-controls fieldset { min-width: 0; margin: 0; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+.receipt-claim-controls fieldset legend { padding-inline: 4px; font-size: 12px; font-weight: 600; }
+.receipt-claim-controls fieldset label { margin: 3px 8px 3px 0; }
+.receipt-split-list { display: grid; gap: 4px; }
+.receipt-split-list li { display: flex; justify-content: space-between; gap: 10px; padding-block: 5px; border-bottom: 1px solid var(--line); }
+.receipt-reimbursements .inline-form { align-items: end; }
 .proposals-back {
   display: inline-flex;
   align-items: center;
@@ -1051,6 +1094,11 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   .rail-actions { display: flex; flex-wrap: wrap; gap: 4px; }
   .workspace-people { padding: 10px; }
   .workspace-content .catalog-primary-button { white-space: normal; }
+  .receipt-form-grid { grid-template-columns: minmax(0, 1fr); }
+  .receipt-form-grid label:first-child, .receipt-adjustments label:last-child { grid-column: auto; }
+  .receipt-line-editor { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .receipt-line-editor label:first-child { grid-column: 1 / -1; }
+  .receipt-claim-controls { grid-template-columns: minmax(0, 1fr); }
 }
 .guest-page {
   width: min(560px, 100%);

@@ -156,7 +156,7 @@ Verify locally with `npm run test:e2e -- e2e/guest-invites.e2e.ts`.
 
 ## Existing receipt expenses
 
-The receipt API records expenses someone already paid. It stores the named original payer and proposed participants as part of each USD revision. A draft records those identities for review and creates no obligation. Receipt claim, confirmation, reimbursement, and browser workflows follow in #33–#37.
+The existing-receipt panel is separate from planned-purchase proposals. It records expenses someone already paid, lets participants claim items and consent to shared claims, and requires unanimous review of the exact split before obligations exist. Receipt corrections invalidate claims and confirmations. Reports of outside payments stay self-reported and unverified; the app does not move money. This flow is an optional receipt-specific pilot and does not gate the planned-purchase pilot.
 
 - List the latest 100 records with `GET /api/groups/:id/receipt-expenses`. Create a manual draft with `POST` on the same endpoint. Current group members can read the receipt and its revisions.
 - Read the current record with `GET /api/receipt-expenses/:id` and an older version with `GET /api/receipt-expenses/:id/revisions/:version`. The receipt creator sends `{ expectedVersion, receipt }` to `PUT /api/receipt-expenses/:id/revision` to save a correction. A concurrent correction returns `409` for the stale version.
@@ -175,7 +175,13 @@ Once all units are claimed, POST /api/receipt-expenses/:id/split-preview with th
 
 Use the split preview to review the item shares and adjustments for the current version. Each participant confirms that version and its split key. The original payer also confirms their role. Only a unanimously confirmed receipt creates reimbursement obligations, and the original payer owes no transfer. If someone corrects the receipt before reimbursement activity starts, everyone must confirm the new version.
 
-Participants can report partial payments made outside the app. The original payer can confirm or dispute reports and record corrections. The activity appears as self-reported and unverified, and the app never moves money. To protect that history, receipts can be cancelled or revised only before reimbursement activity begins.
+Participants can report partial payments made outside the app. The original payer can confirm or dispute reports and record corrections. Browser reviews provide the latest visible reimbursement event ID. If another report arrives before the review commits, refresh and review the updated history. The activity appears as self-reported and unverified, and the app never moves money. To protect that history, receipts can be cancelled or revised only before reimbursement activity begins.
+
+### Receipt pilot analytics and release gate
+
+The group-scoped pilot summary counts receipt creation, completed claim sets, unanimous split confirmations, payment reports, and groups that record multiple receipts. It stores event names, group/receipt references, revisions or idempotency keys, and timestamps only; receipt text, images, item descriptions, amounts, payment references, and notes are not analytics fields. The receipt panel is off by default. Set `VITE_RECEIPT_PILOT=true` in the web build or dev environment (or in `.env.docker` for Compose) to enable it. This flag controls the browser panel. The existing authenticated receipt API still enforces group membership. Enable the receipt pilot independently after testing the restaurant receipt flow with consenting participants, verifying correction and retry behavior, and reviewing mobile/accessibility feedback. Document the pilot sample and observed results before expanding access.
+
+Local verification used four separate browser sessions with four main dishes and one shared appetizer. The $63.72 receipt reconciled to four $15.93 shares. The test exercised unavailable and incomplete OCR, claim invalidation after correction, unanimous confirmation, a self-reported payment, payer review, and private image upload and deletion at a mobile viewport. A live receipt pilot has yet to run. Record its results before expanding access.
 
 ### Optional local receipt OCR
 

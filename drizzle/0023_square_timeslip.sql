@@ -1,0 +1,4 @@
+ALTER TABLE "analytics_event" DROP CONSTRAINT "analytics_event_name_chk";--> statement-breakpoint
+ALTER TABLE "analytics_event" ADD COLUMN "receiptId" text;--> statement-breakpoint
+ALTER TABLE "analytics_event" ADD CONSTRAINT "analytics_event_receiptId_receipt_expense_id_fk" FOREIGN KEY ("receiptId") REFERENCES "public"."receipt_expense"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "analytics_event" ADD CONSTRAINT "analytics_event_name_chk" CHECK ("analytics_event"."eventName" IN ('group_activated', 'proposal_created', 'proposal_approved', 'checkout_opened', 'purchase_reported', 'sandbox_settled', 'receipt_created', 'receipt_claims_completed', 'receipt_split_confirmed', 'receipt_reimbursement_reported'));

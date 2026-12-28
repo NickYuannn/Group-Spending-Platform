@@ -10,8 +10,12 @@ import {
 } from './analytics.js';
 
 function makeRow(overrides: Partial<AnalyticsEventRow> & Pick<AnalyticsEventRow, 'eventName' | 'mode' | 'groupId'>): AnalyticsEventRow {
-  const proposalId = overrides.proposalId !== undefined ? overrides.proposalId : overrides.eventName === 'group_activated' ? null : 'prop-1';
-  const entityId = overrides.eventName === 'group_activated' ? overrides.groupId : proposalId ?? overrides.groupId;
+  const receiptEvent = overrides.eventName.startsWith('receipt_');
+  const proposalId = overrides.proposalId !== undefined
+    ? overrides.proposalId
+    : overrides.eventName === 'group_activated' || receiptEvent ? null : 'prop-1';
+  const receiptId = overrides.receiptId !== undefined ? overrides.receiptId : receiptEvent ? 'receipt-1' : null;
+  const entityId = overrides.eventName === 'group_activated' ? overrides.groupId : receiptId ?? proposalId ?? overrides.groupId;
   return {
     id: 'evt-1',
     eventKey: overrides.eventKey ?? makeAnalyticsEventKey(overrides.eventName, overrides.mode, entityId),
@@ -19,6 +23,7 @@ function makeRow(overrides: Partial<AnalyticsEventRow> & Pick<AnalyticsEventRow,
     mode: overrides.mode,
     groupId: overrides.groupId,
     proposalId,
+    receiptId,
     versionId: overrides.versionId ?? null,
     occurredAt: overrides.occurredAt ?? '2026-12-20T12:00:00.000Z',
   };
@@ -33,6 +38,10 @@ describe('analytics schemas and privacy invariants', () => {
       'checkout_opened',
       'purchase_reported',
       'sandbox_settled',
+      'receipt_created',
+      'receipt_claims_completed',
+      'receipt_split_confirmed',
+      'receipt_reimbursement_reported',
     ]);
     expect(analyticsModeSchema.options).toEqual(['none', 'sandbox', 'pilot']);
   });
@@ -70,6 +79,17 @@ describe('analytics schemas and privacy invariants', () => {
     };
     expect(analyticsEventInputSchema.safeParse(pilotPurchase).success).toBe(true);
     expect(analyticsEventRowSchema.safeParse(pilotPurchase).success).toBe(true);
+
+    const receiptCreated = {
+      eventKey: makeAnalyticsEventKey('receipt_created', 'none', 'receipt-1'),
+      eventName: 'receipt_created',
+      mode: 'none',
+      groupId: 'group-1',
+      receiptId: 'receipt-1',
+    };
+    expect(analyticsEventInputSchema.safeParse(receiptCreated).success).toBe(true);
+    expect(analyticsEventRowSchema.safeParse({ ...receiptCreated, proposalId: null, versionId: null, occurredAt: '2026-12-21T00:00:00.000Z' }).success).toBe(true);
+    expect(analyticsEventInputSchema.safeParse({ ...receiptCreated, merchant: 'Cafe', receiptId: undefined }).success).toBe(false);
   });
 
   it.each([
@@ -144,6 +164,11 @@ describe('computePilotFunnel', () => {
       pilotPurchasesReported: 0,
       sandboxSettled: 0,
       sandboxCheckoutOpened: 0,
+      receiptExpensesCreated: 0,
+      receiptClaimsCompleted: 0,
+      receiptSplitsConfirmed: 0,
+      receiptReimbursementsReported: 0,
+      groupsWithReceiptRepeatUse: 0,
       cohort: { startAt: null, endAt: null },
       metrics: {
         activatedGroupProposalRate: { numerator: 0, denominator: 0, rate: null },
@@ -151,6 +176,7 @@ describe('computePilotFunnel', () => {
         approvedToPilotCheckoutRate: { numerator: 0, denominator: 0, rate: null },
         approvedToPilotPurchaseRate: { numerator: 0, denominator: 0, rate: null },
         repeatWithin30DaysRate: { numerator: 0, denominator: 0, rate: null },
+        receiptRepeatUseRate: { numerator: 0, denominator: 0, rate: null },
       },
     });
   });
@@ -271,5 +297,26 @@ describe('computePilotFunnel', () => {
     expect(funnel.metrics.proposalApprovalRate).toEqual({ numerator: 0, denominator: 0, rate: null });
     expect(funnel.metrics.approvedToPilotCheckoutRate).toEqual({ numerator: 0, denominator: 0, rate: null });
     expect(funnel.metrics.approvedToPilotPurchaseRate).toEqual({ numerator: 0, denominator: 0, rate: null });
+  });
+
+  it('counts privacy-safe receipt lifecycle events and derives group repeat receipt use', () => {
+    const events = [
+      makeRow({ eventName: 'receipt_created', mode: 'none', groupId: 'g1', receiptId: 'r1', eventKey: 'receipt_created:none:r1' }),
+      makeRow({ eventName: 'receipt_created', mode: 'none', groupId: 'g1', receiptId: 'r2', eventKey: 'receipt_created:none:r2' }),
+      makeRow({ eventName: 'receipt_created', mode: 'none', groupId: 'g2', receiptId: 'r3', eventKey: 'receipt_created:none:r3' }),
+      makeRow({ eventName: 'receipt_claims_completed', mode: 'none', groupId: 'g1', receiptId: 'r1', eventKey: 'receipt_claims_completed:none:r1:v2' }),
+      makeRow({ eventName: 'receipt_split_confirmed', mode: 'none', groupId: 'g1', receiptId: 'r1', eventKey: 'receipt_split_confirmed:none:r1:v2' }),
+      makeRow({ eventName: 'receipt_reimbursement_reported', mode: 'none', groupId: 'g1', receiptId: 'r1', eventKey: 'receipt_reimbursement_reported:none:r1:report-1' }),
+      makeRow({ eventName: 'receipt_reimbursement_reported', mode: 'none', groupId: 'g1', receiptId: 'r1', eventKey: 'receipt_reimbursement_reported:none:r1:report-2' }),
+    ];
+    const funnel = computePilotFunnel(events, new Set());
+    expect(funnel).toMatchObject({
+      receiptExpensesCreated: 3,
+      receiptClaimsCompleted: 1,
+      receiptSplitsConfirmed: 1,
+      receiptReimbursementsReported: 2,
+      groupsWithReceiptRepeatUse: 1,
+      metrics: { receiptRepeatUseRate: { numerator: 1, denominator: 2, rate: 0.5 } },
+    });
   });
 });

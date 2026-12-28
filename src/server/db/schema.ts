@@ -626,10 +626,11 @@ export const analyticsEvent = pgTable('analytics_event', {
   groupId: text('groupId').references(() => group.id, { onDelete: 'set null' }),
   proposalId: text('proposalId').references(() => proposal.id, { onDelete: 'set null' }),
   versionId: text('versionId').references(() => proposalVersion.id, { onDelete: 'set null' }),
+  receiptId: text('receiptId').references(() => receiptExpense.id, { onDelete: 'set null' }),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [
   index('analytics_event_name_mode_idx').on(table.eventName, table.mode, table.createdAt),
-  check('analytics_event_name_chk', sql`${table.eventName} IN ('group_activated', 'proposal_created', 'proposal_approved', 'checkout_opened', 'purchase_reported', 'sandbox_settled')`),
+  check('analytics_event_name_chk', sql`${table.eventName} IN ('group_activated', 'proposal_created', 'proposal_approved', 'checkout_opened', 'purchase_reported', 'sandbox_settled', 'receipt_created', 'receipt_claims_completed', 'receipt_split_confirmed', 'receipt_reimbursement_reported')`),
   check('analytics_event_mode_chk', sql`${table.mode} IN ('none', 'sandbox', 'pilot')`),
   check('analytics_event_sim_chk', sql`(${table.mode} = 'sandbox' AND ${table.isSimulated} = true) OR (${table.mode} <> 'sandbox' AND ${table.isSimulated} = false)`),
 ]);

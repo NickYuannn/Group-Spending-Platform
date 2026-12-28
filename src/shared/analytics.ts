@@ -15,6 +15,10 @@ export const analyticsEventNameSchema = z.enum([
   'checkout_opened',
   'purchase_reported',
   'sandbox_settled',
+  'receipt_created',
+  'receipt_claims_completed',
+  'receipt_split_confirmed',
+  'receipt_reimbursement_reported',
 ]);
 export type AnalyticsEventName = z.infer<typeof analyticsEventNameSchema>;
 
@@ -40,6 +44,7 @@ function validateEventInvariants(
     eventName: AnalyticsEventName;
     mode: AnalyticsMode;
     proposalId?: string | null;
+    receiptId?: string | null;
   },
   ctx: z.RefinementCtx,
 ): void {
@@ -64,7 +69,17 @@ function validateEventInvariants(
       message: 'checkout_opened events must specify pilot or sandbox mode',
     });
   }
-  if (event.eventName !== 'group_activated' && !event.proposalId) {
+  const receiptEvent = event.eventName.startsWith('receipt_');
+  if (receiptEvent && !event.receiptId) {
+    ctx.addIssue({ code: 'custom', path: ['receiptId'], message: `${event.eventName} events require a receiptId` });
+  }
+  if (receiptEvent && event.proposalId) {
+    ctx.addIssue({ code: 'custom', path: ['proposalId'], message: 'Receipt events cannot include a proposalId' });
+  }
+  if (!receiptEvent && event.receiptId) {
+    ctx.addIssue({ code: 'custom', path: ['receiptId'], message: 'Proposal events cannot include a receiptId' });
+  }
+  if (!receiptEvent && event.eventName !== 'group_activated' && !event.proposalId) {
     ctx.addIssue({
       code: 'custom',
       path: ['proposalId'],
@@ -80,6 +95,7 @@ export const analyticsEventInputSchema = z
     mode: analyticsModeSchema,
     groupId: analyticsIdSchema,
     proposalId: analyticsIdSchema.nullable().optional(),
+    receiptId: analyticsIdSchema.nullable().optional(),
     versionId: analyticsIdSchema.nullable().optional(),
     occurredAt: z.iso.datetime().optional(),
   })
@@ -96,6 +112,7 @@ export const analyticsEventRowSchema = z
     mode: analyticsModeSchema,
     groupId: analyticsIdSchema,
     proposalId: analyticsIdSchema.nullable(),
+    receiptId: analyticsIdSchema.nullable().optional(),
     versionId: analyticsIdSchema.nullable(),
     occurredAt: z.iso.datetime(),
   })
@@ -151,6 +168,11 @@ export type PilotFunnel = {
   /** Distinct proposals with a sandbox-mode sandbox_settled event (never counted as pilot purchase). */
   sandboxSettled: number;
   sandboxCheckoutOpened: number;
+  receiptExpensesCreated: number;
+  receiptClaimsCompleted: number;
+  receiptSplitsConfirmed: number;
+  receiptReimbursementsReported: number;
+  groupsWithReceiptRepeatUse: number;
   cohort: {
     startAt: string | null;
     endAt: string | null;
@@ -166,6 +188,8 @@ export type PilotFunnel = {
     approvedToPilotPurchaseRate: FunnelRatio;
     /** Denominator: groups with a reported pilot purchase. */
     repeatWithin30DaysRate: FunnelRatio;
+    /** Denominator: groups with at least one recorded receipt expense. */
+    receiptRepeatUseRate: FunnelRatio;
   };
 };
 
@@ -193,6 +217,11 @@ export function computePilotFunnel(
   const sandboxCheckoutProposalIds = new Set<string>();
   const proposalDatesByGroup = new Map<string, number[]>();
   const firstPurchaseByGroup = new Map<string, number>();
+  const receiptIds = new Set<string>();
+  const receiptClaimVersions = new Set<string>();
+  const receiptSplitVersions = new Set<string>();
+  const receiptReportKeys = new Set<string>();
+  const receiptIdsByGroup = new Map<string, Set<string>>();
 
   let minMs = Infinity;
   let maxMs = -Infinity;
@@ -219,6 +248,23 @@ export function computePilotFunnel(
     }
 
     const proposalKey = event.proposalId ?? event.eventKey;
+
+    if (event.eventName.startsWith('receipt_')) {
+      if (!event.receiptId) continue;
+      if (event.eventName === 'receipt_created') {
+        receiptIds.add(event.receiptId);
+        const groupReceipts = receiptIdsByGroup.get(event.groupId) ?? new Set<string>();
+        groupReceipts.add(event.receiptId);
+        receiptIdsByGroup.set(event.groupId, groupReceipts);
+      } else if (event.eventName === 'receipt_claims_completed') {
+        receiptClaimVersions.add(event.eventKey);
+      } else if (event.eventName === 'receipt_split_confirmed') {
+        receiptSplitVersions.add(event.eventKey);
+      } else if (event.eventName === 'receipt_reimbursement_reported') {
+        receiptReportKeys.add(event.eventKey);
+      }
+      continue;
+    }
 
     switch (event.eventName) {
       case 'group_activated':
@@ -274,6 +320,12 @@ export function computePilotFunnel(
   const pilotCheckoutOpened = pilotCheckoutProposalIds.size;
   const pilotPurchasesReported = pilotPurchaseProposalIds.size;
   const sandboxSettled = sandboxSettledProposalIds.size;
+  const receiptExpensesCreated = receiptIds.size;
+  const receiptClaimsCompleted = receiptClaimVersions.size;
+  const receiptSplitsConfirmed = receiptSplitVersions.size;
+  const receiptReimbursementsReported = receiptReportKeys.size;
+  const groupsWithReceiptRepeatUse = [...receiptIdsByGroup.values()].filter(ids => ids.size > 1).length;
+  const groupsWithReceipts = receiptIdsByGroup.size;
   const repeatWindow = 30 * 24 * 60 * 60 * 1000;
   let groupsWithRepeat = 0;
   for (const [groupId, firstPurchase] of firstPurchaseByGroup) {
@@ -297,6 +349,11 @@ export function computePilotFunnel(
     pilotPurchasesReported,
     sandboxSettled,
     sandboxCheckoutOpened: sandboxCheckoutProposalIds.size,
+    receiptExpensesCreated,
+    receiptClaimsCompleted,
+    receiptSplitsConfirmed,
+    receiptReimbursementsReported,
+    groupsWithReceiptRepeatUse,
     cohort: {
       startAt,
       endAt,
@@ -307,6 +364,7 @@ export function computePilotFunnel(
       approvedToPilotCheckoutRate: makeFunnelRatio(countMatching(pilotCheckoutProposalIds, approvedProposalIds), proposalsApproved),
       approvedToPilotPurchaseRate: makeFunnelRatio(countMatching(pilotPurchaseProposalIds, approvedProposalIds), proposalsApproved),
       repeatWithin30DaysRate: makeFunnelRatio(groupsWithRepeat, firstPurchaseByGroup.size),
+      receiptRepeatUseRate: makeFunnelRatio(groupsWithReceiptRepeatUse, groupsWithReceipts),
     },
   };
 }
