@@ -11,6 +11,7 @@ const pool = new pg.Pool({ connectionString: databaseURL });
 const baseURL = 'http://localhost:5173';
 const app = buildApp(createAuth(pool, { baseURL, secret: 'test-only-secret-123456789012345678901234567890' }), baseURL, pool);
 const users: string[] = [];
+const auditFixtureUsers = new Set<string>();
 
 async function signup(index: number) {
   const email = `proposal-${randomUUID()}@example.test`;
@@ -28,11 +29,12 @@ async function signup(index: number) {
 describe('purchase proposals', () => {
   beforeAll(async () => { await app.ready(); });
   afterAll(async () => {
-    if (users.length) {
-      await pool.query('DELETE FROM "proposal" WHERE "createdBy" = ANY($1::text[])', [users]);
-      await pool.query('DELETE FROM "transaction_participant" WHERE "userId" = ANY($1::text[]) OR "createdBy" = ANY($1::text[])', [users]);
-      await pool.query('DELETE FROM "group" WHERE "ownerId" = ANY($1::text[])', [users]);
-      await pool.query('DELETE FROM "user" WHERE id = ANY($1::text[])', [users]);
+    const removable = users.filter(id => !auditFixtureUsers.has(id));
+    if (removable.length) {
+      await pool.query('DELETE FROM "proposal" WHERE "createdBy" = ANY($1::text[])', [removable]);
+      await pool.query('DELETE FROM "transaction_participant" WHERE "userId" = ANY($1::text[]) OR "createdBy" = ANY($1::text[])', [removable]);
+      await pool.query('DELETE FROM "group" WHERE "ownerId" = ANY($1::text[])', [removable]);
+      await pool.query('DELETE FROM "user" WHERE id = ANY($1::text[])', [removable]);
     }
     await app.close(); await pool.end();
   });
@@ -70,6 +72,176 @@ describe('purchase proposals', () => {
     expect(final.proposal.status).toBe('APPROVED');
     expect(final.versions[3].approvals).toHaveLength(2);
   });
+  it('adds a requester through a new immutable version and requires all participants to approve again', async () => {
+    const [buyer, first, second, newcomer, outsider] = await Promise.all([11, 12, 13, 14, 15].map(signup));
+    const headers = (cookie: string) => ({ cookie, origin: baseURL });
+    const group = await app.inject({
+      method: 'POST', url: '/api/groups', headers: headers(buyer.cookie), payload: { name: 'Join request group' },
+    });
+    expect(group.statusCode).toBe(201);
+    const groupId = group.json().id as string;
+    await pool.query(
+      'INSERT INTO "membership" ("groupId", "userId") SELECT $1, unnest($2::text[])',
+      [groupId, [first.id, second.id, newcomer.id]],
+    );
+    const draft = {
+      item: 'Shared appliance', budgetCents: 12000, requirements: 'Compact',
+      productUrl: 'https://merchant.example/item', totalCents: 12000,
+      participantIds: [buyer.id, first.id, second.id], allocation: { mode: 'equal' },
+    };
+    const created = await app.inject({
+      method: 'POST', url: '/api/groups/' + groupId + '/proposals', headers: headers(buyer.cookie), payload: draft,
+    });
+    expect(created.statusCode).toBe(201);
+    const id = created.json().id as string;
+    const url = '/api/proposals/' + id;
+    const post = (path: string, cookie: string, payload: object) =>
+      app.inject({ method: 'POST', url: url + '/' + path, headers: headers(cookie), payload });
+    const read = async () => (await app.inject({ url, headers: headers(buyer.cookie) })).json();
+    expect((await post('submit', buyer.cookie, { expectedVersion: 1 })).statusCode).toBe(200);
+    expect((await app.inject({
+      method: 'PUT', url: url + '/revision', headers: headers(buyer.cookie),
+      payload: { ...draft, expectedVersion: 2, buyerId: buyer.id },
+    })).statusCode).toBe(200);
+    for (const participant of [buyer, first, second]) {
+      expect((await post('approve', participant.cookie, { expectedVersion: 3 })).statusCode).toBe(200);
+    }
+    expect((await post('join-requests', outsider.cookie, { expectedVersion: 3 })).statusCode).toBe(404);
+    expect((await post('join-requests', buyer.cookie, { expectedVersion: 3 })).statusCode).toBe(409);
+    const request = () => post('join-requests', newcomer.cookie, { expectedVersion: 3 });
+    const original = await request();
+    expect(original.statusCode).toBe(201);
+    const originalId = original.json().id;
+    const noticeUrl = '/api/groups/' + groupId + '/proposal-join-notifications';
+    expect((await app.inject({ url: noticeUrl, headers: headers(buyer.cookie) })).json().notifications)
+      .toMatchObject([{ proposalId: id, body: expect.stringContaining('Person 14') }]);
+    expect((await app.inject({ url: noticeUrl, headers: headers(newcomer.cookie) })).json().notifications).toEqual([]);
+    expect((await post('join-requests/' + originalId + '/withdraw', first.cookie, {})).statusCode).toBe(404);
+    expect((await post('join-requests/' + originalId + '/withdraw', newcomer.cookie, {})).statusCode).toBe(200);
+    const rejected = await request();
+    expect(rejected.statusCode).toBe(201);
+    expect((await post('join-requests/' + rejected.json().id + '/decision', buyer.cookie,
+      { action: 'reject', expectedVersion: 3 })).statusCode).toBe(200);
+    const unchanged = await read();
+    expect(unchanged.proposal).toMatchObject({ id, currentVersion: 3, status: 'APPROVED' });
+    expect(unchanged.versions[2].approvals).toHaveLength(3);
+    const duplicates = await Promise.all([request(), request()]);
+    expect(duplicates.map(result => result.statusCode).sort()).toEqual([200, 201]);
+    const requestId = duplicates[0].json().id;
+    expect(duplicates[1].json().id).toBe(requestId);
+    expect((await read()).proposal).toMatchObject({ id, currentVersion: 3, status: 'APPROVED' });
+    expect((await read()).joinRequests).toMatchObject([{ id: requestId, requesterUserId: newcomer.id, status: 'pending' }]);
+    const decision = 'join-requests/' + requestId + '/decision';
+    expect((await post(decision, newcomer.cookie, { action: 'accept', expectedVersion: 3 })).statusCode).toBe(403);
+    const accept = (cookie: string) => post(decision, cookie, { action: 'accept', expectedVersion: 3 });
+    const [buyerDecision, firstDecision, approval] = await Promise.all([
+      accept(buyer.cookie), accept(first.cookie), post('approve', second.cookie, { expectedVersion: 3 }),
+    ]);
+    expect([buyerDecision.statusCode, firstDecision.statusCode].sort()).toEqual([200, 409]);
+    expect([200, 409]).toContain(approval.statusCode);
+    const detail = await read();
+    expect(detail.proposal).toMatchObject({ id, currentVersion: 4, status: 'NEGOTIATING' });
+    expect(detail.versions).toHaveLength(4);
+    expect(detail.versions[2]).toMatchObject({
+      approvals: expect.arrayContaining(draft.participantIds.map(userId => ({ userId }))),
+      allocation: { mode: 'equal', shares: expect.arrayContaining(draft.participantIds.map(userId => ({ userId, amountCents: 4000 }))) },
+    });
+    expect(detail.versions[3]).toMatchObject({
+      item: draft.item, requirements: draft.requirements, buyerId: buyer.id, totalCents: 12000, approvals: [],
+      allocation: { mode: 'equal', shares: expect.arrayContaining(
+        [...draft.participantIds, newcomer.id].map(userId => ({ userId, amountCents: 3000 })),
+      ) },
+    });
+    for (const participant of [buyer, first, second]) {
+      expect((await post('approve', participant.cookie, { expectedVersion: 4 })).json().status).toBe('NEGOTIATING');
+    }
+    expect((await post('approve', newcomer.cookie, { expectedVersion: 4 })).json().status).toBe('APPROVED');
+  });
+
+  it('requires exact custom shares, rejects stale consent and serializes join acceptance against funding', async () => {
+    const [buyer, member, newcomer, later] = await Promise.all([16, 17, 18, 19].map(signup));
+    const headers = (cookie: string) => ({ cookie, origin: baseURL });
+    const group = await app.inject({
+      method: 'POST', url: '/api/groups', headers: headers(buyer.cookie), payload: { name: 'Custom join requests' },
+    });
+    expect(group.statusCode).toBe(201);
+    const groupId = group.json().id as string;
+    await pool.query(
+      'INSERT INTO "membership" ("groupId", "userId") SELECT $1, unnest($2::text[])',
+      [groupId, [member.id, newcomer.id, later.id]],
+    );
+    const draft = {
+      item: 'Shared kettle', budgetCents: 12001, requirements: '',
+      productUrl: 'https://merchant.example/kettle', totalCents: 12001,
+      participantIds: [buyer.id, member.id],
+      allocation: { mode: 'custom', shares: [{ userId: buyer.id, amountCents: 6001 }, { userId: member.id, amountCents: 6000 }] },
+    };
+    const created = await app.inject({
+      method: 'POST', url: '/api/groups/' + groupId + '/proposals', headers: headers(buyer.cookie), payload: draft,
+    });
+    expect(created.statusCode).toBe(201);
+    const id = created.json().id as string;
+    const url = '/api/proposals/' + id;
+    const post = (path: string, cookie: string, payload: object) =>
+      app.inject({ method: 'POST', url: url + '/' + path, headers: headers(cookie), payload });
+    const revise = (expectedVersion: number) => app.inject({
+      method: 'PUT', url: url + '/revision', headers: headers(buyer.cookie),
+      payload: { ...draft, expectedVersion, buyerId: buyer.id },
+    });
+    expect((await post('join-requests', newcomer.cookie, { expectedVersion: 1 })).statusCode).toBe(409);
+    expect((await post('submit', buyer.cookie, { expectedVersion: 1 })).statusCode).toBe(200);
+    expect((await revise(2)).statusCode).toBe(200);
+    const stale = await post('join-requests', newcomer.cookie, { expectedVersion: 3 });
+    expect(stale.statusCode).toBe(201);
+    expect((await revise(3)).statusCode).toBe(200);
+    expect((await post('join-requests/' + stale.json().id + '/decision', buyer.cookie,
+      { action: 'accept', expectedVersion: 4 })).statusCode).toBe(409);
+    const requested = await post('join-requests', newcomer.cookie, { expectedVersion: 4 });
+    expect(requested.statusCode).toBe(201);
+    const path = 'join-requests/' + requested.json().id + '/decision';
+    const valid = draft.participantIds.concat(newcomer.id).map((participantKey, index) => ({
+      participantKey, amountCents: index === 0 ? 4001 : 4000,
+    }));
+    for (const badShares of [undefined, valid.slice(0, 2), [valid[0], valid[1], valid[1]]]) {
+      expect((await post(path, buyer.cookie, { action: 'accept', expectedVersion: 4, customShares: badShares })).statusCode).toBe(400);
+    }
+    expect((await post(path, buyer.cookie, { action: 'accept', expectedVersion: 4, customShares: valid })).statusCode).toBe(200);
+    const detail = (await app.inject({ url, headers: headers(buyer.cookie) })).json();
+    expect(detail.versions[4].allocation).toMatchObject({ mode: 'custom', shares: expect.arrayContaining(
+      valid.map(share => ({ userId: share.participantKey, amountCents: share.amountCents })),
+    ) });
+    for (const participant of [buyer, member, newcomer]) {
+      expect((await post('approve', participant.cookie, { expectedVersion: 5 })).statusCode).toBe(200);
+    }
+    const laterRequest = await post('join-requests', later.cookie, { expectedVersion: 5 });
+    expect(laterRequest.statusCode).toBe(201);
+    const laterPath = 'join-requests/' + laterRequest.json().id + '/decision';
+    const laterShares = [buyer.id, member.id, newcomer.id, later.id].map((participantKey, index) => ({
+      participantKey, amountCents: index === 0 ? 3001 : 3000,
+    }));
+    const [accept, start] = await Promise.all([
+      post(laterPath, buyer.cookie, { action: 'accept', expectedVersion: 5, customShares: laterShares }),
+      post('funding/start', buyer.cookie, { expectedVersion: 5, idempotencyKey: randomUUID() }),
+    ]);
+    if (accept.statusCode === 200) {
+      expect(start.statusCode).toBe(409);
+    } else {
+      expect(accept.statusCode).toBe(409);
+      expect([200, 201]).toContain(start.statusCode);
+      expect((await post(laterPath, buyer.cookie, { action: 'accept', expectedVersion: 5, customShares: laterShares })).statusCode).toBe(409);
+    }
+    await pool.query('UPDATE "proposal" SET status = $2 WHERE id = $1', [id, 'CANCELLED']);
+    // The successful funding path writes an immutable audit row. Its local
+    // fixtures are removed with the disposable database, like funding tests.
+    if ([200, 201].includes(start.statusCode)) {
+      for (const user of [buyer, member, newcomer, later]) auditFixtureUsers.add(user.id);
+    }
+    const versionAfterRace = accept.statusCode === 200 ? 6 : 5;
+    const closed = await post('join-requests', later.cookie, { expectedVersion: versionAfterRace });
+    expect(closed.statusCode).toBe(409);
+    expect(closed.json().error).toContain('not open');
+  });
+
   it('enforces membership, persists immutable revisions and rejects concurrent stale edits', async () => {
     const [owner, member, outsider] = await Promise.all([0, 1, 2].map(signup));
     const headers = { cookie: owner.cookie, origin: baseURL };

@@ -48,6 +48,79 @@ describe('guest negotiation, approval, claim and external payment reporting (#93
     await pool.end();
   });
 
+  it('allows a current guest to accept a scoped join request while preserving odd-cent splits and identity', async () => {
+    const [owner, member, requester, converted, nextRequester] = await Promise.all([22, 23, 24, 25, 26].map(signup));
+    const post = (cookie: string, url: string, payload: object = {}) =>
+      app.inject({ method: 'POST', url, headers: { cookie, origin: baseURL }, payload });
+    const group = await post(owner.cookie, '/api/groups', { name: 'Guest join requests' });
+    expect(group.statusCode).toBe(201);
+    const groupId = group.json().id;
+    await pool.query(
+      'INSERT INTO "membership" ("groupId", "userId") SELECT $1, unnest($2::text[])',
+      [groupId, [member.id, requester.id, converted.id, nextRequester.id]],
+    );
+    const draft = {
+      item: 'Guest lamp', budgetCents: 12002, requirements: '',
+      productUrl: 'https://merchant.example/lamp', totalCents: 12002,
+      participantIds: [owner.id, member.id], allocation: { mode: 'equal' },
+    };
+    const created = await post(owner.cookie, '/api/groups/' + groupId + '/proposals', draft);
+    expect(created.statusCode).toBe(201);
+    const url = '/api/proposals/' + created.json().id;
+    expect((await post(owner.cookie, url + '/submit', { expectedVersion: 1 })).statusCode).toBe(200);
+    expect((await app.inject({
+      method: 'PUT', url: url + '/revision', headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { ...draft, expectedVersion: 2, buyerId: owner.id },
+    })).statusCode).toBe(200);
+    const slot = await post(owner.cookie, url + '/guests', { displayName: 'Guest reviewer' });
+    expect(slot.statusCode).toBe(201);
+    const guestId = slot.json().participant.id;
+    const redeem = await app.inject({
+      method: 'POST', url: '/api/guest/redeem', headers: { origin: baseURL },
+      payload: { token: tokenFromLink(slot.json().invitation.link) },
+    });
+    expect(redeem.statusCode).toBe(200);
+    const guest = guestCookiePair(redeem.headers);
+    expect((await post(guest, url + '/join-requests', { expectedVersion: 3 })).statusCode).toBe(401);
+    const requested = await post(requester.cookie, url + '/join-requests', { expectedVersion: 3 });
+    expect(requested.statusCode).toBe(201);
+    const decision = '/api/guest/proposal/join-requests/' + requested.json().id + '/decision';
+    expect((await post(guest, decision, { expectedVersion: 3, action: 'accept' })).statusCode).toBe(403);
+    expect((await post(owner.cookie, url + '/guests/' + guestId + '/assign', { expectedVersion: 3 })).statusCode).toBe(200);
+    const fresh = await post(requester.cookie, url + '/join-requests', { expectedVersion: 4 });
+    expect(fresh.statusCode).toBe(201);
+    const view = await app.inject({ url: '/api/guest/proposal', headers: { cookie: guest } });
+    expect(view.json().joinRequests).toEqual([{
+      id: fresh.json().id,
+      requesterName: 'Member 24',
+      revisedShares: expect.arrayContaining([{ name: 'Member 24', amountCents: expect.any(Number) }]),
+    }]);
+    const accept = await post(guest, '/api/guest/proposal/join-requests/' + fresh.json().id + '/decision',
+      { expectedVersion: 4, action: 'accept' });
+    expect(accept.statusCode).toBe(200);
+    const detail = (await app.inject({ url, headers: { cookie: owner.cookie } })).json();
+    expect(detail.proposal).toMatchObject({ currentVersion: 5, status: 'NEGOTIATING' });
+    const previous = detail.versions[3];
+    const current = detail.versions[4];
+    expect(previous.guestParticipants[0].participantId).toBe(guestId);
+    expect(current.guestParticipants[0]).toMatchObject({ participantId: guestId, approved: false });
+    expect(current.participantIds.sort()).toEqual([owner.id, member.id, requester.id].sort());
+    expect([...current.allocation.shares.map((share: { amountCents: number }) => share.amountCents),
+      current.guestParticipants[0].amountCents].sort()).toEqual([3000, 3000, 3001, 3001]);
+    const conversion = await post(converted.cookie + '; ' + guest, '/api/guest/convert', { confirm: true });
+    expect(conversion.statusCode).toBe(200);
+    expect((await post(converted.cookie, url + '/join-requests', { expectedVersion: 5 })).statusCode).toBe(409);
+    const convertedView = await app.inject({ url, headers: { cookie: converted.cookie } });
+    expect(convertedView.json().alreadyLinkedAsGuest).toBe(true);
+    const next = await post(nextRequester.cookie, url + '/join-requests', { expectedVersion: 5 });
+    expect(next.statusCode).toBe(201);
+    const denied = await post(owner.cookie, url + '/join-requests/' + next.json().id + '/decision',
+      { expectedVersion: 5, action: 'accept' });
+    expect(denied.statusCode).toBe(409);
+    expect(denied.json().error).toContain('existing guest cannot approve');
+
+  });
+
   it('runs mixed registered + guest negotiation, rounding, counteroffer, unanimous approval, and shared settlement reporting', async () => {
     const owner = await signup(0);
     const member = await signup(1);

@@ -17,6 +17,10 @@ export const NOTIFICATION_TYPES = [
   'unreviewed_report_reminder',
   'refund_requested',
   'refunded',
+  'proposal_join_requested',
+  'proposal_join_accepted',
+  'proposal_join_rejected',
+  'proposal_join_stale',
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 export const notificationTypeSchema = z.enum(NOTIFICATION_TYPES);

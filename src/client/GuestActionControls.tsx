@@ -17,6 +17,8 @@ type GuestProposalView = {
   status: string;
   mode: 'sandbox' | 'pilot' | null;
   currentVersion: number;
+  joinRequests: { id: string; requesterName: string; revisedShares: { name: string; amountCents: number }[] }[];
+  joinAllocationMode: 'equal' | 'custom' | null;
   item: string;
   requirements: string;
   productUrl: string | null;
@@ -33,7 +35,7 @@ type GuestProposalView = {
     amountCents: number | null;
     decision: { type: string; amountCents: number | null; createdAt: string | null } | null;
   };
-  participants: { participantId: string; displayName: string; kind: string; approved: boolean }[];
+  participants: { participantId: string; displayName: string; kind: string; amountCents: number | null; approved: boolean }[];
   permissions: {
     canApprove: boolean;
     canRespond: boolean;
@@ -306,6 +308,58 @@ export function GuestActionControls({
           You have not been assigned a share on version {view.currentVersion} yet. Ask the organizer to include you in the split.
         </p>
       )}
+
+      {(view.joinRequests ?? []).map(entry => {
+        const custom = view.joinAllocationMode === 'custom';
+        const path = '/api/guest/proposal/join-requests/' + entry.id + '/decision';
+        const people = [...view.participants, { participantId: entry.id, displayName: entry.requesterName, amountCents: null }];
+        return (
+          <form key={entry.id + ':' + view.currentVersion} className="space-y-2" onSubmit={event => {
+            event.preventDefault();
+            const fields = new FormData(event.currentTarget);
+            const shares = custom ? people.map(person => ({
+              participantKey: person.participantId,
+              amountCents: parseDollarCents(String(fields.get(person.participantId) ?? '')),
+            })) : undefined;
+            if (shares && (shares.some(share => share.amountCents === null) ||
+              shares.reduce((sum, share) => sum + (share.amountCents ?? 0), 0) !== view.totalCents)) {
+              setError('Enter every revised share and make sure they add up to the proposal total.');
+              return;
+            }
+            void postAction(path, { action: 'accept', expectedVersion: view.currentVersion, customShares: shares },
+              'Join request accepted. Review and approve the revised split.');
+          }}>
+            <p><strong>{entry.requesterName}</strong> requested to join.</p>
+            <p>Accepting creates a new version that everyone must approve again.</p>
+            {entry.revisedShares.length > 0 && <ul aria-label="Revised equal shares">
+              {entry.revisedShares.map((share, index) =>
+                <li key={index}>{share.name} {'$' + formatDollars(share.amountCents)}</li>
+              )}
+            </ul>}
+            {custom && <fieldset className="space-y-2" disabled={busy}>
+              <legend>Revised shares in dollars (total {'$' + formatDollars(view.totalCents)})</legend>
+              {people.map(person => (
+                <label key={person.participantId} className="block">
+                  {person.displayName}
+                  <input name={person.participantId} inputMode="decimal" required
+                    defaultValue={person.amountCents === null ? '' : (person.amountCents / 100).toFixed(2)} />
+                </label>
+              ))}
+            </fieldset>}
+            <div className="row-actions">
+              <button type="submit" className="ink-button-small"
+                disabled={busy || view.totalCents === null || !view.joinAllocationMode || people.length > 100}>
+                Accept join request
+              </button>
+              <button type="button" className="ghost-button" disabled={busy} onClick={() => void postAction(
+                path, { action: 'reject', expectedVersion: view.currentVersion }, 'Join request declined.',
+              )}>
+                Decline join request
+              </button>
+            </div>
+          </form>
+        );
+      })}
 
       {view.permissions.canRespond && (
         <div className="guest-action-group">
