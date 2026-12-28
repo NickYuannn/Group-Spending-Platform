@@ -62,6 +62,14 @@ Run `npm run test:integration` with `DATABASE_URL` pointing to a disposable loca
 
 CI also runs `npm audit --audit-level=moderate`. Drizzle Kit currently depends on an older esbuild loader; a scoped npm override upgrades its esbuild dependency to address GHSA-67mh-4wv8-2f99. The migration checks exercise the override, which should be removed once Drizzle Kit updates its dependency.
 
+### Custom ESLint rules
+
+Project-specific ESLint rules that enforce verified safeguards from [docs/lessons.md](docs/lessons.md) live in [`eslint-rules/`](eslint-rules/). Each rule targets a pattern that can be identified reliably from source syntax; behavioral safeguards stay in runtime and integration tests rather than lint. `eslint-rules/index.js` exports the local plugin, `eslint.config.js` enables its rules, and each rule has a co-located `*.test.ts` that runs under `npm test` (and therefore CI) using ESLint's `RuleTester`. A rule test fails if the rule is removed, misconfigured, or stops rejecting its prohibited pattern, so no behavioral or security coverage is weakened. Run just the rule tests with `npm test -- --run eslint-rules`.
+
+| Rule | Safeguard / lesson | Prohibited pattern |
+|---|---|---|
+| `local/require-timestamptz` | Lesson #28 — auth/expiry instants must be stored as PostgreSQL `timestamptz`, or offsets are silently dropped and expiry shifts on a non-UTC host, accepting expired sessions. | A Drizzle `timestamp('col')` column declared without `{ withTimezone: true }` (no options object, missing `withTimezone`, or `withTimezone: false`). Scoped to `src/server/db/schema.ts`. |
+
 Developers and coding agents should start with [AGENTS.md](AGENTS.md) and the [workflow and skill onboarding guide](docs/workflow.md). Lessons are recorded in [docs/lessons.md](docs/lessons.md). The review and merge gates described there are currently instruction-only.
 
 ## Development roadmap
