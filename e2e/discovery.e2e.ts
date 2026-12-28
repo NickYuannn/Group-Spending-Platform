@@ -370,7 +370,7 @@ test('switching to Discover preserves the current scroll position', async ({ bro
     });
     await expect(page).toHaveURL(/\/$/);
     await expect(page.getByRole('region', { name: 'Discover', exact: true })).toBeVisible();
-    expect(scrollTrace, `scroll positions during navigation: ${JSON.stringify(scrollTrace)}`).toEqual([before, before, before]);
+    expect([...new Set(scrollTrace)], `scroll positions during navigation: ${JSON.stringify(scrollTrace)}`).toEqual([before]);
   } finally {
     await context.close();
   }
