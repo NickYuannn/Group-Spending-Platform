@@ -13,6 +13,7 @@ import { CheckoutAndSettlementPanel } from './CheckoutAndSettlementPanel.js';
 import { SplitChart, type SplitDatum } from './SplitChart.js';
 import { ProductPageLink } from './ProductPageLink.js';
 import { GuestInvitesPanel } from './GuestInvitesPanel.js';
+import { ReceiptExpensesPanel } from './ReceiptExpensesPanel.js';
 
 export {
   allocateByBasisPoints,
@@ -271,6 +272,8 @@ export function Purchases({
         />
       )}
     </div>
+
+    {!viewKey && import.meta.env.VITE_RECEIPT_PILOT === 'true' && <ReceiptExpensesPanel key={groupId} groupId={groupId} members={members} userId={userId} active={active} />}
 
     {viewKey && (
       <button type="button" className="proposals-back" disabled={busy} onClick={backToList}>

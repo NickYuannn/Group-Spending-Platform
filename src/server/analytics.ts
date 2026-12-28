@@ -11,17 +11,17 @@ import {
 import type { Auth } from './auth.js';
 
 type LifecycleEvent = Pick<AnalyticsEventRow, 'eventName' | 'mode' | 'groupId'>
-  & Partial<Pick<AnalyticsEventRow, 'proposalId' | 'versionId'>>;
+  & Partial<Pick<AnalyticsEventRow, 'proposalId' | 'versionId' | 'receiptId' | 'eventKey'>>;
 
 export async function recordAnalyticsEvent(client: PoolClient, event: LifecycleEvent) {
-  const eventKey = makeAnalyticsEventKey(event.eventName, event.mode, event.proposalId ?? event.groupId);
+  const eventKey = event.eventKey ?? makeAnalyticsEventKey(event.eventName, event.mode, event.proposalId ?? event.receiptId ?? event.groupId);
   const data = analyticsEventInputSchema.parse({ ...event, eventKey });
   await client.query(
-    `INSERT INTO "analytics_event" (id, "eventKey", "eventName", mode, "isSimulated", "groupId", "proposalId", "versionId", "createdAt")
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, clock_timestamp())
+    `INSERT INTO "analytics_event" (id, "eventKey", "eventName", mode, "isSimulated", "groupId", "proposalId", "versionId", "receiptId", "createdAt")
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp())
      ON CONFLICT ("eventKey") DO NOTHING`,
     [randomUUID(), data.eventKey, data.eventName, data.mode, data.mode === 'sandbox',
-      data.groupId, data.proposalId ?? null, data.versionId ?? null],
+      data.groupId, data.proposalId ?? null, data.versionId ?? null, data.receiptId ?? null],
   );
 }
 
@@ -46,11 +46,12 @@ export function registerAnalytics(app: FastifyInstance, auth: Auth, pool: Pool) 
       groupId: string;
       proposalId: string | null;
       versionId: string | null;
+      receiptId: string | null;
       createdAt: Date | string;
       proposalStatus: string | null;
     }>(
       `SELECT ae.id, ae."eventKey", ae."eventName", ae.mode,
-              ae."groupId", ae."proposalId", ae."versionId", ae."createdAt", p.status AS "proposalStatus"
+              ae."groupId", ae."proposalId", ae."versionId", ae."receiptId", ae."createdAt", p.status AS "proposalStatus"
        FROM "analytics_event" ae
        LEFT JOIN "proposal" p ON p.id = ae."proposalId" AND p."groupId" = ae."groupId"
        WHERE ae."groupId" IN (SELECT "groupId" FROM "membership" WHERE "userId" = $1)
@@ -83,6 +84,7 @@ export function registerAnalytics(app: FastifyInstance, auth: Auth, pool: Pool) 
       groupId: r.groupId,
       proposalId: r.proposalId,
       versionId: r.versionId,
+      receiptId: r.receiptId,
       occurredAt: r.createdAt instanceof Date ? r.createdAt.toISOString() : new Date(r.createdAt).toISOString(),
     })), submitted, activatedGroups);
     const groupsCreated = groups.rows.length;

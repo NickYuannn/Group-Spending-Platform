@@ -162,6 +162,13 @@
       "when": 1798389535590,
       "tag": "0022_receipt_cancellation",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798413405759,
+      "tag": "0023_square_timeslip",
+      "breakpoints": true
     }
   ]
 }

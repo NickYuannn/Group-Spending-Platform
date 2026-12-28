@@ -15,6 +15,7 @@ import type { Auth } from './auth.js';
 import { receiptImageLimit, sanitizeReceiptPng } from './receiptAttachment.js';
 import { receiptOcrSchema, receiptOcrWarnings } from '../shared/receiptOcr.js';
 import type { ReceiptOcrProvider } from './receiptOcr.js';
+import { recordAnalyticsEvent } from './analytics.js';
 
 const receiptImageInput = z.strictObject({
   redacted: z.literal(true),
@@ -271,6 +272,7 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
       const id = randomUUID();
       await client.query('INSERT INTO receipt_expense (id, "groupId", "createdBy") VALUES ($1, $2, $3)', [id, groupId, userId]);
       const revision = await saveRevision(client, id, 1, userId, draft.data);
+      await recordAnalyticsEvent(client, { eventName: 'receipt_created', mode: 'none', groupId, receiptId: id });
       return { id, revision };
     });
     return reply.sent ? result : reply.code(201).send(result);
@@ -279,8 +281,8 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
   async function readRevision(request: FastifyRequest, reply: FastifyReply) {
     const params = versionParams.partial({ version: true }).safeParse(request.params);
     if (!params.success) return error(reply, 404, 'Not found');
-    const result = await pool.query<Revision & { groupId: string; hasAttachment: boolean; cancelledAt: Date | null }>(
-      `SELECT r.*, r."purchasedOn"::text, e."groupId", e."cancelledAt", EXISTS (
+    const result = await pool.query<Revision & { groupId: string; expenseCreatorId: string; hasAttachment: boolean; cancelledAt: Date | null }>(
+      `SELECT r.*, r."purchasedOn"::text, e."groupId", e."createdBy" AS "expenseCreatorId", e."cancelledAt", EXISTS (
          SELECT 1 FROM receipt_attachment a WHERE a."expenseId" = e.id AND a."expiresAt" > clock_timestamp()
        ) AS "hasAttachment"
        FROM receipt_expense e JOIN membership m ON m."groupId" = e."groupId"
@@ -290,8 +292,8 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
       [params.data.id, actor(request), params.data.version ?? null],
     );
     if (!result.rows[0]) return error(reply, 404, 'Not found');
-    const { groupId, hasAttachment, cancelledAt, ...revision } = result.rows[0];
-    return { id: params.data.id, groupId, hasAttachment, cancelledAt, revision: withReconciliation(revision) };
+    const { groupId, expenseCreatorId, hasAttachment, cancelledAt, ...revision } = result.rows[0];
+    return { id: params.data.id, groupId, createdBy: expenseCreatorId, hasAttachment, cancelledAt, revision: withReconciliation(revision) };
   }
   app.get('/api/receipt-expenses/:id', { onRequest: authorize }, readRevision);
   app.get('/api/receipt-expenses/:id/revisions/:version', { onRequest: authorize }, readRevision);
@@ -386,7 +388,14 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
         [expense.id, revision.version, userId, acceptPayerRole],
       );
       const confirmations = await loadSplitConfirmations(client, revision);
-      return { id: expense.id, version: revision.version, confirmations, finalized: splitIsFinalized(revision, confirmations) };
+      const finalized = splitIsFinalized(revision, confirmations);
+      if (finalized) {
+        await recordAnalyticsEvent(client, {
+          eventName: 'receipt_split_confirmed', mode: 'none', groupId: expense.groupId, receiptId: expense.id,
+          eventKey: `receipt_split_confirmed:none:${expense.id}:v${revision.version}`,
+        });
+      }
+      return { id: expense.id, version: revision.version, confirmations, finalized };
     }, 'member');
   });
 
@@ -476,6 +485,12 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
         idempotencyKey,
         requestHash,
       });
+      if (input.action === 'report') {
+        await recordAnalyticsEvent(client, {
+          eventName: 'receipt_reimbursement_reported', mode: 'none', groupId: expense.groupId, receiptId: expense.id,
+          eventKey: `receipt_reimbursement_reported:none:${expense.id}:${result.id}`,
+        });
+      }
       reply.code(201);
       return { id: result.id, version: revision.version, bankVerified: false };
     }, 'member');
@@ -571,10 +586,15 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
         }
       }
 
-      return {
-        id: expense.id,
-        revision: await saveRevision(client, expense.id, current.version + 1, userId, current, claims),
-      };
+      const revision = await saveRevision(client, expense.id, current.version + 1, userId, current, claims);
+      const summary = summarizeReceiptClaims(revision, revision.claims);
+      if (summary.every(line => line.claimedQuantity === revision.items[line.lineIndex].quantity)) {
+        await recordAnalyticsEvent(client, {
+          eventName: 'receipt_claims_completed', mode: 'none', groupId: expense.groupId, receiptId: expense.id,
+          eventKey: `receipt_claims_completed:none:${expense.id}:v${revision.version}`,
+        });
+      }
+      return { id: expense.id, revision };
     }, 'member');
   });
 
