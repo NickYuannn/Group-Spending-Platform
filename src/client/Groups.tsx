@@ -61,7 +61,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
     event.preventDefault();
     navigate(page);
-    activeMain.current?.focus();
+    activeMain.current?.focus({ preventScroll: true });
   }
 
   const [groups, setGroups] = useState<Group[]>([]);

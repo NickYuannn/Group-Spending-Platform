@@ -922,6 +922,7 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   width: min(1540px, 100%);
   gap: clamp(20px, 3vw, 40px);
   padding-top: 28px;
+  overflow-anchor: none;
 }
 .workspace-layout:focus { outline: none; }
 .workspace.workspace-layout.workspace-account { grid-template-columns: minmax(0, 1fr); grid-template-areas: "content"; }
