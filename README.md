@@ -175,7 +175,7 @@ Once all units are claimed, POST /api/receipt-expenses/:id/split-preview with th
 
 Use the split preview to review the item shares and adjustments for the current version. Each participant confirms that version and its split key. The original payer also confirms their role. Only a unanimously confirmed receipt creates reimbursement obligations, and the original payer owes no transfer. If someone corrects the receipt before reimbursement activity starts, everyone must confirm the new version.
 
-Participants can report partial payments made outside the app. The original payer can confirm or dispute reports and record corrections. The activity appears as self-reported and unverified, and the app never moves money. To protect that history, receipts can be cancelled or revised only before reimbursement activity begins.
+Participants can report partial payments made outside the app. The original payer can confirm or dispute reports and record corrections. Browser reviews provide the latest visible reimbursement event ID. If another report arrives before the review commits, refresh and review the updated history. The activity appears as self-reported and unverified, and the app never moves money. To protect that history, receipts can be cancelled or revised only before reimbursement activity begins.
 
 ### Receipt pilot analytics and release gate
 

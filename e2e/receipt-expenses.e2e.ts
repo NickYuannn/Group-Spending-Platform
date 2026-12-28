@@ -129,14 +129,17 @@ test('four members record, claim, confirm, and report an existing restaurant rec
       page.locator('.receipt-line-card').filter({ hasText: description }).getByRole('button', { name: 'Claim available item' });
     await claimButtons(payer, "Avery's entree").click();
     await expect(claimButtons(payer, "Avery's entree")).toHaveCount(0);
+    const appetizer = payer.locator('.receipt-line-card').filter({ hasText: 'Shared appetizer' });
+    const previousShare = appetizer.getByRole('checkbox', { name: 'Blake', exact: true });
+    await previousShare.check();
     await payer.getByRole('button', { name: 'Correct receipt' }).click();
     await payer.getByRole('button', { name: 'Save corrected revision' }).click();
+    await expect(previousShare).not.toBeChecked();
     await expect(claimButtons(payer, "Avery's entree")).toBeVisible();
     await claimButtons(payer, "Avery's entree").click();
     await expect(claimButtons(payer, "Avery's entree")).toHaveCount(0);
 
     // The payer reserves the appetizer for all four people; each invitee separately consents.
-    const appetizer = payer.locator('.receipt-line-card').filter({ hasText: 'Shared appetizer' });
     for (const name of names.slice(1)) await appetizer.getByRole('checkbox', { name, exact: true }).check();
     await appetizer.getByRole('button', { name: 'Claim available item' }).click();
     await expect(appetizer.getByText(/awaiting Blake, Casey, Devon/)).toBeVisible();
@@ -176,8 +179,11 @@ test('four members record, claim, confirm, and report an existing restaurant rec
 
     await second.getByRole('button', { name: 'Receipt list' }).click();
     await openReceipt(second, merchant);
-    await second.getByLabel('Amount paid outside the app ($)').fill('15.93');
     await second.getByLabel('Payment method').selectOption('cash');
+    await second.getByLabel('Amount paid outside the app ($)').fill('15.931');
+    await second.getByRole('button', { name: 'Report payment (unverified)' }).click();
+    await expect(second.getByRole('alert')).toContainText('at most two decimal places');
+    await second.getByLabel('Amount paid outside the app ($)').fill('15.93');
     await second.getByRole('button', { name: 'Report payment (unverified)' }).click();
     await expect(second.getByText('Payment reported for the original payer to review. It remains unverified.')).toBeVisible();
     await payer.getByRole('button', { name: 'Receipt list' }).click();

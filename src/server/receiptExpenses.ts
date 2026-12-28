@@ -26,8 +26,12 @@ const versionParams = idParamsSchema.extend({ version: z.coerce.number().int().m
 
 const reimbursementAction = z.discriminatedUnion('action', [
   reportReimbursementSchema.omit({ payerParticipantId: true }).extend({ action: z.literal('report') }),
-  confirmReimbursementSchema.omit({ payerParticipantId: true, settlementId: true }).extend({ action: z.literal('confirm'), payerId: z.string().min(1).max(128) }),
-  disputeReimbursementSchema.omit({ payerParticipantId: true, settlementId: true, amountCents: true }).extend({ action: z.literal('dispute'), payerId: z.string().min(1).max(128) }),
+  confirmReimbursementSchema.omit({ payerParticipantId: true, settlementId: true }).extend({
+    action: z.literal('confirm'), payerId: z.string().min(1).max(128), expectedLastEventId: z.uuid().optional(),
+  }),
+  disputeReimbursementSchema.omit({ payerParticipantId: true, settlementId: true, amountCents: true }).extend({
+    action: z.literal('dispute'), payerId: z.string().min(1).max(128), expectedLastEventId: z.uuid().optional(),
+  }),
   correctReimbursementSchema.omit({ payerParticipantId: true }).extend({ action: z.literal('correct'), payerId: z.string().min(1).max(128) }),
 ]);
 
@@ -444,6 +448,10 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
       const participantId = await ensureRegisteredParticipant(client, 'receipt', expense.id, payerId, expense.createdBy);
       const events = (await readReceiptReimbursementEvents(client, expense.id, revision.version))
         .filter(event => event.payerParticipantId === participantId);
+      if ((input.action === 'confirm' || input.action === 'dispute') &&
+        input.expectedLastEventId && events.at(-1)?.id !== input.expectedLastEventId) {
+        return error(reply, 409, 'Reimbursement history changed. Refresh the receipt and review the latest reports.');
+      }
       const metrics = deriveObligationState(share.totalCents, events);
       const unreviewed = outstandingReports(events);
       if (input.action === 'report' && input.amountCents > metrics.outstandingCents - unreviewed) {

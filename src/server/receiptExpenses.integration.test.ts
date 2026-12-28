@@ -357,7 +357,15 @@ it('requires everyone to confirm the current split and records only unverified r
 
   const dispute = { action: 'dispute', expectedVersion: 6, payerId: member.id, note: 'Please check the amount', idempotencyKey: randomUUID() };
   expect((await send(member, 'reimbursements', dispute)).statusCode).toBe(403);
-  expect((await send(payer, 'reimbursements', dispute)).statusCode).toBe(201);
+  const newerReport = await send(member, 'reimbursements', { ...report, idempotencyKey: randomUUID(), amountCents: 1 });
+  expect(newerReport.statusCode).toBe(201);
+  const staleDispute = await send(payer, 'reimbursements', { ...dispute, expectedLastEventId: recorded.json().id });
+  expect(staleDispute.statusCode).toBe(409);
+  expect(staleDispute.json().error).toContain('history changed');
+  const reviewed = { ...dispute, expectedLastEventId: newerReport.json().id };
+  const disputed = await send(payer, 'reimbursements', reviewed);
+  expect(disputed.statusCode).toBe(201);
+  expect((await send(payer, 'reimbursements', reviewed)).json()).toEqual(disputed.json());
   expect((await preview(member, 6)).json().reimbursements[0]).toMatchObject({ status: 'DISPUTED', netConfirmedCents: 0 });
   expect((await send(member, 'reimbursements', { ...report, idempotencyKey: randomUUID() })).statusCode).toBe(201);
   const received = { action: 'confirm', expectedVersion: 6, payerId: member.id, confirmedAmountCents: 200, idempotencyKey: randomUUID() };

@@ -214,12 +214,24 @@ export function ReceiptExpensesPanel({ groupId, members, userId, active }: {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [quantities, setQuantities] = useState<Record<number, string>>({});
-  const [sharedWith, setSharedWith] = useState<Record<number, string[]>>({});
+  const [claimDraft, setClaimDraft] = useState<{
+    scope: string;
+    quantities: Record<number, string>;
+    sharedWith: Record<number, string[]>;
+  } | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<ReimbursementMethod | ''>('');
   const reimbursementKeys = useRef(new Map<string, string>());
   const actionPending = useRef(false);
   const [reportAmount, setReportAmount] = useState<Record<string, string>>({});
+  const claimScope = detail ? `${detail.id}:${detail.revision.version}` : null;
+  const currentClaimDraft = claimDraft?.scope === claimScope ? claimDraft : null;
+  function updateClaimDraft(update: (draft: NonNullable<typeof claimDraft>) => NonNullable<typeof claimDraft>) {
+    if (!claimScope) return;
+    setClaimDraft(current => update(current?.scope === claimScope
+      ? current
+      : { scope: claimScope, quantities: {}, sharedWith: {} }));
+  }
+
   const latestList = useRef(createLatestOnly());
   const latestDetail = useRef(createLatestOnly());
   const selection = useRef<string | null>(null);
@@ -271,8 +283,7 @@ export function ReceiptExpensesPanel({ groupId, members, userId, active }: {
     setMode('list');
     setError('');
     setNotice('');
-    setQuantities({});
-    setSharedWith({});
+    setClaimDraft(null);
     setReportAmount({});
     setPaymentMethod('');
     setAttachmentImage(null);
@@ -404,11 +415,11 @@ export function ReceiptExpensesPanel({ groupId, members, userId, active }: {
   async function claimLine(lineIndex: number) {
     if (!detail) return;
     const available = detail.revision.claimSummary[lineIndex]?.availableQuantity ?? 0;
-    const quantity = Number(quantities[lineIndex] ?? available);
+    const quantity = Number(currentClaimDraft?.quantities[lineIndex] ?? available);
     await run(async () => {
       await request(`/api/receipt-expenses/${detail.id}/claims`, json('POST', {
         action: 'claim', expectedVersion: detail.revision.version, claimId: crypto.randomUUID(),
-        lineIndex, quantity, shareWith: sharedWith[lineIndex] ?? [],
+        lineIndex, quantity, shareWith: currentClaimDraft?.sharedWith[lineIndex] ?? [],
       }));
       await refresh();
     });
@@ -436,42 +447,49 @@ export function ReceiptExpensesPanel({ groupId, members, userId, active }: {
     });
   }
 
+  async function sendReimbursement(id: string, payload: object) {
+    const retryKey = JSON.stringify([id, payload]);
+    const idempotencyKey = reimbursementKeys.current.get(retryKey) ?? crypto.randomUUID();
+    reimbursementKeys.current.set(retryKey, idempotencyKey);
+    await request(`/api/receipt-expenses/${id}/reimbursements`, json('POST', { ...payload, idempotencyKey }));
+    return retryKey;
+  }
+
   async function reportPayment(payerId: string) {
     if (!detail) return;
-    const amountCents = parseDollarCents(reportAmount[payerId] ?? '');
-    if (!paymentMethod) {
-      setError('Choose the method you used to pay outside the app.');
-      return;
-    }
-    if (amountCents === null || amountCents <= 0) {
-      setError('Enter a positive amount you already paid outside the app.');
-      return;
-    }
     await run(async () => {
-      const payload = { action: 'report', expectedVersion: detail.revision.version, amountCents, method: paymentMethod };
-      const retryKey = JSON.stringify([detail.id, payload]);
-      const idempotencyKey = reimbursementKeys.current.get(retryKey) ?? crypto.randomUUID();
-      reimbursementKeys.current.set(retryKey, idempotencyKey);
-      await request(`/api/receipt-expenses/${detail.id}/reimbursements`, json('POST', { ...payload, idempotencyKey }));
-      reimbursementKeys.current.delete(retryKey);
+      if (!paymentMethod) throw new Error('Choose the method you used to pay outside the app.');
+      const amountCents = parseDollarCents(reportAmount[payerId] ?? '');
+      if (amountCents === null || amountCents <= 0) {
+        throw new Error('Enter a positive amount you already paid outside the app.');
+      }
+      const retryKey = await sendReimbursement(detail.id, {
+        action: 'report', expectedVersion: detail.revision.version, amountCents, method: paymentMethod,
+      });
       setReportAmount(current => ({ ...current, [payerId]: '' }));
       setPaymentMethod('');
       setNotice('Payment reported for the original payer to review. It remains unverified.');
       await refresh();
+      reimbursementKeys.current.delete(retryKey);
     });
   }
 
-  async function reviewPayment(participantId: string, action: 'confirm' | 'dispute', amountCents: number) {
+  async function reviewPayment(obligation: ReimbursementView, action: 'confirm' | 'dispute') {
     if (!detail) return;
     await run(async () => {
-      await request(`/api/receipt-expenses/${detail.id}/reimbursements`, json('POST', action === 'confirm' ? {
-        action, expectedVersion: detail.revision.version, payerId: participantId,
-        confirmedAmountCents: amountCents, idempotencyKey: crypto.randomUUID(),
-      } : {
-        action, expectedVersion: detail.revision.version, payerId: participantId,
-        note: 'Please review this reported amount.', idempotencyKey: crypto.randomUUID(),
-      }));
+      const expectedLastEventId = obligation.events.at(-1)?.id;
+      if (!expectedLastEventId) throw new Error('Refresh the receipt to review the payment history.');
+      const retryKey = await sendReimbursement(detail.id, {
+        action, expectedVersion: detail.revision.version, payerId: obligation.userId, expectedLastEventId,
+        ...(action === 'confirm'
+          ? { confirmedAmountCents: Math.min(obligation.pendingReportCents, obligation.outstandingCents) }
+          : { note: 'Please review this reported amount.' }),
+      });
+      setNotice(action === 'confirm'
+        ? 'Recipient confirmation recorded. This payment remains unverified.'
+        : 'Dispute recorded for the reporting participant to review.');
       await refresh();
+      reimbursementKeys.current.delete(retryKey);
     });
   }
 
@@ -513,6 +531,7 @@ export function ReceiptExpensesPanel({ groupId, members, userId, active }: {
 
     {(mode === 'create' || mode === 'edit') && <form className="receipt-editor space-y-3" onSubmit={event => void submitForm(event)}>
       <h5 className="discovery-heading">{mode === 'edit' ? 'Correct receipt details' : 'Record an existing receipt'}</h5>
+      <fieldset className="receipt-form-controls space-y-3" disabled={busy}>
       {mode === 'create' && <fieldset className="receipt-upload-panel space-y-2">
         <legend>Optional local OCR</legend>
         <p className="prompt-muted">Choose a redacted PNG to get editable suggestions. The image is processed by the configured local OCR service and is not used to create a receipt automatically.</p>
@@ -543,6 +562,7 @@ export function ReceiptExpensesPanel({ groupId, members, userId, active }: {
       </fieldset>
       <p className="prompt-muted">All amounts stay in USD cents. Enter 0 for a printed component that is absent. Saving a draft creates no reimbursement obligation.</p>
       <div className="row-actions"><button type="submit" className="ink-button-small" disabled={busy}>{mode === 'edit' ? 'Save corrected revision' : 'Save receipt for review'}</button><button type="button" className="ghost-button" disabled={busy} onClick={closeDetail}>Cancel</button></div>
+      </fieldset>
     </form>}
 
     {mode === 'detail' && (detail ? <div className="receipt-detail space-y-3">
@@ -576,8 +596,13 @@ export function ReceiptExpensesPanel({ groupId, members, userId, active }: {
           {invitations.map(claim => <div className="row-actions" key={claim.id}><p>You were invited to share {item.description} with {memberName(claim.ownerId)}.</p><button type="button" className="ink-button-small" disabled={busy || detail.cancelledAt !== null} onClick={() => void claimAction('accept', claim.id)}>Accept item share</button><button type="button" className="ghost-button" disabled={busy || detail.cancelledAt !== null} onClick={() => void claimAction('decline', claim.id)}>Decline item share</button></div>)}
           {summary.assignments.map(claim => <p className="prompt-muted" key={`claim-${claim.id}`}>{memberName(claim.ownerId)}: {money(claim.amountCents)}{claim.pendingIds.length ? ` · awaiting ${claim.pendingIds.map(memberName).join(', ')}` : ` · shares: ${claim.shares.map(share => `${memberName(share.userId)} ${money(share.amountCents)}`).join(', ')}`}{claim.ownerId === userId && <button type="button" className="text-button" disabled={busy || detail.cancelledAt !== null} onClick={() => void claimAction('unclaim', claim.id)}>Unclaim</button>}</p>)}
           {available > 0 && detail.revision.participantIds.includes(userId) && !detail.cancelledAt && <div className="receipt-claim-controls">
-            <label>Quantity to claim<input type="number" min="1" max={available} value={quantities[index] ?? String(available)} onChange={event => { const value = event.currentTarget.value; setQuantities(current => ({ ...current, [index]: value })); }} /></label>
-            <fieldset><legend>Invite group members to share</legend>{detail.revision.participantIds.filter(id => id !== userId).map(id => <label key={id} className="receipt-checkbox"><input type="checkbox" checked={(sharedWith[index] ?? []).includes(id)} onChange={event => { const checked = event.currentTarget.checked; setSharedWith(current => ({ ...current, [index]: checked ? [...(current[index] ?? []), id] : (current[index] ?? []).filter(other => other !== id) })); }} />{memberName(id)}</label>)}</fieldset>
+            <label>Quantity to claim<input type="number" min="1" max={available} value={currentClaimDraft?.quantities[index] ?? String(available)} onChange={event => { const value = event.currentTarget.value; updateClaimDraft(current => ({ ...current, quantities: { ...current.quantities, [index]: value } })); }} /></label>
+            <fieldset><legend>Invite group members to share</legend>{detail.revision.participantIds.filter(id => id !== userId).map(id => <label key={id} className="receipt-checkbox"><input type="checkbox" checked={(currentClaimDraft?.sharedWith[index] ?? []).includes(id)} onChange={event => { const checked = event.currentTarget.checked; updateClaimDraft(current => {
+              const recipients = current.sharedWith[index] ?? [];
+              return { ...current, sharedWith: {
+                ...current.sharedWith, [index]: checked ? [...recipients, id] : recipients.filter(other => other !== id),
+              } };
+            }); }} />{memberName(id)}</label>)}</fieldset>
             <button type="button" className="ghost-button" disabled={busy} onClick={() => void claimLine(index)}>Claim available item</button>
           </div>}
         </li>;
@@ -608,7 +633,7 @@ export function ReceiptExpensesPanel({ groupId, members, userId, active }: {
             <option value="">Select method</option>
             {REIMBURSEMENT_METHODS.map(method => <option key={method} value={method}>{REIMBURSEMENT_METHOD_LABELS[method]}</option>)}
           </select></label><button type="submit" className="ghost-button" disabled={busy}>Report payment (unverified)</button></form>}
-          {userId === preview.payerId && obligation.pendingReportCents > 0 && <div className="row-actions"><button type="button" className="ghost-button" disabled={busy} onClick={() => void reviewPayment(obligation.userId, 'confirm', Math.min(obligation.pendingReportCents, obligation.outstandingCents))}>Confirm reported payment</button><button type="button" className="text-button" disabled={busy} onClick={() => void reviewPayment(obligation.userId, 'dispute', obligation.pendingReportCents)}>Dispute report</button></div>}
+          {userId === preview.payerId && obligation.pendingReportCents > 0 && <div className="row-actions"><button type="button" className="ghost-button" disabled={busy} onClick={() => void reviewPayment(obligation, 'confirm')}>Confirm reported payment</button><button type="button" className="text-button" disabled={busy} onClick={() => void reviewPayment(obligation, 'dispute')}>Dispute report</button></div>}
         </li>)}</ul>
       </section>}
       {detail.createdBy === userId && !detail.cancelledAt && !reimbursementActivity && <div className="row-actions"><button type="button" className="ghost-button" disabled={busy} onClick={startEdit}>Correct receipt</button><button type="button" className="text-button" disabled={busy} onClick={() => void cancelReceipt()}>Cancel receipt</button></div>}

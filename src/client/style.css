@@ -587,6 +587,7 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
 .receipt-expense-card > span:last-child { flex: 0 0 auto; font-weight: 650; }
 .receipt-editor, .receipt-detail { min-width: 0; padding-top: 12px; border-top: 1px solid var(--line); }
 .receipt-upload-panel, .receipt-participants, .receipt-lines, .receipt-adjustments, .receipt-split-section, .receipt-reimbursements { min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.receipt-form-controls { min-width: 0; margin: 0; padding: 0; border: 0; }
 .receipt-upload-panel legend, .receipt-participants legend, .receipt-lines legend, .receipt-adjustments legend { padding-inline: 5px; font-weight: 650; }
 .receipt-upload-panel > label, .receipt-form-grid label, .receipt-line-editor label, .receipt-adjustments label, .receipt-claim-controls > label, .receipt-reimbursements label { display: grid; gap: 5px; min-width: 0; font-size: 13px; font-weight: 600; }
 .receipt-upload-panel input[type="file"] { max-width: 100%; }
