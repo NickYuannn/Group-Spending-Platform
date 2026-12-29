@@ -30,7 +30,7 @@ test('purchases tabs filter proposals, support keyboard navigation, and avoid mo
     await alice.keyboard.press('Escape');
     await expect(createGroup).toBeHidden();
     await expect(addGroup).toBeFocused();
-    const groupsEndpoint = '**/api/groups';
+    const groupsEndpoint = (url: URL) => url.pathname === '/api/groups';
     let failListRead = false;
     await alice.route(groupsEndpoint, async route => {
       if (route.request().method() === 'POST') {
