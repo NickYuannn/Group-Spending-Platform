@@ -304,6 +304,7 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
         statusLabel: p.mode === 'sandbox'
           ? 'Simulated sandbox (no real funds)'
           : 'Self-reported (unverified — not bank-verified)',
+        overallStatus,
         overallConfirmationLabel: overallConfirmationLabel(overallStatus),
         warning: settlementWarning(p.mode),
         bankVerified: false as const,
@@ -947,6 +948,7 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
         actorId: null,
         actorParticipantId: guest.participantId,
         action: 'guest.settlement_external_reported',
+        statusTransition: { previous: prop.status, next: 'EXTERNAL_SETTLEMENT_REPORTED', payerParticipantId: guest.participantId },
         environment: 'pilot',
         isSimulated: false,
         details: JSON.stringify({

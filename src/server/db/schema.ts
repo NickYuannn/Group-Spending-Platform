@@ -489,6 +489,7 @@ export const auditEvent = pgTable('audit_event', {
   environment: text('environment').notNull().default('sandbox'),
   isSimulated: boolean('isSimulated').notNull().default(true),
   details: text('details'),
+  statusTransition: jsonb('statusTransition'),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [
   index('audit_event_proposal_idx').on(table.proposalId, table.createdAt, table.id),
@@ -548,7 +549,7 @@ export const purchaseActivity = pgTable('purchase_activity', {
 }, table => [
   index('purchase_activity_proposal_seq_idx').on(table.proposalId, table.seq),
   check('purchase_activity_mode_chk', sql`${table.mode} IS NULL OR ${table.mode} IN ('sandbox', 'pilot')`),
-  check('purchase_activity_role_chk', sql`${table.actorRole} IN ('organizer', 'buyer', 'participant', 'guest')`),
+  check('purchase_activity_role_chk', sql`${table.actorRole} IN ('organizer', 'buyer', 'participant', 'guest', 'system')`),
 ]);
 
 export const purchaseAttachment = pgTable('purchase_attachment', {

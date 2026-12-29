@@ -334,6 +334,7 @@ export function registerFunding(
       versionId: version.id,
       actorId,
       action: 'funding.expired',
+      statusTransition: { previous: proposal.status, next: updated.rows[0].status },
       details: JSON.stringify({ nextStatus, environment: SANDBOX_ENVIRONMENT, isSimulated: true }),
     });
     return updated.rows[0];
@@ -376,6 +377,7 @@ export function registerFunding(
         versionId: version.id,
         actorId,
         action: 'funding.ready_for_checkout',
+        statusTransition: { previous: proposal.status, next: updated.rows[0].status },
         details: JSON.stringify({
           requiredCents: summary.requiredCents,
           availableCents: summary.availableCents,
@@ -569,6 +571,7 @@ export function registerFunding(
         versionId: currentVersion.id,
         actorId: userId,
         action: 'funding.started',
+        statusTransition: { previous: proposal.status, next: updated.rows[0].status },
         details: JSON.stringify({
           idempotencyKey: input.data.idempotencyKey,
           requestHash: startHash,
@@ -908,6 +911,7 @@ export function registerFunding(
         versionId: currentVersion.id,
         actorId: userId,
         action: 'funding.cancelled',
+        statusTransition: { previous: proposal.status, next: updated.rows[0].status },
         details: JSON.stringify({
           idempotencyKey: input.data.idempotencyKey,
           nextStatus,
@@ -1019,6 +1023,7 @@ export function registerFunding(
         versionId: currentVersion.id,
         actorId: userId,
         action: 'funding.refunds_all_completed',
+        statusTransition: { previous: proposal.status, next: updated.rows[0].status },
         details: JSON.stringify({ environment: SANDBOX_ENVIRONMENT, isSimulated: true }),
       });
 

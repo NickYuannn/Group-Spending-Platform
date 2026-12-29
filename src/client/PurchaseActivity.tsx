@@ -6,6 +6,9 @@ const labels: Record<string, string> = {
   'proposal.revised': 'Proposal revised',
   'proposal.approval_status': 'Approval status changed',
   'proposal.cancelled': 'Proposal cancelled',
+  'proposal.status_changed': 'Purchase status changed',
+  'funding.started': 'Simulated funding started',
+  'funding.ready_for_checkout': 'Simulated funding ready for checkout',
   'decision.approve': 'Share approved',
   'decision.decline': 'Share declined',
   'decision.counteroffer': 'Counteroffer made',
@@ -62,7 +65,7 @@ export function PurchaseActivity({ url }: { url: string }) {
       else controller.current?.abort();
     }}>
       <summary>Purchase activity</summary>
-      {busy && <p role="status">Loading activity?</p>}
+      {busy && <p role="status">Loading activity…</p>}
       {error && <p className="error-text" role="alert">{error}</p>}
       {page && page.entries.length === 0 && <p className="prompt-muted">No recorded activity yet.</p>}
       {!!page?.entries.length && (
@@ -70,9 +73,9 @@ export function PurchaseActivity({ url }: { url: string }) {
           {page.entries.map(entry => (
             <li key={entry.id} className="cp-list-item">
               <span>{labels[entry.action] ?? 'Activity recorded'}
-                {entry.nextStatus && entry.previousStatus && ` ? ${entry.nextStatus.toLowerCase().replaceAll('_', ' ')}`}
+                {entry.nextStatus && entry.previousStatus && entry.previousStatus !== entry.nextStatus && ` · ${entry.previousStatus.toLowerCase().replaceAll('_', ' ')} → ${entry.nextStatus.toLowerCase().replaceAll('_', ' ')}`}
               </span>
-              <small>{entry.byViewer ? 'You' : entry.actorRole} ? Version {entry.version} ? {new Date(entry.createdAt).toLocaleString()}</small>
+              <small>{entry.byViewer ? 'You' : entry.actorRole} · Version {entry.version} · {new Date(entry.createdAt).toLocaleString()}</small>
             </li>
           ))}
         </ol>

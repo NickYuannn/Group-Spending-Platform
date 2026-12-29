@@ -118,7 +118,12 @@ test('completes pilot price reapproval and simulated settlement from the purchas
     await buyerPage.evaluate(() => window.dispatchEvent(new Event('focus')));
     await buyerPage.getByRole('button', { name: 'Start pilot checkout (unverified funds)' }).click();
     await buyerPage.getByLabel('Receipt / order reference').fill('SAMPLE-PILOT');
-    await buyerPage.getByLabel('Actual merchant (optional)').fill('Example Appliances');
+    await buyerPage.evaluate(() => {
+      Object.defineProperty(navigator, 'share', { configurable: true, value: async (data: ShareData) => {
+        document.body.dataset.sharedConfirmation = data.text;
+      } });
+    });
+    await buyerPage.getByLabel('Actual merchant (optional)').fill('Example Appliances, ORDER-93, 123 Main St');
     await buyerPage.getByLabel('Purchase date (optional)').fill('2026-12-28');
     await buyerPage.getByRole('button', { name: 'Report real purchase (unverified)' }).click();
     await expect(buyerPage.getByText('SAMPLE-PILOT')).toBeVisible();
@@ -135,9 +140,11 @@ test('completes pilot price reapproval and simulated settlement from the purchas
     await expect(summary.getByRole('link', { name: 'Download private merchant evidence (buyer-provided)' })).toBeVisible();
     await summary.getByRole('button', { name: 'Share confirmation' }).click();
     const preview = summary.getByLabel('Share preview');
-    await expect(preview).toHaveValue(/Pilot microwave[\s\S]*110\.00/);
-    await expect(preview).not.toHaveValue(/SAMPLE-PILOT|Buyer\n/);
-    await expect(preview).toHaveValue(/Example Appliances/);
+    await expect(summary).toContainText('Example Appliances');
+    await expect(preview).toHaveValue(/Recorded total: \$110\.00/);
+    await expect(preview).not.toHaveValue(/Pilot microwave|SAMPLE-PILOT|ORDER-93|123 Main St|Example Appliances|Buyer\n/);
+    await summary.getByRole('button', { name: 'Share', exact: true }).click();
+    await expect(buyerPage.locator('body')).toHaveAttribute('data-shared-confirmation', await preview.inputValue());
     const printWindowReady = buyerPage.waitForEvent('popup');
     await summary.getByRole('button', { name: 'Print or save as PDF' }).click();
     const printWindow = await printWindowReady;
@@ -151,6 +158,21 @@ test('completes pilot price reapproval and simulated settlement from the purchas
     await memberPage.getByRole('button', { name: 'Report external reimbursement (unverified)' }).click();
     await expect(memberPage.getByRole('list', { name: 'Settlement history' }))
       .toContainText('Self-reported (UNVERIFIED) · SAMPLE-PAYMENT');
+
+    const overview = await (await api.get(pilot + '/settlement')).json();
+    const payerParticipantId = overview.obligations[0].participantId;
+    const settlementId = overview.settlements[0].id;
+    await post(api, pilot + '/settlement/dispute', 201, {
+      expectedVersion: 4, payerParticipantId, settlementId, note: 'Private dispute detail', idempotencyKey: randomUUID(),
+    });
+    await buyerPage.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(summary).toContainText('Disputed (not bank-verified)');
+    await post(api, pilot + '/settlement/record', 201, {
+      expectedVersion: 4, payerParticipantId, amountCents: 1200, method: 'cash', idempotencyKey: randomUUID(),
+    });
+    await buyerPage.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(summary).toContainText('Recipient-confirmed — partial');
+    await expect(summary).not.toContainText('All contributions settled');
 
     await post(api, `${sandbox}/funding/start`, 201, { expectedVersion: 3, idempotencyKey: randomUUID() });
     await post(memberApi, `${sandbox}/funding/contributions`, 201, { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: randomUUID() });

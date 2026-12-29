@@ -91,13 +91,18 @@ export function registerPurchaseEvidence(app: FastifyInstance, auth: Auth, pool:
         const purchase = await client.query<{ id: string; buyerId: string }>(
           `SELECT r.id, r."buyerId" FROM purchase_record r JOIN proposal p ON p.id = r."proposalId"
            JOIN proposal_version v ON v.id = r."versionId" AND v.version = p."currentVersion"
+           JOIN proposal_participant pp ON pp."versionId" = v.id AND pp."userId" = $2
            WHERE p.id = $1 AND r.mode = 'pilot'`,
-          [params.data.id],
+          [params.data.id, userId],
         );
         const record = purchase.rows[0];
-        if (!record || record.buyerId !== userId) {
+        if (!record) {
           await client.query('ROLLBACK');
           return reply.code(404).send({ error: 'Not found' });
+        }
+        if (record.buyerId !== userId) {
+          await client.query('ROLLBACK');
+          return reply.code(403).send({ error: 'Only the designated buyer can modify purchase evidence' });
         }
         if (request.method === 'DELETE') {
           await client.query('DELETE FROM purchase_attachment WHERE "purchaseRecordId" = $1', [record.id]);

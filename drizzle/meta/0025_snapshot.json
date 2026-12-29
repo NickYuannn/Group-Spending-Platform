@@ -1,5 +1,5 @@
 {
-  "id": "a6e70290-2ec7-4b90-9c62-a96fa9381dcb",
+  "id": "dcb432d1-f8d2-4b37-a55b-444a8154eb36",
   "prevId": "9ef9c2aa-3a3a-461f-aaa4-edb356e28fb7",
   "version": "7",
   "dialect": "postgresql",
@@ -568,6 +568,12 @@
         "details": {
           "name": "details",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "statusTransition": {
+          "name": "statusTransition",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },
@@ -4293,7 +4299,7 @@
         },
         "purchase_activity_role_chk": {
           "name": "purchase_activity_role_chk",
-          "value": "\"purchase_activity\".\"actorRole\" IN ('organizer', 'buyer', 'participant', 'guest')"
+          "value": "\"purchase_activity\".\"actorRole\" IN ('organizer', 'buyer', 'participant', 'guest', 'system')"
         }
       },
       "isRLSEnabled": false

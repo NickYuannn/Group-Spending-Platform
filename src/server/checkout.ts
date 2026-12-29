@@ -413,6 +413,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
           versionId: version.id,
           actorId: userId,
           action: 'checkout.opened',
+          statusTransition: { previous: proposal.status, next: updated.rows[0].status },
           environment: 'sandbox',
           isSimulated: true,
           details: JSON.stringify({
@@ -451,6 +452,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         versionId: version.id,
         actorId: userId,
         action: 'checkout.opened',
+        statusTransition: { previous: proposal.status, next: updated.rows[0].status },
         environment: 'pilot',
         isSimulated: false,
         details: JSON.stringify({
@@ -645,6 +647,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         versionId: version.id,
         actorId: userId,
         action: isSandbox ? 'checkout.purchase_recorded' : 'checkout.purchase_reported',
+        statusTransition: { previous: proposal.status, next: updated.rows[0].status },
         environment: input.data.mode,
         isSimulated: isSandbox,
         details: JSON.stringify({

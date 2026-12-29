@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import type { PurchaseSummaryView } from '../shared/checkout.js';
+import { overallConfirmationLabel, type OverallReimbursementStatus } from '../shared/settlement.js';
 import { formatDollars } from './DiscoveryPanel.js';
 import { fileToBase64 } from './fileToBase64.js';
 
@@ -8,12 +9,15 @@ const purchaseDate = (summary: PurchaseSummaryView) => summary.purchasedOn
   ? new Date(summary.purchasedOn + 'T00:00:00Z').toLocaleDateString(undefined, { timeZone: 'UTC' })
   : new Date(summary.recordedAt).toLocaleDateString();
 
+export function purchaseContributionLabel(status?: OverallReimbursementStatus, fallback = 'Settlement pending') {
+  if (status === 'RECIPIENT_CONFIRMED' || status === 'SIMULATED_SETTLED') return 'All contributions settled';
+  return status && status !== 'NOT_APPLICABLE' ? overallConfirmationLabel(status) : fallback;
+}
+
 export function confirmationText(summary: PurchaseSummaryView, settlementLabel: string, generatedAt: Date) {
   return [
-    'Group Spending Platform ? Purchase confirmation',
-    summary.mode === 'sandbox' ? 'Sandbox simulation' : 'App-generated ? Buyer- and participant-reported ? Unverified',
-    summary.item,
-    summary.merchant,
+    'Group Spending Platform · Purchase confirmation',
+    summary.mode === 'sandbox' ? 'Sandbox simulation' : 'App-generated · Buyer- and participant-reported · Unverified',
     (summary.purchasedOn ? 'Purchase date: ' : 'Recorded date: ') + purchaseDate(summary),
     'Recorded total: ' + money(summary.totalCents) + ' USD',
     'Approved contributions: ' + money(summary.contributionsCents) + ' USD',
@@ -117,7 +121,7 @@ export function PurchaseSummary({
     <section className="cp-form" aria-label="Purchase summary">
       <h6 className="cp-heading">Purchase summary</h6>
       <p><strong>{summary.mode === 'sandbox' ? 'Simulated purchase complete' : 'Purchase complete'}</strong></p>
-      <p className="prompt-muted">{summary.mode === 'sandbox' ? 'Sandbox simulation' : 'App-generated summary ? Buyer and participant reports ? Unverified'}</p>
+      <p className="prompt-muted">{summary.mode === 'sandbox' ? 'Sandbox simulation' : 'App-generated summary · Buyer and participant reports · Unverified'}</p>
       <dl className="cp-meta-grid">
         <div className="cp-meta-item"><dt>Item</dt><dd>{summary.item}</dd></div>
         <div className="cp-meta-item"><dt>Merchant</dt><dd>{summary.merchant}</dd></div>
@@ -128,6 +132,11 @@ export function PurchaseSummary({
         <div className="cp-meta-item"><dt>Approved contributions</dt><dd>{money(summary.contributionsCents)}</dd></div>
         <div className="cp-meta-item"><dt>Contribution status</dt><dd>{settlementLabel}</dd></div>
       </dl>
+      {summary.offerEstimate && <dl className="cp-meta-grid" aria-label="Approved offer estimates">
+        <div className="cp-meta-item"><dt>Estimated item price</dt><dd>{money(summary.offerEstimate.priceCents)}</dd></div>
+        <div className="cp-meta-item"><dt>Estimated shipping</dt><dd>{summary.offerEstimate.shippingCents === null ? 'Unknown' : money(summary.offerEstimate.shippingCents)}</dd></div>
+        <div className="cp-meta-item"><dt>Estimated tax</dt><dd>{summary.offerEstimate.taxCents === null ? 'Unknown' : money(summary.offerEstimate.taxCents)}</dd></div>
+      </dl>}
       {summary.hasAttachment && <a href={evidenceUrl} download="purchase-evidence.png">Download private merchant evidence (buyer-provided)</a>}
       {editable && (
         <details>

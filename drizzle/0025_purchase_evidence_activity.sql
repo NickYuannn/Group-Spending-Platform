@@ -11,7 +11,7 @@ CREATE TABLE "purchase_activity" (
 	"nextStatus" text,
 	"createdAt" timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
 	CONSTRAINT "purchase_activity_mode_chk" CHECK ("purchase_activity"."mode" IS NULL OR "purchase_activity"."mode" IN ('sandbox', 'pilot')),
-	CONSTRAINT "purchase_activity_role_chk" CHECK ("purchase_activity"."actorRole" IN ('organizer', 'buyer', 'participant', 'guest'))
+	CONSTRAINT "purchase_activity_role_chk" CHECK ("purchase_activity"."actorRole" IN ('organizer', 'buyer', 'participant', 'guest', 'system'))
 );
 --> statement-breakpoint
 CREATE TABLE "purchase_attachment" (
@@ -24,6 +24,7 @@ CREATE TABLE "purchase_attachment" (
 ALTER TABLE "proposal_version" ADD COLUMN "revisionGuestActorId" text;--> statement-breakpoint
 ALTER TABLE "purchase_record" ADD COLUMN "merchant" text;--> statement-breakpoint
 ALTER TABLE "purchase_record" ADD COLUMN "purchasedOn" date;--> statement-breakpoint
+ALTER TABLE "audit_event" ADD COLUMN "statusTransition" jsonb;--> statement-breakpoint
 ALTER TABLE "purchase_activity" ADD CONSTRAINT "purchase_activity_proposalId_proposal_id_fk" FOREIGN KEY ("proposalId") REFERENCES "public"."proposal"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "purchase_activity" ADD CONSTRAINT "purchase_activity_versionId_proposal_version_id_fk" FOREIGN KEY ("versionId") REFERENCES "public"."proposal_version"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "purchase_activity" ADD CONSTRAINT "purchase_activity_payerParticipantId_transaction_participant_id_fk" FOREIGN KEY ("payerParticipantId") REFERENCES "public"."transaction_participant"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -42,7 +43,8 @@ CREATE FUNCTION purchase_activity_visible_audit(action text)
 RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
   SELECT action IN (
     'checkout.opened', 'checkout.purchase_recorded', 'checkout.purchase_reported',
-    'readiness.early_purchase_acknowledged', 'funding.cancelled', 'funding.expired',
+    'readiness.early_purchase_acknowledged', 'funding.started', 'funding.ready_for_checkout',
+    'funding.cancelled', 'funding.expired',
     'funding.refunds_all_completed', 'settlement.sandbox_settled', 'proposal.cancelled'
   );
 $$;
@@ -55,8 +57,11 @@ INSERT INTO purchase_activity (
 SELECT events."proposalId", events."versionId", events."actorId", events."actorRole",
        events.action, events.mode, events."payerParticipantId", events."createdAt"
 FROM (
-  SELECT p.id AS "proposalId", v.id AS "versionId", COALESCE(a."actorId", a."actorParticipantId") AS "actorId",
-         purchase_activity_actor_role(a."actorId", a."actorId" IS NULL, v."buyerId", p."createdBy") AS "actorRole",
+  SELECT p.id AS "proposalId", v.id AS "versionId",
+         CASE WHEN a.action = 'funding.expired' THEN 'system:funding_expiry'
+              ELSE COALESCE(a."actorId", a."actorParticipantId") END AS "actorId",
+         CASE WHEN a.action = 'funding.expired' THEN 'system'
+              ELSE purchase_activity_actor_role(a."actorId", a."actorId" IS NULL, v."buyerId", p."createdBy") END AS "actorRole",
          a.action, a.environment AS mode, NULL::text AS "payerParticipantId", a."createdAt",
          0 AS source, NULL::bigint AS seq, a.id AS tie
   FROM audit_event a JOIN proposal p ON p.id = a."proposalId"
@@ -86,6 +91,7 @@ DECLARE
   actor_guest text;
   activity text;
   activity_mode text;
+  system_actor boolean := false;
   payer_id text;
   previous_status text;
   next_status text;
@@ -129,16 +135,21 @@ BEGIN
     version_id := NEW."versionId";
     actor_user := NEW."actorId";
     IF actor_user IS NULL THEN actor_guest := NEW."actorParticipantId"; END IF;
-    activity := NEW.action;
+    system_actor := NEW.action = 'funding.expired';
+    IF system_actor THEN actor_user := 'system:funding_expiry'; actor_guest := NULL; END IF;
+    activity := CASE WHEN purchase_activity_visible_audit(NEW.action) THEN NEW.action ELSE 'proposal.status_changed' END;
     activity_mode := NEW.environment;
-    SELECT p.status INTO next_status FROM proposal p WHERE p.id = proposal_id;
+    previous_status := NEW."statusTransition" ->> 'previous';
+    next_status := NEW."statusTransition" ->> 'next';
+    payer_id := NEW."statusTransition" ->> 'payerParticipantId';
   END IF;
 
   INSERT INTO purchase_activity (
     "proposalId", "versionId", "actorId", "actorRole", action, mode, "payerParticipantId", "previousStatus", "nextStatus"
   )
   SELECT p.id, v.id, COALESCE(actor_guest, actor_user),
-         purchase_activity_actor_role(actor_user, actor_guest IS NOT NULL, v."buyerId", p."createdBy"),
+         CASE WHEN system_actor THEN 'system'
+              ELSE purchase_activity_actor_role(actor_user, actor_guest IS NOT NULL, v."buyerId", p."createdBy") END,
          activity, activity_mode, payer_id, previous_status, next_status
   FROM proposal p JOIN proposal_version v ON v."proposalId" = p.id
   WHERE p.id = proposal_id AND v.id = version_id AND COALESCE(actor_guest, actor_user) IS NOT NULL;
@@ -162,7 +173,11 @@ CREATE TRIGGER purchase_activity_payment_capture AFTER INSERT ON settlement_even
 FOR EACH ROW WHEN (NEW."subjectType" = 'proposal') EXECUTE FUNCTION capture_purchase_activity();
 --> statement-breakpoint
 CREATE TRIGGER purchase_activity_audit_capture AFTER INSERT ON audit_event
-FOR EACH ROW WHEN (NEW."versionId" IS NOT NULL AND purchase_activity_visible_audit(NEW.action))
+FOR EACH ROW WHEN (NEW."versionId" IS NOT NULL AND (
+  purchase_activity_visible_audit(NEW.action)
+  OR (NEW."statusTransition" IS NOT NULL AND
+      (NEW."statusTransition" ->> 'previous') IS DISTINCT FROM (NEW."statusTransition" ->> 'next'))
+))
 EXECUTE FUNCTION capture_purchase_activity();
 --> statement-breakpoint
 CREATE TRIGGER purchase_activity_append_only BEFORE UPDATE OR DELETE ON purchase_activity

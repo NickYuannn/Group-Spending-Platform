@@ -111,7 +111,7 @@ export type CheckoutSummary = {
 export type PurchaseActivityEntry = {
   id: string;
   version: number;
-  actorRole: 'organizer' | 'buyer' | 'participant' | 'guest';
+  actorRole: 'organizer' | 'buyer' | 'participant' | 'guest' | 'system';
   byViewer: boolean;
   action: string;
   mode: CheckoutMode | null;
@@ -131,6 +131,7 @@ export type PurchaseSummaryView = {
   contributionsCents: number;
   ownShareCents: number;
   hasAttachment: boolean;
+  offerEstimate: { priceCents: number; shippingCents: number | null; taxCents: number | null } | null;
 };
 
 export type PriceChangeCheck =

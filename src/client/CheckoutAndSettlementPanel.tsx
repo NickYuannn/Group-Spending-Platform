@@ -13,7 +13,7 @@ import {
 import { formatDollars, parseDollarCents } from './DiscoveryPanel.js';
 import { createLatestOnly } from './latest.js';
 import { PaymentLinksPanel } from './PaymentLinksPanel.js';
-import { PurchaseSummary } from './PurchaseSummary.js';
+import { PurchaseSummary, purchaseContributionLabel } from './PurchaseSummary.js';
 import { useRevalidate } from './revalidate.js';
 import './checkoutPanel.css';
 
@@ -591,9 +591,7 @@ export function CheckoutAndSettlementPanel({
 
             {checkout.purchaseSummary && settlement && <PurchaseSummary
               summary={checkout.purchaseSummary}
-              settlementLabel={settlement.overallStatus === 'RECIPIENT_CONFIRMED' || settlement.overallStatus === 'SIMULATED_SETTLED'
-                ? 'All contributions settled'
-                : settlement.confirmationLabel ?? 'Settlement pending'}
+              settlementLabel={purchaseContributionLabel(settlement.overallStatus)}
               evidenceUrl={`/api/proposals/${proposalId}/purchase-evidence`}
               editable={isBuyer && checkout.mode === 'pilot'}
               onEvidenceChange={loadAll}
