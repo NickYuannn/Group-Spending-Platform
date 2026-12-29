@@ -560,6 +560,66 @@ export function deriveObligationState(
   };
 }
 
+/**
+ * Pure integer-cent derivation of unreviewed self-reported pending and disputed
+ * amounts for a single non-buyer obligation, sharing `deriveObligationState`.
+ * Events MUST be ordered by monotonic `seq ASC`.
+ */
+export function derivePendingAndDisputedCents(
+  owedCents: number,
+  events: readonly MinimalReimbursementEvent[],
+): {
+  state: ReturnType<typeof deriveObligationState>;
+  confirmedRemainingCents: number;
+  selfReportedPendingCents: number;
+  disputedCents: number;
+} {
+  const state = deriveObligationState(owedCents, events);
+  let unreviewedCents = 0;
+  let lastDisputedCents = 0;
+
+  for (const event of events) {
+    switch (event.eventType) {
+      case 'reported':
+        unreviewedCents += event.amountCents;
+        lastDisputedCents = 0;
+        break;
+      case 'confirmed':
+        unreviewedCents = Math.max(0, unreviewedCents - event.amountCents);
+        break;
+      case 'recipient_recorded':
+        unreviewedCents = 0;
+        lastDisputedCents = 0;
+        break;
+      case 'disputed':
+        lastDisputedCents = event.amountCents > 0 ? event.amountCents : unreviewedCents;
+        unreviewedCents = 0;
+        break;
+      case 'refunded':
+        lastDisputedCents = 0;
+        break;
+      case 'corrected':
+      case 'refund_requested':
+        break;
+    }
+  }
+
+  const confirmedRemainingCents = state.outstandingCents;
+  const selfReportedPendingCents = state.status === 'DISPUTED'
+    ? 0
+    : Math.min(confirmedRemainingCents, Math.max(0, unreviewedCents));
+  const disputedCents = state.status === 'DISPUTED'
+    ? Math.min(confirmedRemainingCents, lastDisputedCents > 0 ? lastDisputedCents : confirmedRemainingCents)
+    : 0;
+
+  return {
+    state,
+    confirmedRemainingCents,
+    selfReportedPendingCents,
+    disputedCents,
+  };
+}
+
 export function deriveReimbursementTotals(
   obligations: readonly ObligationMetrics[],
 ): ReimbursementTotals {

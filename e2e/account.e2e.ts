@@ -105,6 +105,51 @@ test('personal account page shows the signed-in user, navigates, isolates users,
     expect(populatedMobileOverflow, 'populated mobile account history should not overflow horizontally').toBe(false);
     await alice.setViewportSize({ width: 1280, height: 800 });
 
+    // Confirm the receipt split so personal spending stats populate with exact real totals (no sandbox mixing).
+    const claimId = randomUUID();
+    const rcptId = (await receipt.json()).id as string;
+    expect((await aliceReg.context.request.post(`/api/receipt-expenses/${rcptId}/claims`, {
+      data: { action: 'claim', expectedVersion: 1, claimId, lineIndex: 0, quantity: 1, shareWith: [] },
+    })).status()).toBe(200);
+    const previewRes = await aliceReg.context.request.post(`/api/receipt-expenses/${rcptId}/split-preview`, {
+      data: { expectedVersion: 2 },
+    });
+    expect(previewRes.status()).toBe(200);
+    const splitKey = (await previewRes.json()).splitKey as string;
+    expect((await aliceReg.context.request.post(`/api/receipt-expenses/${rcptId}/confirm`, {
+      data: { expectedVersion: 2, splitKey, acceptPayerRole: true },
+    })).status()).toBe(200);
+
+    await alice.reload();
+    const statsRegion = alice.getByRole('region', { name: 'Spending & reimbursements' });
+    await expect(statsRegion).toContainText('$2.00');
+    await expect(statsRegion).toContainText('User-reported, not bank-verified');
+    await expect(statsRegion.getByRole('list', { name: 'Monthly spending trend' })).toContainText('2026-11');
+    await expect(statsRegion.getByRole('list', { name: 'Spending by group' })).toContainText('Alice history group');
+    await expect(statsRegion.getByRole('list', { name: 'Spending by category' })).toContainText('Uncategorized');
+
+    // Switching to Sandbox (simulated) isolates completely from reported spending.
+    await statsRegion.getByRole('button', { name: 'Sandbox (simulated)' }).click();
+    await expect(statsRegion).toContainText('No simulated sandbox purchases or funding commitments yet.');
+    await expect(statsRegion).not.toContainText('$2.00');
+    await statsRegion.getByRole('button', { name: 'Reported (unverified)' }).click();
+    await expect(statsRegion).toContainText('$2.00');
+
+    // Period filter (custom dates) slices spending totals.
+    await statsRegion.getByRole('button', { name: 'Custom dates' }).click();
+    const customForm = statsRegion.getByRole('form', { name: 'Custom spending dates' });
+    await customForm.getByLabel('From').fill('2026-10-01');
+    await customForm.getByLabel('Through').fill('2026-10-31');
+    await customForm.getByRole('button', { name: 'Apply dates' }).click();
+    await expect(statsRegion).toContainText('No recorded purchases or confirmed receipt splits yet.');
+    await statsRegion.getByRole('button', { name: 'All time' }).click();
+    await expect(statsRegion).toContainText('$2.00');
+
+    await alice.setViewportSize({ width: 390, height: 844 });
+    const statsMobileOverflow = await alice.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+    expect(statsMobileOverflow, 'mobile personal stats view should not overflow horizontally').toBe(false);
+    await alice.setViewportSize({ width: 1280, height: 800 });
+
     // Bob only ever sees his own identity on his account page, never Alice's.
     await bob.getByRole('link', { name: 'Bob', exact: true }).click();
     await expect(bob.getByRole('heading', { name: 'Bob', exact: true })).toBeVisible();
