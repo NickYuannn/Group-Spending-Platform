@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { MAX_CENTS } from './allocation.js';
 
-// Merchant links are displayed only; the server never fetches user-supplied URLs.
+// Offer links are display-only. Link import has a separate, narrower source policy.
 export const merchantUrlSchema = z.url().max(2048).refine(value => {
   const url = new URL(value);
   return url.protocol === 'https:' && !url.username && !url.password;
@@ -37,7 +37,11 @@ export const catalogProductSchema = z.object({
 export const catalogAvailabilitySchema = z.enum(['in-stock', 'limited', 'backorder']);
 export const offerSelectionSchema = z.discriminatedUnion('source', [
   z.object({ source: z.literal('catalog'), offerId: z.string().trim().min(1).max(100) }).strict(),
-  z.object({ source: z.literal('manual'), offer: persistedManualOfferSchema }).strict(),
+  z.object({
+    source: z.literal('manual'), offer: persistedManualOfferSchema,
+    importProof: z.string().min(1).max(7000).optional(),
+    bookingTotalConfirmed: z.literal(true).optional(),
+  }).strict(),
   z.object({ source: z.literal('existing'), id: z.uuid() }).strict(),
 ]);
 export const catalogEntrySchema = manualOfferSchema.extend({

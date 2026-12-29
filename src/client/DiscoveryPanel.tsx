@@ -1,11 +1,14 @@
-import { useId, useRef, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useId, useRef, useState, type FormEvent } from 'react';
 import { compareOfferToCriteria, formatBudgetFit } from '../shared/compare.js';
 import { isDemoOffer, type Fee, type ManualOffer, type OfferSelection, type ProductOffer } from '../shared/discovery.js';
-import { CatalogBrowser } from './CatalogBrowser.js';
 import { formatDollars, formatFee, OfferSummary } from './OfferSummary.js';
 import { createLatestOnly } from './latest.js';
 
 export { describeOfferTotal, formatDollars, formatFee, OfferSummary } from './OfferSummary.js';
+
+const CatalogBrowser = import.meta.env.VITE_ENABLE_DISCOVERY === 'true'
+  ? lazy(async () => ({ default: (await import('./CatalogBrowser.js')).CatalogBrowser }))
+  : null;
 
 export type DiscoveryResponse = {
   status: 'ok' | 'unconfigured' | 'timeout' | 'rate_limited' | 'unavailable';
@@ -289,9 +292,11 @@ export function DiscoveryPanel({
       )}
     </div>
 
-    {browseCatalog && !manualOpen ? (
-      <CatalogBrowser fallback={searchResults} onSelectOffer={onSelectOffer} onDemoCatalog={onDemoCatalog}
-        actionLabel={actionLabel} onViewOffer={chosen => chosen ? reportOffer(chosen) : onSelectionChange?.(null)} />
+    {browseCatalog && !manualOpen && CatalogBrowser ? (
+      <Suspense fallback={<p role="status">Loading catalog…</p>}>
+        <CatalogBrowser fallback={searchResults} onSelectOffer={onSelectOffer} onDemoCatalog={onDemoCatalog}
+          actionLabel={actionLabel} onViewOffer={chosen => chosen ? reportOffer(chosen) : onSelectionChange?.(null)} />
+      </Suspense>
     ) : !browseCatalog ? searchResults : null}
 
     {manualOpen && (

@@ -204,7 +204,7 @@ export function PurchaseList({
                     return (
                       <li key={p.id} className="proposal-card">
                         <div className="proposal-card-media" aria-hidden="true">
-                          {p.imagePath ? (
+                          {p.imagePath && import.meta.env.VITE_ENABLE_DISCOVERY === 'true' ? (
                             <img src={p.imagePath} alt="" width={320} height={180} loading="lazy" />
                           ) : (
                             <svg className="proposal-card-placeholder" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">

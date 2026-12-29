@@ -30,10 +30,24 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     const result = await pool.query('SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2', [groupId, userId]);
     return result.rowCount === 1;
   }
-  async function resolveIncomingOffer(selection: OfferSelection | null | undefined): Promise<{ ok: true; value: ResolvedNewOffer } | { ok: false; status: number; error: string }> {
+  async function resolveIncomingOffer(draft: Pick<Draft, 'offer' | 'totalCents'>, userId: string): Promise<{ ok: true; value: ResolvedNewOffer } | { ok: false; status: number; error: string }> {
+    const selection: OfferSelection | null | undefined = draft.offer;
     if (!selection) return { ok: true, value: { kind: 'none' } };
     if (selection.source === 'existing') return { ok: true, value: { kind: 'existing', id: selection.id } };
-    if (selection.source === 'manual') return { ok: true, value: { kind: 'insert', offer: { ...discovery.manual(selection.offer), externalId: null } } };
+    if (selection.source === 'manual') {
+      const offer = discovery.manual(selection.offer);
+      if (selection.importProof) {
+        const observation = discovery.links.verifyProof(selection.importProof, userId, offer.url);
+        if (!observation) return { ok: false, status: 400, error: 'Link import expired or changed. Import again or enter the offer manually.' };
+        if (observation.kind === 'booking' && (!selection.bookingTotalConfirmed || draft.totalCents !== offer.priceCents)) {
+          return { ok: false, status: 400, error: 'Confirm the full booking total before saving.' };
+        }
+        offer.observedAt = observation.observedAt;
+        offer.provenance.sourceUrl = observation.sourceUrl;
+        offer.provenance.sourceName = 'Link import · reviewed estimate';
+      }
+      return { ok: true, value: { kind: 'insert', offer: { ...offer, externalId: null } } };
+    }
     const resolved = await discovery.resolveCatalogOffer(selection.offerId);
     if (resolved.status === 'ok') return { ok: true, value: { kind: 'insert', offer: resolved.offer } };
     if (resolved.status === 'not_found') return { ok: false, status: 400, error: 'Selected catalog offer is no longer available' };
@@ -252,7 +266,7 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     if (!input.success) return reply.code(400).send({ error: 'Invalid proposal' });
     if (!await isGroupMember(params.data.id, userId)) return reply.code(404).send({ error: 'Not found' });
     if (input.data.offer?.source === 'existing') return reply.code(400).send({ error: 'Invalid offer reference' });
-    const resolvedOffer = await resolveIncomingOffer(input.data.offer);
+    const resolvedOffer = await resolveIncomingOffer(input.data, userId);
     if (!resolvedOffer.ok) return reply.code(resolvedOffer.status).send({ error: resolvedOffer.error });
     const client = await pool.connect();
     try {
@@ -278,7 +292,7 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     if (!input.success) return reply.code(400).send({ error: 'Invalid proposal' });
     const access = await pool.query('SELECT p.id FROM "proposal" p JOIN "membership" m ON m."groupId" = p."groupId" AND m."userId" = $2 WHERE p.id = $1', [params.data.id, userId]);
     if (!access.rowCount) return reply.code(404).send({ error: 'Not found' });
-    const resolvedOffer = await resolveIncomingOffer(input.data.offer);
+    const resolvedOffer = await resolveIncomingOffer(input.data, userId);
     if (!resolvedOffer.ok) return reply.code(resolvedOffer.status).send({ error: resolvedOffer.error });
     const client = await pool.connect();
     try {
@@ -352,7 +366,7 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     if (!input.success) return reply.code(400).send({ error: 'Invalid proposal' });
     const access = await pool.query('SELECT p.id FROM "proposal" p JOIN "membership" m ON m."groupId" = p."groupId" AND m."userId" = $2 WHERE p.id = $1', [params.data.id, userId]);
     if (!access.rowCount) return reply.code(404).send({ error: 'Not found' });
-    const resolvedOffer = await resolveIncomingOffer(input.data.offer);
+    const resolvedOffer = await resolveIncomingOffer(input.data, userId);
     if (!resolvedOffer.ok) return reply.code(resolvedOffer.status).send({ error: resolvedOffer.error });
     const client = await pool.connect();
     try {

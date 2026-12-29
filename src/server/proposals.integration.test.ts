@@ -4,12 +4,18 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
 import { createAuth } from './auth.js';
 import { catalogProvider, DiscoveryService } from './discovery.js';
+import { LinkImportService } from './linkImport.js';
 
 const databaseURL = process.env.DATABASE_URL;
 if (!databaseURL) throw new Error('DATABASE_URL is required for proposal integration tests');
 const pool = new pg.Pool({ connectionString: databaseURL });
 const baseURL = 'http://localhost:5173';
-const app = buildApp(createAuth(pool, { baseURL, secret: 'test-only-secret-123456789012345678901234567890' }), baseURL, pool);
+const secret = 'test-only-secret-123456789012345678901234567890';
+const links = new LinkImportService([
+  { host: 'booking.example', pathPrefix: '/stays/', kind: 'booking', merchant: 'Fixture inn', permissionReference: 'Local test fixture' },
+], secret, async () => [{ address: '93.184.215.14', family: 4 }],
+async () => '<title>Fixture stay</title><meta property="product:price:amount" content="35"><meta property="product:price:currency" content="USD">');
+const app = buildApp(createAuth(pool, { baseURL, secret }), baseURL, pool, new DiscoveryService(undefined, undefined, undefined, links));
 const users: string[] = [];
 const auditFixtureUsers = new Set<string>();
 
@@ -37,6 +43,38 @@ describe('purchase proposals', () => {
       await pool.query('DELETE FROM "user" WHERE id = ANY($1::text[])', [removable]);
     }
     await app.close(); await pool.end();
+  });
+  it('requires an authenticated same-origin import and preserves booking provenance with the confirmed proposal terms', async () => {
+    const owner = await signup(41);
+    const headers = { cookie: owner.cookie, origin: baseURL };
+    const productUrl = 'https://booking.example/stays/cabin';
+    const importRequest = { method: 'POST' as const, url: '/api/discovery/import', payload: { url: productUrl } };
+    expect((await app.inject(importRequest)).statusCode).toBe(401);
+    expect((await app.inject({ ...importRequest, headers: { ...headers, origin: 'https://other.example' } })).statusCode).toBe(403);
+    const imported = await app.inject({ ...importRequest, headers });
+    expect(imported.statusCode).toBe(200);
+    expect(imported.headers['cache-control']).toBe('no-store');
+    const { observation, proof } = imported.json();
+    expect(observation).toMatchObject({ sourceUrl: productUrl, kind: 'booking', warnings: ['unknown_fees', 'booking_total'] });
+    expect(observation).not.toHaveProperty('priceCents');
+
+    const group = await app.inject({ method: 'POST', url: '/api/groups', headers, payload: { name: 'Group stay' } });
+    const proposalUrl = `/api/groups/${group.json().id}/proposals`;
+    const offer = {
+      source: 'manual', importProof: proof,
+      offer: { title: 'Our cabin', merchant: 'Fixture inn', url: productUrl, priceCents: 14001, currency: 'USD', shipping: { status: 'unknown' }, tax: { status: 'unknown' } },
+    };
+    const draft = { item: 'Our cabin', budgetCents: 15000, requirements: 'Two nights, 3 guests', productUrl, totalCents: 14001, participantIds: [owner.id], offer };
+    expect((await app.inject({ method: 'POST', url: proposalUrl, headers, payload: draft })).statusCode).toBe(400);
+    const saved = await app.inject({ method: 'POST', url: proposalUrl, headers, payload: { ...draft, offer: { ...offer, bookingTotalConfirmed: true } } });
+    expect(saved.statusCode).toBe(201);
+    const details = await app.inject({ method: 'GET', url: `/api/proposals/${saved.json().id}`, headers });
+    const version = details.json().versions[0];
+    expect(version).toMatchObject({
+      totalCents: 14001, allocation: { shares: [{ userId: owner.id, amountCents: 14001 }] },
+      offer: { priceCents: 14001, provenance: { sourceUrl: productUrl, verified: false } },
+    });
+    expect(new Date(version.offer.observedAt).toISOString()).toBe(observation.observedAt);
   });
   it('requires version-specific unanimous approval and handles decisions and racing revisions', async () => {
     const [owner, member, outsider] = await Promise.all([5, 6, 7].map(signup));
