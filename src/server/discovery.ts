@@ -5,6 +5,8 @@ import type { FastifyInstance } from 'fastify';
 import { catalogSchema, catalogEntrySchema, manualOfferSchema, persistedManualOfferSchema, searchSchema, type CatalogEntry, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
 import type { Auth } from './auth.js';
 import { catalogBrowseSchema, isDemoMerchantUrl, type CatalogBrowseQuery, type CatalogBrowseResult } from '../shared/discovery.js';
+import { linkImportRequestSchema } from '../shared/linkImport.js';
+import { LinkImportService } from './linkImport.js';
 
 export interface ShoppingProvider {
   sourceName: string;
@@ -84,7 +86,7 @@ type ResolveResult =
   | { status: 'ok'; offer: ProductOfferSnapshot }
   | { status: 'unconfigured' | 'not_found' | 'timeout' | 'rate_limited' | 'unavailable' | 'invalid_amount'; retryAfterSeconds?: number };
 export class DiscoveryService {
-  constructor(private provider?: ShoppingProvider, private timeoutMs = 3000, private now = () => new Date()) {}
+  constructor(private provider?: ShoppingProvider, private timeoutMs = 3000, private now = () => new Date(), readonly links = new LinkImportService()) {}
   browse(query: CatalogBrowseQuery): CatalogBrowseResult | null {
     return this.provider?.browse?.(query, this.now().toISOString()) ?? null;
   }
@@ -156,11 +158,23 @@ export class DiscoveryService {
   }
 }
 export function registerDiscovery(app: FastifyInstance, auth: Auth, baseURL: string, service: DiscoveryService) {
+  const importActors = new WeakMap<object, string>();
   app.addHook('onRequest', async (request, reply) => {
     if (!request.url.startsWith('/api/discovery')) return;
     reply.header('cache-control', 'no-store');
     if (request.method === 'POST' && request.headers.origin && request.headers.origin !== new URL(baseURL).origin) return reply.code(403).send({ error: 'Forbidden origin' });
-    if (!await auth.api.getSession({ headers: fromNodeHeaders(request.headers) })) return reply.code(401).send({ error: 'Unauthorized' });
+    const session = await auth.api.getSession({ headers: fromNodeHeaders(request.headers) });
+    if (!session) return reply.code(401).send({ error: 'Unauthorized' });
+    if (request.routeOptions.url === '/api/discovery/import') importActors.set(request, session.user.id);
+  });
+  app.post('/api/discovery/import', { bodyLimit: 16_384 }, async (request, reply) => {
+    const input = linkImportRequestSchema.safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ status: 'invalid' });
+    const actor = importActors.get(request);
+    if (!actor) return reply.code(401).send({ error: 'Unauthorized' });
+    const result = await service.links.import(input.data.url, actor, request.ip);
+    if (result.status === 'rate_limited') return reply.header('retry-after', '60').code(429).send(result);
+    return result;
   });
   app.get('/api/discovery', async (request, reply) => {
     const input = searchSchema.safeParse(request.query);

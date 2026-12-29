@@ -40,7 +40,12 @@ type JoinNotice = { id: string; proposalId: string; title: string; body: string 
 type Detail = { proposal: PurchaseListItem & { groupOwnerId?: string; createdBy?: string }; versions: Version[]; joinRequests: JoinRequest[]; alreadyLinkedAsGuest?: boolean };
 export const PROPOSAL_NOTIFICATIONS_ID = 'proposal-notifications';
 export type PurchaseListSnapshot = { groupId: string; items: PurchaseListItem[]; loading: boolean; error: string; joinNoticeCount: number };
-export type PendingOffer = SelectedOfferDraft & { nonce: string };
+export type PendingOffer = {
+  nonce: string;
+  offer?: SelectedOfferDraft;
+  startWithImport?: boolean;
+  requirements?: string;
+};
 
 const dollars = formatDollars;
 
@@ -88,7 +93,7 @@ export function Purchases({
   const [creating, setCreating] = useState(false);
   const [editBase, setEditBase] = useState<Detail | null>(null);
   const editing = editBase !== null;
-  const [stagedOffer, setStagedOffer] = useState<SelectedOfferDraft | null>(null);
+  const [stagedOffer, setStagedOffer] = useState<PendingOffer | null>(null);
   const [formKey, setFormKey] = useState('new');
   const [showHistory, setShowHistory] = useState(false);
   const indexRef = useRef<HTMLDivElement>(null);
@@ -126,7 +131,7 @@ export function Purchases({
     clearDetail();
     setEditBase(null);
     setCreating(true);
-    setStagedOffer({ selection: pendingOffer.selection, preview: pendingOffer.preview });
+    setStagedOffer(pendingOffer);
     setFormKey(`pending-${pendingOffer.nonce}`);
     onPendingOfferConsumed?.(pendingOffer.nonce);
   }, [pendingOffer, onPendingOfferConsumed]);
@@ -238,14 +243,17 @@ export function Purchases({
 
   useEffect(() => {
     if (viewKey) {
-      viewHeading.current?.focus();
+      const importField = viewKey === 'create' && stagedOffer?.startWithImport
+        ? viewHeading.current?.parentElement?.querySelector<HTMLInputElement>('input[name="url"]')
+        : null;
+      (importField ?? viewHeading.current)?.focus();
     } else if (returnToList.current) {
       const card = [...(indexRef.current?.querySelectorAll<HTMLButtonElement>('[data-proposal-id]') ?? [])]
         .find(button => button.dataset.proposalId === returnCard.current);
       (card ?? indexRef.current?.querySelector<HTMLButtonElement>('[data-new-proposal]'))?.focus();
       returnToList.current = false;
     }
-  }, [viewKey]);
+  }, [viewKey, stagedOffer]);
 
   function backToList() {
     returnToList.current = true;
@@ -347,7 +355,8 @@ export function Purchases({
         groupName={groupName}
         members={members}
         initial={creating ? undefined : editVersion}
-        initialOffer={creating ? stagedOffer : editVersion?.offer ? { selection: { source: 'existing', id: editVersion.offer.id }, preview: editVersion.offer } : null}
+        initialOffer={creating ? stagedOffer?.offer ?? null : editVersion?.offer ? { selection: { source: 'existing', id: editVersion.offer.id }, preview: editVersion.offer } : null}
+        initialRequirements={creating ? stagedOffer?.requirements : undefined}
         revision={editing && editBase.proposal.status !== 'DRAFT'}
         busy={busy}
         saveDisabled={editIsStale}

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { isDemoOffer, knownOfferSubtotalCents, type Fee, type ManualOffer, type ProductOffer } from '../shared/discovery.js';
 import { ProductPageLink } from './ProductPageLink.js';
+import { bookingOfferSourceName } from '../shared/linkImport.js';
 
 export function formatDollars(value: number | null | undefined): string {
   return value == null ? '' : (value / 100).toFixed(2);
@@ -53,7 +54,9 @@ export function OfferSummary({ offer, compact = false, showDemoBadge = true }: {
       <p className="offer-price">${formatDollars(offer.priceCents)}</p>
     </div>
     <p className="offer-meta">{offer.merchant} · {formatFee('Shipping', offer.shipping)} · {formatFee('Tax', offer.tax)}</p>
-    <p className="offer-estimate">{describeOfferTotal(offer)}</p>
+    <p className="offer-estimate">{offer.provenance.kind === 'manual' && offer.provenance.sourceName === bookingOfferSourceName
+      ? `Reviewed booking total: $${formatDollars(offer.priceCents)}`
+      : describeOfferTotal(offer)}</p>
     <div ref={detailsRef} className={`offer-details${detailsOpen ? ' is-open' : ''}`}>
       <button
         ref={detailsTriggerRef}

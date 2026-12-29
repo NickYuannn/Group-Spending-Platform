@@ -2198,3 +2198,13 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
 .context-group-name {
   margin: 0;
 }
+.proposal-link-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 0.5rem;
+}
+
+.proposal-link-row .proposal-field {
+  min-width: 0;
+}

@@ -109,6 +109,7 @@ export function CheckoutAndSettlementPanel({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [priceChangedCents, setPriceChangedCents] = useState<number | null>(null);
+  const [confirmedBookingPrice, setConfirmedBookingPrice] = useState<string | null>(null);
   const [reportMethod, setReportMethod] = useState<ReimbursementMethod>('venmo');
   const [reportAmount, setReportAmount] = useState('');
   const [reportRef, setReportRef] = useState('');
@@ -118,6 +119,8 @@ export function CheckoutAndSettlementPanel({
   const [buyerDrafts, setBuyerDrafts] = useState<Record<string, { amount: string; note: string; method: ReimbursementMethod; reference: string }>>({});
   const latest = useRef(createLatestOnly());
   const scope = [proposalId, proposalVersion, proposalStatus, visible].join(':');
+  const bookingPriceScope = `${scope}:${priceChangedCents}`;
+  const bookingTotalConfirmed = confirmedBookingPrice === bookingPriceScope;
   const committedScope = useRef<string | null>(null);
   useLayoutEffect(() => {
     const requests = latest.current;
@@ -224,6 +227,7 @@ export function CheckoutAndSettlementPanel({
       const err = e as Error & { code?: string; finalTotalCents?: number; status?: number };
       if (err.code === 'price_changed' && typeof err.finalTotalCents === 'number') {
         setPriceChangedCents(err.finalTotalCents);
+        setConfirmedBookingPrice(null);
       } else if (err.status === 409) {
         await retryCheckout();
       }
@@ -289,6 +293,7 @@ export function CheckoutAndSettlementPanel({
 
   async function reopenPriceChange() {
     if (priceChangedCents === null) return;
+    if (checkout?.isBooking && !bookingTotalConfirmed) return;
     await runAction(`reopen-${proposalVersion}-${priceChangedCents}`, async idempotencyKey => {
       await fetchJson(`/api/proposals/${proposalId}/checkout/reopen-price-change`, {
         method: 'POST',
@@ -296,6 +301,7 @@ export function CheckoutAndSettlementPanel({
         body: JSON.stringify({
           expectedVersion: proposalVersion,
           newTotalCents: priceChangedCents,
+          ...(checkout?.isBooking ? { bookingTotalConfirmed: true } : {}),
           reason: 'Merchant final total changed during checkout',
           idempotencyKey,
         }),
@@ -570,7 +576,12 @@ export function CheckoutAndSettlementPanel({
                 <p>
                   Price changed to ${formatDollars(priceChangedCents)}. Renewed group approval is required before completing checkout.
                 </p>
-                <button type="button" className="ghost-button" disabled={busy} onClick={() => void reopenPriceChange()}>
+                {checkout.isBooking && <label className="flex items-start gap-2">
+                  <input type="checkbox" checked={bookingTotalConfirmed}
+                    onChange={event => setConfirmedBookingPrice(event.target.checked ? bookingPriceScope : null)} />
+                  I confirmed the full revised booking total for these dates and guests, including fees and taxes.
+                </label>}
+                <button type="button" className="ghost-button" disabled={busy || (checkout.isBooking && !bookingTotalConfirmed)} onClick={() => void reopenPriceChange()}>
                   Reopen proposal at ${formatDollars(priceChangedCents)}
                 </button>
               </div>

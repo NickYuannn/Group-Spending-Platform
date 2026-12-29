@@ -224,6 +224,7 @@ export function ContextSidebar({
 }
 
 export function DiscoverContextSidebar({
+  demoDiscovery = true,
   selectedGroup,
   memberIds,
   memberCount,
@@ -234,6 +235,7 @@ export function DiscoverContextSidebar({
   onClearSelection,
   onProposeOffer,
 }: {
+  demoDiscovery?: boolean;
   selectedGroup: { id: string; name: string } | null;
   memberIds: readonly string[];
   memberCount: number;
@@ -256,14 +258,14 @@ export function DiscoverContextSidebar({
   return (
     <ContextSidebar
       label="Discover context"
-      heading={offer ? 'Selected offer' : 'Shopping context'}
+      heading={offer ? 'Selected offer' : demoDiscovery ? 'Shopping context' : 'Purchase context'}
       testId="discover"
     >
-      <p className="context-disclaimer">
+      {demoDiscovery && <p className="context-disclaimer">
         {offer?.provenance.kind === 'manual'
           ? 'User-entered estimate · unverified price and availability.'
           : 'Synthetic catalog · estimated prices only. Recheck before approving.'}
-      </p>
+      </p>}
 
       <section className="context-section" aria-label="Target group">
         <h3 className="context-section-title">Target group</h3>
@@ -360,7 +362,7 @@ export function DiscoverContextSidebar({
             </button>
           </div>
         </section>
-      ) : (
+      ) : demoDiscovery ? (
         <section className="context-section" aria-label="Recently viewed products">
           <div className="context-section-header">
             <h3 className="context-section-title">Recently viewed</h3>
@@ -389,7 +391,7 @@ export function DiscoverContextSidebar({
             </ul>
           )}
         </section>
-      )}
+      ) : null}
     </ContextSidebar>
   );
 }

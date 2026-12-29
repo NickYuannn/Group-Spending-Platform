@@ -1,11 +1,37 @@
-import { defineConfig } from 'vite';
+import { cp, readdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import 'dotenv/config';
 import { serverEnvSchema } from './src/shared/env.js';
 
-export default defineConfig(() => {
+function copyProductionPublicAssets(): Plugin {
+  let publicDir: string;
+  let outDir: string;
+  return {
+    name: 'production-public-assets',
+    apply: 'build',
+    configResolved(config) {
+      publicDir = config.publicDir;
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    async writeBundle() {
+      if (!publicDir) return;
+      const entries = await readdir(publicDir);
+      await Promise.all(entries.filter(name => name !== 'catalog').map(name =>
+        cp(resolve(publicDir, name), resolve(outDir, name), { recursive: true })));
+    },
+  };
+}
+
+export default defineConfig(({ mode }) => {
   const { HOST, PORT } = serverEnvSchema.parse(process.env);
   const host = HOST === '0.0.0.0' ? '127.0.0.1' : HOST === '::' ? '[::1]' : HOST.includes(':') ? `[${HOST}]` : HOST;
-  return { plugins: [react(), tailwindcss()], server: { proxy: { '/api': `http://${host}:${PORT}` } } };
+  const demo = loadEnv(mode, process.cwd()).VITE_ENABLE_DISCOVERY === 'true';
+  return {
+    plugins: [react(), tailwindcss(), ...(demo ? [] : [copyProductionPublicAssets()])],
+    build: { copyPublicDir: demo },
+    server: { proxy: { '/api': `http://${host}:${PORT}` } },
+  };
 });

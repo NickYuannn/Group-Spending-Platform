@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { allocate, allocatePartial, MAX_CENTS, unallocatedCents } from '../shared/allocation.js';
 import { knownOfferSubtotalCents, type ManualOffer, type OfferSelection, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
+import { bookingOfferSourceName, cleanImportUrl, linkImportObservationSchema, sameImportLocation, type LinkImportResult } from '../shared/linkImport.js';
 import { DiscoveryPanel, OfferSummary, formatDollars, parseDollarCents, type SelectedOfferDraft } from './DiscoveryPanel.js';
 
 export type ProposalFormMember = { id: string; name: string };
@@ -524,12 +525,35 @@ function memberInitial(name: string): string {
   return Array.from(name.trim())[0]?.toLocaleUpperCase() ?? '';
 }
 
+const importMessages = {
+  invalid: 'Enter a public HTTPS product or booking link.',
+  unsupported: 'Automatic import is unavailable for this link. Enter the details below.',
+  blocked: 'This page could not be imported. You can still enter the details below.',
+  unavailable: 'The source is unavailable. Try importing again or enter the details below.',
+  timeout: 'The source took too long to respond. Try again or enter the details below.',
+  rate_limited: 'Too many import requests. Try again in a minute or enter the details below.',
+};
+type SourceField = 'item' | 'merchant' | 'itemPrice' | 'shipping' | 'tax' | 'budget';
+
+function offerFieldValues(offer: ProductOffer): Partial<Record<SourceField, string>> {
+  const total = knownOfferSubtotalCents(offer).allInCents;
+  return {
+    item: offer.title,
+    merchant: offer.merchant,
+    itemPrice: dollars(offer.priceCents),
+    ...(offer.shipping.status === 'known' ? { shipping: dollars(offer.shipping.cents) } : {}),
+    ...(offer.tax.status === 'known' ? { tax: dollars(offer.tax.cents) } : {}),
+    ...(total !== null ? { budget: dollars(total) } : {}),
+  };
+}
+
 export function ProposalForm({
   groupId,
   groupName,
   members,
   initial,
   initialOffer,
+  initialRequirements,
   revision,
   busy,
   saveDisabled,
@@ -541,6 +565,7 @@ export function ProposalForm({
   members: ProposalFormMember[];
   initial?: ProposalVersionLike;
   initialOffer: SelectedOfferDraft | null;
+  initialRequirements?: string;
   revision: boolean;
   busy: boolean;
   saveDisabled: boolean;
@@ -564,6 +589,17 @@ export function ProposalForm({
     return known !== null ? dollars(known) : '';
   });
   const [urlText, setUrlText] = useState(() => initial?.productUrl ?? initialOffer?.preview.url ?? '');
+  const [imported, setImported] = useState<Extract<LinkImportResult, { observation: unknown }> | null>(null);
+  const [importStatus, setImportStatus] = useState('');
+  const [importBusy, setImportBusy] = useState(false);
+  const [bookingLink, setBookingLink] = useState(false);
+  const [recognizedBookingLink, setRecognizedBookingLink] = useState(false);
+  const [bookingConfirmed, setBookingConfirmed] = useState(false);
+  const importRequest = useRef<AbortController | null>(null);
+  const formEdits = useRef(new Set<string>());
+  const sourceValues = useRef(!initial && initialOffer ? offerFieldValues(initialOffer.preview) : {});
+  const totalIsDerived = useRef(sourceValues.current.budget !== undefined);
+  useEffect(() => () => importRequest.current?.abort(), [groupId]);
   const [totalText, setTotalText] = useState(() => {
     if (initial) return dollars(initial.totalCents);
     const known = initialOffer ? knownOfferSubtotalCents(initialOffer.preview).allInCents : null;
@@ -672,12 +708,15 @@ export function ProposalForm({
   }
 
   function handleTotalChange(nextTotal: string) {
+    totalIsDerived.current = false;
+    setBookingConfirmed(false);
     setTotalText(nextTotal);
     setSplitError('');
     syncCustomForTotal(nextTotal);
   }
 
   function handleBreakdownChange(field: 'price' | 'shipping' | 'tax', nextValue: string) {
+    setBookingConfirmed(false);
     const nextPrice = field === 'price' ? nextValue : itemPriceText;
     const nextShipping = field === 'shipping' ? nextValue : shippingText;
     const nextTax = field === 'tax' ? nextValue : taxText;
@@ -686,13 +725,19 @@ export function ProposalForm({
     setTaxText(nextTax);
     setSplitError('');
     const nextBreakdown = computeEstimatedTotalCents(nextPrice, nextShipping, nextTax);
+    const missingImportedCost = imported && [nextPrice, nextShipping, nextTax].some(value => !value.trim());
+    if (importBusy || booking || missingImportedCost) {
+      if (totalIsDerived.current) handleTotalChange('');
+      return;
+    }
+    if (imported && totalText.trim() && !totalIsDerived.current) return;
     if (nextBreakdown.valid && nextBreakdown.totalCents !== null) {
       const nextTotal = dollars(nextBreakdown.totalCents);
+      totalIsDerived.current = true;
       setTotalText(nextTotal);
       syncCustomForTotal(nextTotal);
-    } else if (!nextBreakdown.hasAnyPart) {
-      setTotalText('');
-      syncCustomForTotal('');
+    } else if (!nextBreakdown.hasAnyPart || totalIsDerived.current) {
+      handleTotalChange('');
     }
   }
 
@@ -731,6 +776,7 @@ export function ProposalForm({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (bookingNeedsConfirmation || importBusy) return;
     if (activeMembers.length === 0) {
       setSplitError('Select at least one participant.');
       return;
@@ -781,9 +827,17 @@ export function ProposalForm({
   }
 
   function applyOffer(chosen: SelectedOfferDraft) {
+    const previous = discardSourceValues();
+    clearImport();
+    setBookingLink(false);
+    setRecognizedBookingLink(false);
     setOfferDraft(chosen);
     setPickerOpen(false);
     setManualSeed(null);
+    const fields = offerFieldValues(chosen.preview);
+    if (itemText.trim() && itemText !== previous.item) delete fields.item;
+    if (budgetText.trim() && budgetText !== previous.budget) delete fields.budget;
+    sourceValues.current = fields;
     setItemText(current => current.trim() ? current : chosen.preview.title);
     setMerchantText(chosen.preview.merchant);
     setItemPriceText(dollars(chosen.preview.priceCents));
@@ -791,6 +845,7 @@ export function ProposalForm({
     setTaxText(chosen.preview.tax.status === 'known' ? dollars(chosen.preview.tax.cents) : '');
     setUrlText(chosen.preview.url);
     const { allInCents } = knownOfferSubtotalCents(chosen.preview);
+    totalIsDerived.current = allInCents !== null;
     if (allInCents !== null) {
       const nextTotal = dollars(allInCents);
       setTotalText(nextTotal);
@@ -811,8 +866,115 @@ export function ProposalForm({
     }
   }
 
+  function clearImport() {
+    importRequest.current?.abort();
+    setImported(null);
+    setImportBusy(false);
+    setImportStatus('');
+    setBookingConfirmed(false);
+  }
+
+  const importFields = {
+    item: { value: itemText, set: setItemText },
+    merchant: { value: merchantText, set: setMerchantText },
+    itemPrice: { value: itemPriceText, set: setItemPriceText },
+    shipping: { value: shippingText, set: setShippingText },
+    tax: { value: taxText, set: setTaxText },
+    budget: { value: budgetText, set: setBudgetText },
+  };
+
+  function discardSourceValues() {
+    const previous = sourceValues.current;
+    sourceValues.current = {};
+    for (const field of Object.keys(previous) as SourceField[]) {
+      importFields[field].set(current => current === previous[field] ? '' : current);
+    }
+    if (totalIsDerived.current && (previous.itemPrice !== undefined || previous.shipping !== undefined || previous.tax !== undefined)) {
+      handleTotalChange('');
+    }
+    return previous;
+  }
+
+  async function importLink() {
+    const previous = discardSourceValues();
+    clearImport();
+    const url = cleanImportUrl(urlText);
+    if (!url) {
+      setImportStatus(importMessages.invalid);
+      return;
+    }
+    if (totalIsDerived.current) handleTotalChange('');
+    const controller = new AbortController();
+    importRequest.current = controller;
+    setUrlText(url.href);
+    setImportBusy(true);
+    setImportStatus('Importing link…');
+    const editedWhileLoading = new Set<string>();
+    formEdits.current = editedWhileLoading;
+    try {
+      const response = await fetch('/api/discovery/import', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ url: url.href }),
+        signal: controller.signal,
+      });
+      const result = await response.json() as LinkImportResult;
+      if (controller.signal.aborted) return;
+      if (!('observation' in result)) {
+        if (result.kind === 'booking') setRecognizedBookingLink(true);
+        setImportStatus(importMessages[result.status] ?? importMessages.unavailable);
+        return;
+      }
+      const observation = linkImportObservationSchema.parse(result.observation);
+      const fill = (name: SourceField, value: string | undefined) => {
+        const field = importFields[name];
+        const hadManualValue = field.value.trim() && field.value !== previous[name];
+        if (value === undefined || hadManualValue || editedWhileLoading.has(name)) return;
+        sourceValues.current[name] = value;
+        field.set(value);
+      };
+      setUrlText(observation.url);
+      setOfferDraft(null);
+      fill('item', observation.title);
+      fill('merchant', observation.merchant);
+      fill('itemPrice', observation.priceCents === undefined ? undefined : dollars(observation.priceCents));
+      fill('shipping', observation.shipping.status === 'known' ? dollars(observation.shipping.cents) : undefined);
+      fill('tax', observation.tax.status === 'known' ? dollars(observation.tax.cents) : undefined);
+      setImported({ ...result, observation });
+      if (observation.kind === 'booking') setRecognizedBookingLink(true);
+      setImportStatus(result.status === 'ok' ? 'Details imported. Review the estimates below.' : 'Some details were unavailable. Review and complete the fields below.');
+    } catch {
+      if (!controller.signal.aborted) setImportStatus(importMessages.unavailable);
+    } finally {
+      if (!controller.signal.aborted) setImportBusy(false);
+    }
+  }
+
   const offerMatchesUrl = !offerDraft || urlText.trim() === offerDraft.preview.url;
-  const effectiveSelection: OfferSelection | null | undefined = offerDraft && offerMatchesUrl
+  const knownBooking = imported?.observation.kind === 'booking' || recognizedBookingLink || (
+    sourceOffer?.provenance.kind === 'manual' && sourceOffer.provenance.sourceName === bookingOfferSourceName
+    && sameImportLocation(sourceOffer.url, urlText)
+  );
+  const booking = knownBooking || bookingLink;
+  const bookingUrl = booking ? cleanImportUrl(urlText) : null;
+  const bookingNeedsConfirmation = booking && (!bookingConfirmed || parsedTotalCents === null || !bookingUrl);
+  const snapshotPrice = booking ? parsedTotalCents : breakdown.priceCents;
+  const effectiveSelection: OfferSelection | null | undefined = (imported || bookingUrl) && snapshotPrice !== null
+    ? {
+        source: 'manual',
+        offer: {
+          title: itemText.trim(),
+          merchant: merchantText.trim() || imported?.observation.merchant || bookingUrl?.hostname.slice(0, 100) || '',
+          url: bookingUrl?.href ?? urlText,
+          priceCents: snapshotPrice,
+          currency: 'USD',
+          shipping: !booking && breakdown.shippingCents !== null ? { status: 'known', cents: breakdown.shippingCents } : { status: 'unknown' },
+          tax: !booking && breakdown.taxCents !== null ? { status: 'known', cents: breakdown.taxCents } : { status: 'unknown' },
+        },
+        ...(imported ? { importProof: imported.proof } : {}),
+        ...(bookingConfirmed ? { bookingTotalConfirmed: true } : {}),
+      }
+    : offerDraft && offerMatchesUrl
     ? offerDraft.selection
     : initial?.offer ? null : undefined;
   const subtotalInfo = offerDraft ? knownOfferSubtotalCents(offerDraft.preview) : null;
@@ -820,7 +982,7 @@ export function ProposalForm({
   const isNewWithGroupName = !initial && !revision && Boolean(groupName?.trim());
   const submitLabel = isNewWithGroupName ? `Send to ${groupName!.trim()}` : 'Save';
   const termsInvalid = (
-    activeMembers.length === 0
+    importBusy || bookingNeedsConfirmation || activeMembers.length === 0
     || (breakdown.hasAnyPart && !breakdown.valid)
     || urlError !== null
     || budgetError !== null
@@ -921,8 +1083,45 @@ export function ProposalForm({
         />
       )}
 
-      <form onSubmit={submit} className="proposal-form-layout" noValidate={false}>
+      <form onSubmit={submit} className="proposal-form-layout" onChangeCapture={event => {
+        const field = event.target;
+        if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) {
+          formEdits.current.add(field.name);
+          delete sourceValues.current[field.name as SourceField];
+        }
+      }}>
         <div className="proposal-form-fields">
+          <div className="proposal-link-import space-y-2">
+            <div className="proposal-link-row">
+              <label className="proposal-field">
+                <span>Product link <span className="proposal-optional">(product or booking)</span></span>
+                <input name="url" type="url" value={urlText}
+                  onChange={event => {
+                    discardSourceValues();
+                    clearImport();
+                    setBookingLink(false);
+                    if (!sameImportLocation(urlText, event.target.value)) setRecognizedBookingLink(false);
+                    setUrlText(event.target.value);
+                  }}
+                  placeholder="https://merchant.example/item" maxLength={2048} required={revision}
+                  aria-invalid={urlError ? true : undefined} />
+              </label>
+              <button type="button" className="ghost-button" disabled={!urlText.trim() || importBusy || busy} onClick={() => void importLink()}>
+                {importBusy ? 'Importing…' : 'Import'}
+              </button>
+            </div>
+            {urlError && <p role="alert" className="error-text proposal-inline-error">{urlError}</p>}
+            {importStatus && <p className="prompt-muted" role="status">{importStatus}</p>}
+            {imported && <div className="prompt-muted space-y-1">
+              <p>Source: {new URL(imported.observation.sourceUrl).hostname} · <time dateTime={imported.observation.observedAt}>{new Date(imported.observation.observedAt).toLocaleString()}</time></p>
+              {imported.observation.priceCents !== undefined && <p>Observed USD estimate: ${dollars(imported.observation.priceCents)}. Check shipping, tax, and the all-in total.</p>}
+              {imported.observation.warnings.includes('ambiguous') && <p>Multiple or conflicting prices were found. Enter the price for your selection.</p>}
+              {imported.observation.warnings.includes('currency') && <p>A single USD price was unavailable. Enter your USD estimate.</p>}
+              {imported.observation.description && <p>{imported.observation.description}</p>}
+              {imported.observation.availability && <p>Observed availability: {imported.observation.availability.replaceAll('-', ' ')}</p>}
+              {!booking && <button type="button" className="text-button" onClick={() => { sourceValues.current = {}; clearImport(); }}>Use manual estimate</button>}
+            </div>}
+          </div>
           <div className="proposal-row-title-merchant">
             <label className="proposal-field">
               <span>Item</span>
@@ -1004,29 +1203,20 @@ export function ProposalForm({
             </p>
           )}
 
-          {offerDraft && offerMatchesUrl ? (
-            <input type="hidden" name="url" value={urlText} />
-          ) : (
-            <label className="proposal-field">
-              <span>Product link</span>
-              <input
-                name="url"
-                type="url"
-                value={urlText}
-                onChange={event => setUrlText(event.target.value)}
-                placeholder="https://merchant.example/item"
-                required={revision}
-                aria-invalid={urlError ? true : undefined}
-              />
-            </label>
-          )}
-          {urlError && (
-            <p role="alert" className="error-text proposal-inline-error">{urlError}</p>
-          )}
+          {!knownBooking && urlText.trim() && <label className="flex items-start gap-2">
+            <input type="checkbox" checked={bookingLink} onChange={event => { setBookingLink(event.target.checked); setBookingConfirmed(false); }} />
+            This link is for a booking
+          </label>}
+          {booking && <label className="flex items-start gap-2">
+            <input type="checkbox" checked={bookingConfirmed} onChange={event => setBookingConfirmed(event.target.checked)} />
+            I checked the full booking total in USD for the dates and guest count, including fees and taxes.
+          </label>}
+          {booking && !bookingUrl && <p role="alert" className="error-text">Enter a public HTTPS booking link.</p>}
 
           <label className="proposal-field">
             <span>Requirements</span>
-            <textarea name="requirements" rows={2} defaultValue={initial?.requirements} maxLength={4000} />
+            <textarea name="requirements" rows={2} defaultValue={initial?.requirements ?? initialRequirements} maxLength={4000}
+              onChange={() => setBookingConfirmed(false)} />
           </label>
 
           <div className="proposal-row-participants">

@@ -22,6 +22,8 @@ type Tab = 'groups' | 'discover' | 'people' | 'account';
 const pages = { discover: '/', groups: '/groups', people: '/people', account: '/account' } as const;
 const pageNames = { discover: 'Discover', groups: 'Groups', people: 'People' } as const;
 const navigationPages = ['discover', 'groups', 'people'] as const;
+const demoDiscoveryEnabled = import.meta.env.VITE_ENABLE_DISCOVERY === 'true';
+const purchaseCategories = ['Household', 'Groceries', 'Camping', 'Travel', 'Utilities', 'Other'];
 
 function currentPage(): Tab {
   if (new URLSearchParams(window.location.hash.slice(1)).has('invite')) return 'groups';
@@ -213,6 +215,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
         return { members: loadedMembers, invitations, pendingDirect, currentFriends };
       });
       if (data && selectedId.current === group.id) {
+        setPendingOffer(current => current && !current.groupId ? { ...current, groupId: group.id } : current);
         setLoadError('');
         setMembers(data.members);
         setInvites(data.invitations);
@@ -375,20 +378,27 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
     finally { setBusy(false); }
   }
 
-  function handleSendOffer(chosen: SelectedOfferDraft) {
-    const staged: PendingOffer = { ...chosen, nonce: `${Date.now()}-${Math.random()}` };
+  function startProposal(options: Omit<PendingOffer, 'nonce'>) {
+    const staged: PendingOffer = { ...options, nonce: crypto.randomUUID() };
+    const chosen = options.offer;
     const target = selected ?? groups[0];
     setError('');
     if (!target) {
       setPendingOffer({ ...staged, groupId: null });
-      setNotice(`Saved "${chosen.preview.title}". Create or join a group below to send it for splitting.`);
+      setNotice(chosen
+        ? `Saved "${chosen.preview.title}". Create or join a group below to send it for splitting.`
+        : 'Create or join a group to continue with your purchase.');
       navigate('groups');
       return;
     }
     setPendingOffer({ ...staged, groupId: target.id });
-    showToast(`Sent "${chosen.preview.title}" to ${target.name}. Review and save the proposal below.`);
+    if (chosen) showToast(`Sent "${chosen.preview.title}" to ${target.name}. Review and save the proposal below.`);
     navigate('groups');
     if (selected?.id !== target.id || members.length === 0) void select(target, false);
+  }
+
+  function handleSendOffer(chosen: SelectedOfferDraft) {
+    startProposal({ offer: chosen });
   }
 
   const consumePendingOffer = useCallback((nonce: string) => {
@@ -581,11 +591,26 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
         {!inviteOpen && error && <p className="error-text" role="alert">{error}</p>}
         {loadError && <p className="error-text" role="alert">{loadError} <button type="button" className="ghost-button" onClick={() => void reloadGroups()}>Try again</button></p>}
       <section aria-label="Discover" hidden={tab !== 'discover'}>
-        <DiscoveryPanel browseCatalog onDemoCatalog={setDemoCatalog}
+        {demoDiscoveryEnabled ? <DiscoveryPanel browseCatalog onDemoCatalog={setDemoCatalog}
           actionLabel={selected ? `Send to ${selected.name}` : 'Save offer & create group'}
           onSelectOffer={handleSendOffer}
           onSelectionChange={setSelectedOffer}
-          onOfferViewed={handleOfferViewed} />
+          onOfferViewed={handleOfferViewed} /> : (
+          <div className="prompt-card space-y-4">
+            <h2 className="editorial-heading">Plan a purchase</h2>
+            <div className="row-actions">
+              <button type="button" className="ink-button" onClick={() => startProposal({ startWithImport: true })}>Import a link</button>
+              <button type="button" className="ghost-button" onClick={() => startProposal({})}>Add purchase</button>
+            </div>
+            <div className="row-actions" role="group" aria-label="Quick add by category">
+              {purchaseCategories.map(category => (
+                <button type="button" key={category} className="ghost-button" onClick={() => startProposal({ requirements: category })}>
+                  {category}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
 
       <section aria-label="Account" hidden={tab !== 'account'}>
@@ -667,6 +692,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
     </div>
     {tab === 'discover' && (
       <DiscoverContextSidebar
+        demoDiscovery={demoDiscoveryEnabled}
         selectedGroup={selected ? { id: selected.id, name: selected.name } : null}
         memberIds={members.map(member => member.id)}
         memberCount={members.length}

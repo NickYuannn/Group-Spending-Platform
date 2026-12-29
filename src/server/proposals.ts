@@ -13,9 +13,11 @@ import { isFundingLockedStatus } from '../shared/sandbox.js';
 import { isProposalLockedStatus } from '../shared/checkout.js';
 import { DiscoveryService } from './discovery.js';
 import { resolveLocalOfferImagePath, type OfferSelection, type ProductOfferSnapshot } from '../shared/discovery.js';
+import { bookingOfferSourceName, cleanImportUrl, sameImportLocation } from '../shared/linkImport.js';
 
 type Draft = z.infer<typeof proposalDraftSchema>;
 type ResolvedNewOffer = { kind: 'insert'; offer: ProductOfferSnapshot } | { kind: 'existing'; id: string } | { kind: 'none' };
+const bookingConfirmationError = 'Confirm the full booking total before saving.';
 
 export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, baseURL: string, discovery = new DiscoveryService()) {
   async function actor(request: FastifyRequest) {
@@ -30,25 +32,81 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     const result = await pool.query('SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2', [groupId, userId]);
     return result.rowCount === 1;
   }
-  async function resolveIncomingOffer(selection: OfferSelection | null | undefined): Promise<{ ok: true; value: ResolvedNewOffer } | { ok: false; status: number; error: string }> {
+  async function resolveIncomingOffer(draft: Pick<Draft, 'offer' | 'totalCents' | 'productUrl'>, userId: string): Promise<{ ok: true; value: ResolvedNewOffer } | { ok: false; status: number; error: string }> {
+    const selection: OfferSelection | null | undefined = draft.offer;
+    if (selection?.source !== 'manual' && discovery.links.isBooking(draft.productUrl)) {
+      return { ok: false, status: 400, error: bookingConfirmationError };
+    }
     if (!selection) return { ok: true, value: { kind: 'none' } };
     if (selection.source === 'existing') return { ok: true, value: { kind: 'existing', id: selection.id } };
-    if (selection.source === 'manual') return { ok: true, value: { kind: 'insert', offer: { ...discovery.manual(selection.offer), externalId: null } } };
+    if (selection.source === 'manual') {
+      const offer = discovery.manual(selection.offer);
+      let booking = selection.bookingTotalConfirmed || discovery.links.isBooking(draft.productUrl) || discovery.links.isBooking(offer.url);
+      if (selection.importProof) {
+        const observation = discovery.links.verifyProof(selection.importProof, userId, offer.url);
+        if (!observation) return { ok: false, status: 400, error: 'Link import expired or changed. Import again or enter the offer manually.' };
+        booking ||= observation.kind === 'booking';
+        offer.observedAt = observation.observedAt;
+        offer.provenance.sourceUrl = observation.sourceUrl;
+        offer.provenance.sourceName = 'Link import · reviewed estimate';
+      }
+      if (booking) {
+        if (!selection.bookingTotalConfirmed || draft.totalCents !== offer.priceCents || cleanImportUrl(draft.productUrl ?? '')?.href !== offer.url) {
+          return { ok: false, status: 400, error: bookingConfirmationError };
+        }
+        offer.provenance.sourceName = bookingOfferSourceName;
+        offer.shipping = { status: 'unknown' };
+        offer.tax = { status: 'unknown' };
+      }
+      return { ok: true, value: { kind: 'insert', offer: { ...offer, externalId: null } } };
+    }
     const resolved = await discovery.resolveCatalogOffer(selection.offerId);
-    if (resolved.status === 'ok') return { ok: true, value: { kind: 'insert', offer: resolved.offer } };
+    if (resolved.status === 'ok') {
+      if (discovery.links.isBooking(resolved.offer.url)) return { ok: false, status: 400, error: bookingConfirmationError };
+      return { ok: true, value: { kind: 'insert', offer: resolved.offer } };
+    }
     if (resolved.status === 'not_found') return { ok: false, status: 400, error: 'Selected catalog offer is no longer available' };
     if (resolved.status === 'unconfigured') return { ok: false, status: 409, error: 'Product catalog is not configured' };
     if (resolved.status === 'invalid_amount') return { ok: false, status: 400, error: 'Catalog offer amount exceeds supported USD integer cents' };
     if (resolved.status === 'rate_limited') return { ok: false, status: 503, error: 'Product catalog is temporarily rate limited' };
     return { ok: false, status: 503, error: 'Product catalog is temporarily unavailable' };
   }
-  async function persistOffer(client: PoolClient, proposalId: string, userId: string, resolved: ResolvedNewOffer): Promise<{ offerId: string | null; productUrl?: string }> {
-    if (resolved.kind === 'none') return { offerId: null };
+  async function persistOffer(client: PoolClient, proposalId: string, userId: string, resolved: ResolvedNewOffer, draft: Draft, currentVersion?: number): Promise<{ offerId: string | null; productUrl?: string; error?: string }> {
+    let productUrl = draft.productUrl;
+    let existingId: string | null = null;
     if (resolved.kind === 'existing') {
-      const existing = await client.query('SELECT id, url FROM "product_offer" WHERE id = $1 AND "proposalId" = $2', [resolved.id, proposalId]);
-      if (!existing.rowCount) return { offerId: '' };
-      return { offerId: existing.rows[0].id as string, productUrl: existing.rows[0].url as string };
+      const existing = await client.query<{ id: string; url: string; sourceName: string; provenanceKind: string }>(
+        'SELECT id, url, "sourceName", "provenanceKind" FROM "product_offer" WHERE id = $1 AND "proposalId" = $2',
+        [resolved.id, proposalId],
+      );
+      const row = existing.rows[0];
+      if (!row) return { offerId: '', error: 'Invalid offer reference' };
+      if ((row.provenanceKind === 'manual' && row.sourceName === bookingOfferSourceName) || discovery.links.isBooking(row.url)) {
+        return { offerId: '', error: bookingConfirmationError };
+      }
+      productUrl = row.url;
+      existingId = row.id;
     }
+    if (resolved.kind === 'insert') productUrl = resolved.offer.url;
+    if (currentVersion !== undefined && productUrl) {
+      const previous = await client.query<{ url: string; sourceUrl: string; observedAt: Date }>(
+        `SELECT po.url, po."sourceUrl", po."observedAt" FROM "proposal_version" v
+         JOIN "product_offer" po ON po.id = v."offerId"
+         WHERE v."proposalId" = $1 AND v.version = $2 AND po."provenanceKind" = 'manual' AND po."sourceName" = $3`,
+        [proposalId, currentVersion, bookingOfferSourceName],
+      );
+      const observed = previous.rows[0];
+      if (observed && sameImportLocation(observed.url, productUrl)) {
+        if (resolved.kind !== 'insert' || resolved.offer.provenance.kind !== 'manual' || resolved.offer.provenance.sourceName !== bookingOfferSourceName) {
+          return { offerId: '', error: bookingConfirmationError };
+        }
+        if (draft.offer?.source === 'manual' && !draft.offer.importProof) {
+          resolved.offer.observedAt = observed.observedAt.toISOString();
+          resolved.offer.provenance.sourceUrl = observed.sourceUrl;
+        }
+      }
+    }
+    if (resolved.kind !== 'insert') return { offerId: existingId, ...(existingId && productUrl ? { productUrl } : {}) };
     const o = resolved.offer;
     const offerId = randomUUID();
     await client.query(
@@ -252,7 +310,7 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     if (!input.success) return reply.code(400).send({ error: 'Invalid proposal' });
     if (!await isGroupMember(params.data.id, userId)) return reply.code(404).send({ error: 'Not found' });
     if (input.data.offer?.source === 'existing') return reply.code(400).send({ error: 'Invalid offer reference' });
-    const resolvedOffer = await resolveIncomingOffer(input.data.offer);
+    const resolvedOffer = await resolveIncomingOffer(input.data, userId);
     if (!resolvedOffer.ok) return reply.code(resolvedOffer.status).send({ error: resolvedOffer.error });
     const client = await pool.connect();
     try {
@@ -261,7 +319,7 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       if (!await members(client, params.data.id, input.data.participantIds)) { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Participants must be group members' }); }
       const id = randomUUID();
       await client.query('INSERT INTO "proposal" (id, "groupId", "createdBy", "currentVersion") VALUES ($1,$2,$3,1)', [id, params.data.id, userId]);
-      const persisted = await persistOffer(client, id, userId, resolvedOffer.value);
+      const persisted = await persistOffer(client, id, userId, resolvedOffer.value, input.data);
       const draft: Draft = persisted.productUrl ? { ...input.data, productUrl: persisted.productUrl } : input.data;
       const versionId = await saveVersion(client, id, 1, userId, draft, persisted.offerId);
       await recordAnalyticsEvent(client, { eventName: 'proposal_created', mode: 'none', groupId: params.data.id, proposalId: id, versionId });
@@ -278,7 +336,7 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     if (!input.success) return reply.code(400).send({ error: 'Invalid proposal' });
     const access = await pool.query('SELECT p.id FROM "proposal" p JOIN "membership" m ON m."groupId" = p."groupId" AND m."userId" = $2 WHERE p.id = $1', [params.data.id, userId]);
     if (!access.rowCount) return reply.code(404).send({ error: 'Not found' });
-    const resolvedOffer = await resolveIncomingOffer(input.data.offer);
+    const resolvedOffer = await resolveIncomingOffer(input.data, userId);
     if (!resolvedOffer.ok) return reply.code(resolvedOffer.status).send({ error: resolvedOffer.error });
     const client = await pool.connect();
     try {
@@ -288,8 +346,8 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       const proposal = result.rows[0];
       if (proposal.status !== 'DRAFT' || proposal.currentVersion !== input.data.expectedVersion) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Proposal changed or is not a draft' }); }
       if (!await members(client, proposal.groupId, input.data.participantIds)) { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Participants must be group members' }); }
-      const persisted = await persistOffer(client, proposal.id, userId, resolvedOffer.value);
-      if (persisted.offerId === '') { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Invalid offer reference' }); }
+      const persisted = await persistOffer(client, proposal.id, userId, resolvedOffer.value, input.data, proposal.currentVersion);
+      if (persisted.error) { await client.query('ROLLBACK'); return reply.code(400).send({ error: persisted.error }); }
       const version = proposal.currentVersion + 1;
       const draft: Draft = persisted.productUrl ? { ...input.data, productUrl: persisted.productUrl } : input.data;
       await saveVersion(client, proposal.id, version, userId, draft, persisted.offerId);
@@ -312,9 +370,20 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       if (!result.rowCount || !await members(client, result.rows[0].groupId, [userId])) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       const proposal = result.rows[0];
       if (proposal.status !== 'DRAFT' || proposal.currentVersion !== input.data.expectedVersion) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Proposal changed or is not a draft' }); }
-      const current = await client.query('SELECT id, item, "budgetCents", requirements, "productUrl", "totalCents", "allocationMode", "offerId" FROM "proposal_version" WHERE "proposalId" = $1 AND version = $2', [proposal.id, proposal.currentVersion]);
+      const current = await client.query(
+        `SELECT v.id, v.item, v."budgetCents", v.requirements, v."productUrl", v."totalCents", v."allocationMode", v."offerId",
+                po."provenanceKind", po."sourceName", po."priceCents"
+         FROM "proposal_version" v LEFT JOIN "product_offer" po ON po.id = v."offerId"
+         WHERE v."proposalId" = $1 AND v.version = $2`,
+        [proposal.id, proposal.currentVersion],
+      );
       const row = current.rows[0];
       if (!row.productUrl || row.totalCents === null) { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Product link and total required for submission' }); }
+      const reviewedBooking = row.provenanceKind === 'manual' && row.sourceName === bookingOfferSourceName;
+      if ((reviewedBooking || discovery.links.isBooking(row.productUrl)) && (!reviewedBooking || row.priceCents !== row.totalCents)) {
+        await client.query('ROLLBACK');
+        return reply.code(400).send({ error: bookingConfirmationError });
+      }
       const participants = await client.query<{ participantId: string; userId: string | null; amountCents: number | null }>(
         'SELECT "participantId", "userId", "amountCents" FROM "proposal_participant" WHERE "versionId" = $1 ORDER BY "participantId" COLLATE "C"',
         [row.id],
@@ -352,7 +421,7 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     if (!input.success) return reply.code(400).send({ error: 'Invalid proposal' });
     const access = await pool.query('SELECT p.id FROM "proposal" p JOIN "membership" m ON m."groupId" = p."groupId" AND m."userId" = $2 WHERE p.id = $1', [params.data.id, userId]);
     if (!access.rowCount) return reply.code(404).send({ error: 'Not found' });
-    const resolvedOffer = await resolveIncomingOffer(input.data.offer);
+    const resolvedOffer = await resolveIncomingOffer(input.data, userId);
     if (!resolvedOffer.ok) return reply.code(resolvedOffer.status).send({ error: resolvedOffer.error });
     const client = await pool.connect();
     try {
@@ -378,8 +447,8 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
         return reply.code(409).send({ error: 'Cannot revise a mixed registered/guest proposal with registered-only participants; use guest management controls so guests are not removed silently.' });
       }
       if (!await members(client, proposal.groupId, input.data.participantIds)) { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Participants must be group members' }); }
-      const persisted = await persistOffer(client, proposal.id, userId, resolvedOffer.value);
-      if (persisted.offerId === '') { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Invalid offer reference' }); }
+      const persisted = await persistOffer(client, proposal.id, userId, resolvedOffer.value, input.data, proposal.currentVersion);
+      if (persisted.error) { await client.query('ROLLBACK'); return reply.code(400).send({ error: persisted.error }); }
       const version = proposal.currentVersion + 1;
       const draft: Draft = persisted.productUrl ? { ...input.data, productUrl: persisted.productUrl } : input.data;
       const versionId = await saveVersion(client, proposal.id, version, userId, draft, persisted.offerId);
