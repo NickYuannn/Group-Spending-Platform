@@ -14,20 +14,20 @@ const statuses: Record<PersonalHistoryEntry['status'], string> = {
 };
 
 const modes: Record<PersonalHistoryEntry['mode'], string> = {
-  reported: 'User-reported ? Unverified',
+  reported: 'User-reported · Unverified',
   planned: 'Planned purchase',
-  sandbox: 'Sandbox ? Simulated',
+  sandbox: 'Sandbox · Simulated',
   demo: 'Demo offer',
 };
 
 const payments: Record<NonNullable<PersonalHistoryEntry['paymentActivity']>, string> = {
-  reported: 'Participant reported a payment',
-  confirmed: 'Recipient confirmed a payment',
-  disputed: 'Recipient disputed a payment',
-  recipient_recorded: 'Recipient recorded a payment',
-  corrected: 'Recipient corrected a payment record',
-  refund_requested: 'Refund requested',
-  refunded: 'Recipient reported a refund',
+  reported: 'Participant reported a payment (not bank-verified)',
+  confirmed: 'Recipient confirmed a payment (not bank-verified)',
+  disputed: 'Recipient disputed a payment (not bank-verified)',
+  recipient_recorded: 'Recipient recorded a payment (not bank-verified)',
+  corrected: 'Recipient corrected a payment record (not bank-verified)',
+  refund_requested: 'Refund requested (not bank-verified)',
+  refunded: 'Recipient reported a refund (not bank-verified)',
 };
 
 const roles: Record<PersonalHistoryEntry['role'], string> = {
@@ -82,7 +82,7 @@ function HistoryResults({ filters }: { filters: string }) {
 
   return (
     <>
-      {busy && <p className="prompt-muted" role="status">Loading history?</p>}
+      {busy && <p className="prompt-muted" role="status">Loading history…</p>}
       {error && <div className="row-actions">
         <p className="error-text" role="alert">{error}</p>
         <button className="ghost-button" type="button" onClick={() => void load(next ?? undefined)}>Try again</button>
@@ -96,12 +96,12 @@ function HistoryResults({ filters }: { filters: string }) {
               <div className="min-w-0 break-words">
                 <p className="account-setting-title">{entry.item}</p>
                 <p className="prompt-muted">
-                  {entry.kind === 'purchase' ? 'Purchase' : 'Receipt expense'} ? {entry.groupName ?? 'Former group'} ? {entry.date}
+                  {entry.kind === 'purchase' ? 'Purchase' : 'Receipt expense'} · {entry.groupName ?? 'Former group'} · {entry.date}
                 </p>
                 {entry.merchant && entry.merchant !== entry.item && <p>{entry.merchant}</p>}
-                <p>{roles[entry.role]} ? {modes[entry.mode]}</p>
+                <p>{roles[entry.role]} · {modes[entry.mode]}</p>
                 <p>{entry.kind === 'receipt' && entry.status === 'completed' ? 'Receipt split confirmed' : statuses[entry.status]}</p>
-                {entry.paymentActivity && <p className="prompt-muted">Latest reimbursement activity ? {payments[entry.paymentActivity]}</p>}
+                {entry.paymentActivity && <p className="prompt-muted">Latest reimbursement activity · {payments[entry.paymentActivity]}</p>}
                 {detailUrl && <a className="account-link-title" href={detailUrl}>View {entry.kind} details for {entry.item}</a>}
               </div>
               <dl>
@@ -140,14 +140,14 @@ export function PersonalHistory({ groups }: { groups: readonly { id: string; nam
           <label className="min-w-0">Group <select name="group" className="w-full"><option value="">All groups</option>
             {groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
           </select></label>
-          <label>Activity type <select name="kind"><option value="">All activity</option>
+          <label className="min-w-0">Activity type <select name="kind" className="w-full"><option value="">All activity</option>
             <option value="purchase">Purchases</option><option value="receipt">Receipts</option>
           </select></label>
-          <label>Status <select name="status"><option value="">All statuses</option>
+          <label className="min-w-0">Status <select name="status" className="w-full"><option value="">All statuses</option>
             {Object.entries(statuses).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
           </select></label>
-          <label>From <input type="date" name="from" /></label>
-          <label>Through <input type="date" name="to" /></label>
+          <label className="min-w-0">From <input className="w-full" type="date" name="from" /></label>
+          <label className="min-w-0">Through <input className="w-full" type="date" name="to" /></label>
         </div>
         <div className="row-actions">
           <button className="ghost-button" type="submit">Apply filters</button>

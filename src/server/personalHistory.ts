@@ -51,8 +51,8 @@ export function registerPersonalHistory(app: FastifyInstance, auth: Auth, pool: 
                WHEN p.status = 'CHECKOUT_OPENED' THEN 'checkout'
                WHEN p.status IN ('APPROVED', 'AWAITING_FUNDING', 'READY_FOR_CHECKOUT', 'REFUND_PENDING') THEN 'approved'
                ELSE 'pending' END AS status,
-          (COALESCE(r."createdAt", v."createdAt") AT TIME ZONE 'UTC')::date AS day,
-          v.item, o.merchant, v."productUrl", o."provenanceKind",
+          COALESCE(r."purchasedOn", (COALESCE(r."createdAt", v."createdAt") AT TIME ZONE 'UTC')::date) AS day,
+          v.item, COALESCE(r.merchant, o.merchant) AS merchant, v."productUrl", o."provenanceKind",
           COALESCE(r.mode = 'sandbox' OR (p.mode = 'sandbox' AND p."currentVersion" = v.version) OR p."fundingVersionId" = v.id, false) AS simulated,
           r.id IS NOT NULL AS recorded,
           CASE WHEN v."buyerId" = $1 THEN 'buyer' WHEN p."createdBy" = $1 THEN 'organizer' ELSE 'participant' END AS role,
@@ -106,7 +106,8 @@ export function registerPersonalHistory(app: FastifyInstance, auth: Auth, pool: 
         SELECT p.*, g.name AS group_name, m."groupId" AS visible_group
         FROM personal p JOIN "group" g ON g.id = p."groupId"
         LEFT JOIN membership m ON m."groupId" = g.id AND m."userId" = $1
-        WHERE ($3::text IS NULL OR p.kind = $3) AND ($4::text IS NULL OR p.status = $4)
+        WHERE ($2::text IS NULL OR m."groupId" IS NOT NULL)
+          AND ($3::text IS NULL OR p.kind = $3) AND ($4::text IS NULL OR p.status = $4)
           AND ($5::date IS NULL OR p.day >= $5) AND ($6::date IS NULL OR p.day <= $6)
           AND ($7::text IS NULL OR strpos(lower(p.item), lower($7)) > 0
                OR strpos(lower(COALESCE(p.merchant, '')), lower($7)) > 0

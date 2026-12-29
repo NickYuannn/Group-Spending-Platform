@@ -62,6 +62,18 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   const inviteDialog = useRef<HTMLDialogElement>(null);
   const activeMain = useRef<HTMLElement>(null);
 
+  const clearHistoryTarget = useCallback(() => {
+    setHistoryTarget(null);
+    const query = new URLSearchParams(window.location.search);
+    if (query.has('historyId') || query.has('historyKind') || query.has('group')) {
+      query.delete('historyId');
+      query.delete('historyKind');
+      query.delete('group');
+      const search = query.size ? '?' + query.toString() : '';
+      window.history.replaceState(null, '', window.location.pathname + search + window.location.hash);
+    }
+  }, []);
+
   const navigate = useCallback((page: Tab) => {
     const hash = page === 'groups' ? window.location.hash : '';
     const query = new URLSearchParams(window.location.search);
@@ -535,7 +547,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
                       aria-current={selected?.id === group.id ? 'true' : undefined}
                       onClick={() => {
                         if (tab === 'groups' && selectedId.current === group.id) setGroupVisit(visit => visit + 1);
-                        setHistoryTarget(null);
+                        clearHistoryTarget();
                         void select(group);
                       }}
                     >
@@ -712,7 +724,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
                     onListChange={setGroupList}
                     listRetry={listRetry}
                     historyTarget={historyTarget?.groupId === selected.id ? historyTarget : null}
-                    onHistoryOpened={() => setHistoryTarget(null)}
+                    onHistoryOpened={clearHistoryTarget}
                   />
                 </div>
               )}

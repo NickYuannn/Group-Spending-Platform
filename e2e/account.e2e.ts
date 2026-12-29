@@ -99,6 +99,11 @@ test('personal account page shows the signed-in user, navigates, isolates users,
     await results.getByRole('link', { name: 'View receipt details for Alice market receipt' }).click();
     await expect(alice.getByRole('heading', { name: 'Alice market receipt' })).toBeVisible();
     await alice.getByRole('link', { name: 'Alice', exact: true }).click();
+    await expect(results).toContainText('Alice market receipt');
+    await alice.setViewportSize({ width: 390, height: 844 });
+    const populatedMobileOverflow = await alice.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+    expect(populatedMobileOverflow, 'populated mobile account history should not overflow horizontally').toBe(false);
+    await alice.setViewportSize({ width: 1280, height: 800 });
 
     // Bob only ever sees his own identity on his account page, never Alice's.
     await bob.getByRole('link', { name: 'Bob', exact: true }).click();

@@ -300,8 +300,8 @@ export function ReceiptExpensesPanel({ groupId, members, userId, active, history
   });
 
   useEffect(() => {
-    if (active && historyId && expenses.some(entry => entry.id === historyId)) openHistoryReceipt(historyId);
-  }, [active, expenses, historyId]);
+    if (active && historyId) openHistoryReceipt(historyId);
+  }, [active, historyId]);
 
   async function run(task: () => Promise<void>) {
     if (actionPending.current) return;
