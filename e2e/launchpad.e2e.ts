@@ -47,8 +47,12 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await expect(page.getByLabel('Item price ($)')).toHaveValue('39.99');
   await expect(page.getByLabel('Estimated total ($)')).toHaveValue('');
   await expect(field).toHaveValue(url);
-  await page.getByLabel('Shipping ($)').fill('0');
+  await page.getByLabel('Shipping ($)').fill('10');
   await page.getByLabel('Tax ($)').fill('0');
+  await expect(page.getByLabel('Estimated total ($)')).toHaveValue('49.99');
+  await page.getByLabel('Shipping ($)').fill('');
+  await expect(page.getByLabel('Estimated total ($)')).toHaveValue('');
+  await page.getByLabel('Shipping ($)').fill('0');
   await expect(page.getByLabel('Estimated total ($)')).toHaveValue('39.99');
   const secondResult = await service.import(secondUrl, user.id, 'client');
   await page.route('**/api/discovery/import', route => route.fulfill({ json: secondResult }), { times: 1 });

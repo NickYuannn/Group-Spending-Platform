@@ -57,6 +57,7 @@ export const reopenPriceChangeSchema = z
   .object({
     expectedVersion: expectedVersionSchema,
     newTotalCents: centsSchema,
+    bookingTotalConfirmed: z.literal(true).optional(),
     reason: z.string().trim().max(500).optional(),
     idempotencyKey: idempotencyKeySchema,
   })
@@ -88,6 +89,7 @@ export type CheckoutSummary = {
   mode: CheckoutMode | null;
   buyerId: string | null;
   approvedTotalCents: number | null;
+  isBooking?: boolean;
   merchantUrl: string | null;
   affiliateLink?: { url: string; disclosure: string } | null;
   isSimulated: boolean;

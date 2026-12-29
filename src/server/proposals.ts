@@ -55,6 +55,8 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
           return { ok: false, status: 400, error: bookingConfirmationError };
         }
         offer.provenance.sourceName = bookingOfferSourceName;
+        offer.shipping = { status: 'unknown' };
+        offer.tax = { status: 'unknown' };
       }
       return { ok: true, value: { kind: 'insert', offer: { ...offer, externalId: null } } };
     }

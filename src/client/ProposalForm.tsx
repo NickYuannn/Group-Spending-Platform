@@ -725,16 +725,19 @@ export function ProposalForm({
     setTaxText(nextTax);
     setSplitError('');
     const nextBreakdown = computeEstimatedTotalCents(nextPrice, nextShipping, nextTax);
-    if (importBusy || booking || (imported && (!nextShipping.trim() || !nextTax.trim()))) return;
+    const missingImportedCost = imported && [nextPrice, nextShipping, nextTax].some(value => !value.trim());
+    if (importBusy || booking || missingImportedCost) {
+      if (totalIsDerived.current) handleTotalChange('');
+      return;
+    }
+    if (imported && totalText.trim() && !totalIsDerived.current) return;
     if (nextBreakdown.valid && nextBreakdown.totalCents !== null) {
       const nextTotal = dollars(nextBreakdown.totalCents);
       totalIsDerived.current = true;
       setTotalText(nextTotal);
       syncCustomForTotal(nextTotal);
-    } else if (!nextBreakdown.hasAnyPart) {
-      totalIsDerived.current = false;
-      setTotalText('');
-      syncCustomForTotal('');
+    } else if (!nextBreakdown.hasAnyPart || totalIsDerived.current) {
+      handleTotalChange('');
     }
   }
 

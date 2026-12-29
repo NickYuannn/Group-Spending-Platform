@@ -15,6 +15,7 @@ import {
   type PurchaseRecordView,
 } from '../shared/checkout.js';
 import { isDemoMerchantUrl } from '../shared/discovery.js';
+import { bookingOfferSourceName } from '../shared/linkImport.js';
 import { idParamsSchema } from '../shared/contracts.js';
 import { deriveFundingSummary } from '../shared/sandbox.js';
 import { recordAnalyticsEvent } from './analytics.js';
@@ -49,6 +50,7 @@ type VersionRow = {
   buyerId: string | null;
   offerId: string | null;
   demoMerchant: boolean;
+  isBooking: boolean;
   shares: { userId: string | null; participantId: string; amountCents: number }[];
 };
 
@@ -136,7 +138,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
   async function loadCurrentVersion(client: PoolClient, proposalId: string, version: number): Promise<VersionRow | null> {
     const res = await client.query(
       `SELECT v.id, v.version, v.item, v."budgetCents", v.requirements, v."productUrl", v."totalCents", v."buyerId",
-              v."offerId", o."provenanceKind"
+              v."offerId", o."provenanceKind", o."sourceName"
        FROM "proposal_version" v
        LEFT JOIN "product_offer" o ON o.id = v."offerId"
        WHERE v."proposalId" = $1 AND v.version = $2`,
@@ -159,6 +161,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
       buyerId: row.buyerId as string | null,
       offerId: row.offerId as string | null,
       demoMerchant: isDemoMerchantUrl(row.productUrl, row.provenanceKind),
+      isBooking: row.provenanceKind === 'manual' && row.sourceName === bookingOfferSourceName,
       shares: participants.rows.map(p => ({ participantId: p.participantId, userId: p.userId, amountCents: p.amountCents ?? -1 })),
     };
   }
@@ -274,6 +277,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
       mode,
       buyerId: version.buyerId,
       approvedTotalCents: version.totalCents,
+      isBooking: version.isBooking,
       merchantUrl,
       affiliateLink: affiliate?.isAffiliate && affiliate.disclosureText
         ? { url: affiliate.url, disclosure: affiliate.disclosureText }
@@ -693,6 +697,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         userId,
         newTotalCents: input.data.newTotalCents,
         reason: input.data.reason ?? null,
+        ...(input.data.bookingTotalConfirmed ? { bookingTotalConfirmed: true } : {}),
       });
       const priorReopens = await client.query<{ actorId: string; versionId: string | null; details: string | null }>(
         `SELECT "actorId", "versionId", details FROM "audit_event"
@@ -745,12 +750,29 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         await client.query('ROLLBACK');
         return reply.code(400).send({ error: 'New total must differ from the current approved total' });
       }
+      if (version.isBooking && !input.data.bookingTotalConfirmed) {
+        await client.query('ROLLBACK');
+        return reply.code(400).send({ error: 'Confirm the full revised booking total before reopening checkout.' });
+      }
 
       const participantIds = version.shares.map(s => s.participantId);
       const userIdByPid = new Map(version.shares.map(s => [s.participantId, s.userId]));
       const nextShares = allocate(input.data.newTotalCents, participantIds, { mode: 'equal' });
       const nextVersion = proposal.currentVersion + 1;
       const nextVersionId = randomUUID();
+
+      let nextOfferId = version.offerId;
+      if (version.isBooking) {
+        nextOfferId = randomUUID();
+        await client.query(
+          `INSERT INTO "product_offer" (id, "proposalId", title, merchant, url, "priceCents", currency,
+             "shippingStatus", "taxStatus", "observedAt", "retrievedAt", "provenanceKind", "sourceName", "sourceUrl", verified, "createdBy")
+           SELECT $1, "proposalId", title, merchant, url, $2, currency, 'unknown', 'unknown',
+             "observedAt", "retrievedAt", "provenanceKind", "sourceName", "sourceUrl", false, $3
+           FROM "product_offer" WHERE id = $4 AND "proposalId" = $5`,
+          [nextOfferId, input.data.newTotalCents, userId, version.offerId, proposal.id],
+        );
+      }
 
       await client.query(
         `INSERT INTO "proposal_version" (id, "proposalId", version, item, "budgetCents", requirements, "productUrl", "totalCents", "allocationMode", "buyerId", "offerId", "createdBy")
@@ -765,7 +787,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
           version.productUrl,
           input.data.newTotalCents,
           version.buyerId,
-          version.offerId,
+          nextOfferId,
           userId,
         ],
       );
@@ -798,6 +820,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
           previousVersion: version.version,
           previousTotalCents: version.totalCents,
           newTotalCents: input.data.newTotalCents,
+          ...(version.isBooking ? { bookingTotalConfirmed: true } : {}),
           reason: input.data.reason ?? null,
         }),
       });

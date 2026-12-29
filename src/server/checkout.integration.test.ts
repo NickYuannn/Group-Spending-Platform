@@ -265,3 +265,33 @@ describe('manual merchant checkout and purchase confirmation (#13)', () => {
     expect(sConf.json()).toMatchObject({ mode: 'sandbox', status: 'PURCHASE_RECORDED', isSimulated: true, verifiedFunds: true });
   }, 15_000);
 });
+
+  it('requires confirmation of the changed booking total and creates a separate reviewed offer', async () => {
+    const url = 'https://booking.example/stays/cabin';
+    const booking = await createApprovedProposal(12, 10000, 3000, {
+      source: 'manual', bookingTotalConfirmed: true,
+      offer: { title: 'Cabin', merchant: 'Fixture inn', url, priceCents: 10000, currency: 'USD', shipping: { status: 'unknown' }, tax: { status: 'unknown' } },
+    }, url);
+    const open = await app.inject({
+      method: 'POST', url: booking.base + '/checkout/open', headers: booking.buyer.headers,
+      payload: { mode: 'pilot', expectedVersion: 3, idempotencyKey: randomUUID() },
+    });
+    expect(open.statusCode).toBe(200);
+    expect(open.json().isBooking).toBe(true);
+
+    const changed = { expectedVersion: 3, newTotalCents: 11001, idempotencyKey: randomUUID() };
+    const reopen = (payload: object) => app.inject({
+      method: 'POST', url: booking.base + '/checkout/reopen-price-change', headers: booking.buyer.headers, payload,
+    });
+    expect((await reopen(changed)).statusCode).toBe(400);
+    const confirmed = { ...changed, bookingTotalConfirmed: true };
+    expect((await reopen(confirmed)).json()).toMatchObject({ version: 4, status: 'NEGOTIATING', totalCents: 11001 });
+    expect((await reopen(confirmed)).json()).toMatchObject({ version: 4, replayed: true });
+    expect((await reopen(changed)).statusCode).toBe(409);
+
+    const versions = (await app.inject({ url: booking.base, headers: booking.buyer.headers })).json().versions;
+    expect(versions[2].offer.priceCents).toBe(10000);
+    expect(versions[3].offer.id).not.toBe(versions[2].offer.id);
+    expect(versions[3]).toMatchObject({ totalCents: 11001, offer: { priceCents: 11001, provenance: { sourceUrl: url, verified: false } }, approvals: [] });
+    expect(versions[3].allocation.shares.map((share: { amountCents: number }) => share.amountCents).sort()).toEqual([5500, 5501]);
+  });
