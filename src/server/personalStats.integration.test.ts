@@ -84,6 +84,18 @@ it('validates date range resolution and shared pending/disputed reimbursement ma
   expect(refunded.confirmedRemainingCents).toBe(1000);
   expect(refunded.selfReportedPendingCents).toBe(0);
   expect(refunded.disputedCents).toBe(0);
+
+  // Confirm partial -> report $5 -> dispute $5 -> refund $10: disputedCents must stay $5, not jump to $25!
+  const disputedThenRefunded = derivePendingAndDisputedCents(2500, [
+    { eventType: 'reported', direction: 'memo', amountCents: 1000, note: null, createdAt: '2026-10-10T00:00:00.000Z' },
+    { eventType: 'confirmed', direction: 'credit', amountCents: 1000, note: null, createdAt: '2026-10-11T00:00:00.000Z' },
+    { eventType: 'reported', direction: 'memo', amountCents: 500, note: null, createdAt: '2026-10-12T00:00:00.000Z' },
+    { eventType: 'disputed', direction: 'memo', amountCents: 500, note: 'Missing transfer', createdAt: '2026-10-13T00:00:00.000Z' },
+    { eventType: 'refunded', direction: 'debit', amountCents: 1000, note: 'Refunded prior payment', createdAt: '2026-10-14T00:00:00.000Z' },
+  ]);
+  expect(disputedThenRefunded.confirmedRemainingCents).toBe(2500);
+  expect(disputedThenRefunded.selfReportedPendingCents).toBe(0);
+  expect(disputedThenRefunded.disputedCents).toBe(500);
 });
 
 it('computes spending, reimbursements, mode isolation, date filtering, and former-member privacy accurately', async () => {
@@ -445,6 +457,29 @@ it('computes spending, reimbursements, mode isolation, date filtering, and forme
     participants: [alice, bob],
     buyer: alice,
   });
+
+  // Synthetic demo-merchant purchase record must never pollute reported spending or reimbursements.
+  const demoProposal = await createAndApprove({
+    item: 'Synthetic demo toaster',
+    totalCents: 5000,
+    participants: [alice, bob],
+    buyer: alice,
+    productUrl: 'https://northstar.example/toaster',
+  });
+  const demoV3 = await pool.query<{ id: string }>(
+    'SELECT id FROM "proposal_version" WHERE "proposalId" = $1 AND version = 3',
+    [demoProposal.id],
+  );
+  await pool.query(
+    `INSERT INTO "purchase_record" (
+       id, "proposalId", "versionId", mode, "buyerId", "idempotencyKey", "requestHash",
+       "approvedTotalCents", "finalTotalCents", currency, "merchantUrl", "receiptReference",
+       "isSimulated", "verifiedFunds", "recordedBy", "purchasedOn"
+     )
+     VALUES ($1, $2, $3, 'pilot', $4, $5, $6, 5000, 5000, 'USD', 'https://northstar.example/toaster', 'DEMO-REF', false, false, $4, '2026-11-10')`,
+    [randomUUID(), demoProposal.id, demoV3.rows[0].id, alice.id, randomUUID(), 'demo-hash'],
+  );
+  await pool.query('UPDATE "proposal" SET status = $2, mode = $3 WHERE id = $1', [demoProposal.id, 'PURCHASE_REPORTED', 'pilot']);
 
   // 5) Sandbox proposals: settled ($40 split $20 each), purchased unsettled ($20 split $10 each), awaiting funding ($30 split $15 each)
   const sandboxSettled = await createAndApprove({

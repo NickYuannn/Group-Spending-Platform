@@ -65,7 +65,7 @@ export function PersonalStats({ userId }: { userId: string }) {
   const [dateError, setDateError] = useState('');
 
   const [stats, setStats] = useState<PersonalStatsResponse | null>(null);
-  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [status, setStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('loading');
   const latest = useRef(createLatestOnly());
   const abortRef = useRef<AbortController | null>(null);
 
@@ -126,10 +126,16 @@ export function PersonalStats({ userId }: { userId: string }) {
   function selectPeriod(nextPeriod: PersonalStatsPeriod) {
     setDateError('');
     setPeriod(nextPeriod);
-    if (nextPeriod !== 'custom') {
-      setAppliedFrom('');
-      setAppliedTo('');
+    if (nextPeriod === 'custom') {
+      if (!appliedFrom && !appliedTo) {
+        abortRef.current?.abort();
+        latest.current.invalidate();
+        setStatus(prev => (prev === 'loading' ? (stats !== null ? 'ready' : 'idle') : prev));
+      }
+      return;
     }
+    setAppliedFrom('');
+    setAppliedTo('');
   }
 
   function applyCustomDates(event: FormEvent<HTMLFormElement>) {
@@ -222,6 +228,9 @@ export function PersonalStats({ userId }: { userId: string }) {
         )}
       </div>
 
+      {status === 'idle' && (
+        <p className="prompt-muted" role="status">Choose a start or end date and select Apply dates.</p>
+      )}
       {status === 'loading' && (
         <p className="prompt-muted" role="status">Loading spending summary…</p>
       )}

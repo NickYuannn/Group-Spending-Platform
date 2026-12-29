@@ -57,7 +57,6 @@ type LegacySettlementRow = {
   payerId: string | null;
   payerParticipantId: string | null;
   amountCents: number;
-  reference: string | null;
   createdBy: string | null;
   createdByParticipantId: string | null;
   createdAt: Date | string;
@@ -80,8 +79,6 @@ type SettlementEventRow = {
   direction: ReimbursementDirection;
   amountCents: number;
   method: ReimbursementMethod | null;
-  reference: string | null;
-  note: string | null;
   occurredAt: Date | string | null;
   actorUserId: string | null;
   actorParticipantId: string | null;
@@ -134,8 +131,8 @@ function mapEvent(row: SettlementEventRow): ReimbursementEventView {
     isSimulated: false,
     bankVerified: false,
     method: row.method,
-    reference: row.reference,
-    note: row.note,
+    reference: null,
+    note: null,
     occurredAt: toIso(row.occurredAt),
     actorUserId: row.actorUserId,
     actorParticipantId: row.actorParticipantId,
@@ -281,7 +278,10 @@ export function registerPersonalStats(app: FastifyInstance, auth: Auth, pool: Po
         || row.status === 'READY_FOR_CHECKOUT';
 
       if (hasPurchase && !excluded) {
-        const matchesMode = mode === 'sandbox' ? row.purchaseMode === 'sandbox' : row.purchaseMode === 'pilot';
+        const isDemo = isDemoMerchantUrl(row.productUrl, row.provenanceKind);
+        const matchesMode = mode === 'sandbox'
+          ? row.purchaseMode === 'sandbox'
+          : row.purchaseMode === 'pilot' && !isDemo;
         if (matchesMode) {
           recordSpendingItem({
             day: row.day!,
@@ -294,7 +294,7 @@ export function registerPersonalStats(app: FastifyInstance, auth: Auth, pool: Po
             kind: 'purchase',
           });
         }
-        if (mode === 'reported' && row.purchaseMode === 'pilot' && PILOT_REIMBURSEMENT_STATUSES.has(row.status)) {
+        if (mode === 'reported' && row.purchaseMode === 'pilot' && !isDemo && PILOT_REIMBURSEMENT_STATUSES.has(row.status)) {
           pilotReimbursementProposals.push(row);
         } else if (mode === 'sandbox' && row.purchaseMode === 'sandbox' && row.status === 'PURCHASE_RECORDED') {
           sandboxUnsettledProposals.push(row);
@@ -341,7 +341,7 @@ export function registerPersonalStats(app: FastifyInstance, auth: Auth, pool: Po
         const [legacyRes, eventRes] = await Promise.all([
           pool.query<LegacySettlementRow>(
             `SELECT id, "proposalId", "versionId", mode, status, "recipientId", "payerId",
-                    "payerParticipantId", "amountCents", reference, "createdBy",
+                    "payerParticipantId", "amountCents", "createdBy",
                     "createdByParticipantId", "createdAt"
              FROM "settlement"
              WHERE "versionId" = ANY($1::text[]) AND mode = 'pilot'
@@ -351,7 +351,7 @@ export function registerPersonalStats(app: FastifyInstance, auth: Auth, pool: Po
           pool.query<SettlementEventRow>(
             `SELECT id, seq, "subjectType", "subjectId", "proposalId", "versionId", "receiptVersion",
                     "settlementId", "recipientSnapshotId", "payerParticipantId", "recipientUserId",
-                    "eventType", attribution, direction, "amountCents", method, reference, note,
+                    "eventType", attribution, direction, "amountCents", method,
                     "occurredAt", "actorUserId", "actorParticipantId", "createdAt"
              FROM "settlement_event"
              WHERE "subjectType" = 'proposal' AND "versionId" = ANY($1::text[])
@@ -378,6 +378,7 @@ export function registerPersonalStats(app: FastifyInstance, auth: Auth, pool: Po
           const participants = participantsByVersion.get(prop.versionId) ?? [];
           const legacy = (legacyByVersion.get(prop.versionId) ?? []).map(s => ({
             ...s,
+            reference: null,
             amountCents: Number(s.amountCents),
             createdAt: toIso(s.createdAt)!,
           }));
@@ -468,7 +469,7 @@ export function registerPersonalStats(app: FastifyInstance, auth: Auth, pool: Po
           pool.query<SettlementEventRow>(
             `SELECT id, seq, "subjectType", "subjectId", "proposalId", "versionId", "receiptVersion",
                     "settlementId", "recipientSnapshotId", "payerParticipantId", "recipientUserId",
-                    "eventType", attribution, direction, "amountCents", method, reference, note,
+                    "eventType", attribution, direction, "amountCents", method,
                     "occurredAt", "actorUserId", "actorParticipantId", "createdAt"
              FROM "settlement_event"
              WHERE "subjectType" = 'receipt' AND "subjectId" = ANY($1::text[])

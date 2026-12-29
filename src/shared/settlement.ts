@@ -596,8 +596,6 @@ export function derivePendingAndDisputedCents(
         unreviewedCents = 0;
         break;
       case 'refunded':
-        lastDisputedCents = 0;
-        break;
       case 'corrected':
       case 'refund_requested':
         break;
