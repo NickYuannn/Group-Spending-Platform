@@ -79,6 +79,8 @@ Server-side authorization on every group and purchase operation; expiring revoca
 
 Tests: unit tests for cent allocation, negotiation, version invalidation, state transitions and funding arithmetic; integration tests for permissions, duplicate events, cancellation/refunds and concurrency; browser E2E tests for four distinct accounts through happy path and failed/changed-price paths. Test cross-group access denial and sandbox/pilot separation. CI should run lint, types and tests before merge.
 
+Personal history shows the viewer's latest eligible proposal or receipt revision across groups, their role and share, and the full group amount. Date, group, status and activity type filters use authenticated personal data. Former members retain their personally authorized history without seeing current group names, invitations, other participants' private data or current detail links. Personal history requires an active session. Account export, anonymization and retained shared records follow the planned #82 retention policy.
+
 ## 8. Validation and success criteria
 
 Recruit 10–20 roommate groups for an initial pilot. Proposed decision thresholds (not forecasts): at least 60% of created groups invite and onboard two or more members; at least 50% of activated groups create a proposal; at least 50% of submitted proposals receive unanimous approval; at least 30% of approved proposals report a real purchase; at least 30% of purchasing groups initiate another proposal within 30 days. Track denominators and cohort dates; small sample results are directional. Interview users about negotiation friction, deal quality and willingness to prefund. Sandbox completion does not count as a real purchase or evidence that people will deposit funds.

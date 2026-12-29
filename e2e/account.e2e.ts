@@ -12,9 +12,11 @@ async function register(browser: Browser, name: string, run: string) {
   await page.getByLabel('Password').fill('correct-horse-battery-staple');
   const response = page.waitForResponse(res => res.url().includes('/api/auth/sign-up/email'));
   await page.getByRole('button', { name: 'Create account', exact: true }).click();
-  expect((await response).status(), `registration for ${name}`).toBe(200);
+  const signup = await response;
+  expect(signup.status(), `registration for ${name}`).toBe(200);
+  const { user } = await signup.json();
   await expect(page.locator('header').getByText(name, { exact: true })).toBeVisible();
-  return { context, page, email };
+  return { context, page, email, id: user.id as string };
 }
 
 test('personal account page shows the signed-in user, navigates, isolates users, and denies signed-out access', async ({ browser }) => {
@@ -66,12 +68,46 @@ test('personal account page shows the signed-in user, navigates, isolates users,
     });
     expect(centred, 'account column should be centred on desktop').toBe(true);
 
+    const groupResponse = await aliceReg.context.request.post('/api/groups', { data: { name: 'Alice history group' } });
+    expect(groupResponse.status()).toBe(201);
+    const { id: groupId } = await groupResponse.json();
+    const proposal = await aliceReg.context.request.post(`/api/groups/${groupId}/proposals`, { data: {
+      item: 'Alice camping stove', requirements: '', budgetCents: 15000, totalCents: 10000,
+      productUrl: 'https://merchant.example/stove', participantIds: [aliceReg.id],
+    } });
+    expect(proposal.status()).toBe(201);
+    await alice.reload();
+    const results = alice.getByRole('list', { name: 'Personal history results' });
+    await expect(results).toContainText('Alice camping stove');
+    await expect(results).toContainText('Your proposed share');
+    await expect(results).toContainText('Full group total');
+    const filters = alice.getByRole('form', { name: 'Filter personal history' });
+    await filters.getByLabel('Activity type').selectOption('receipt');
+    await filters.getByRole('button', { name: 'Apply filters' }).click();
+    await expect(alice.getByText('No purchases or receipt expenses match these filters.')).toBeVisible();
+    await filters.getByRole('button', { name: 'Clear filters' }).click();
+    await results.getByRole('link', { name: 'View purchase details for Alice camping stove' }).click();
+    await expect(alice.getByRole('heading', { name: 'Alice camping stove' })).toBeVisible();
+    const receipt = await aliceReg.context.request.post(`/api/groups/${groupId}/receipt-expenses`, { data: {
+      merchant: 'Alice market receipt', purchasedOn: '2026-11-20', currency: 'USD', payerId: aliceReg.id,
+      participantIds: [aliceReg.id],
+      items: [{ description: 'Apples', quantity: 1, unitCents: 200, lineCents: 200, discountCents: 0 }],
+      discountCents: 0, taxCents: 0, feeCents: 0, tipCents: 0, totalCents: 200,
+    } });
+    expect(receipt.status()).toBe(201);
+    await alice.getByRole('link', { name: 'Alice', exact: true }).click();
+    await results.getByRole('link', { name: 'View receipt details for Alice market receipt' }).click();
+    await expect(alice.getByRole('heading', { name: 'Alice market receipt' })).toBeVisible();
+    await alice.getByRole('link', { name: 'Alice', exact: true }).click();
+
     // Bob only ever sees his own identity on his account page, never Alice's.
     await bob.getByRole('link', { name: 'Bob', exact: true }).click();
     await expect(bob.getByRole('heading', { name: 'Bob', exact: true })).toBeVisible();
     await expect(bob.getByText(bobReg.email, { exact: true })).toBeVisible();
     await expect(bob.getByText('Alice', { exact: true })).toHaveCount(0);
     await expect(bob.getByText(aliceReg.email, { exact: true })).toHaveCount(0);
+    await expect(bob.getByText('No purchases or receipt expenses match these filters.')).toBeVisible();
+    await expect(bob.getByText('Alice camping stove')).toHaveCount(0);
 
     // Signing out denies the account view: a direct visit to /account shows the sign-in screen, not account data.
     await accountRegion.getByRole('button', { name: 'Sign out' }).click();
