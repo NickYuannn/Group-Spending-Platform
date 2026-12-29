@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { Account, type AccountUser } from './Account.js';
+import { idParamsSchema } from '../shared/contracts.js';
 import {
   DiscoverContextSidebar,
   GroupsContextSidebar,
@@ -31,6 +32,17 @@ function currentPage(): Tab {
   return path === pages.groups ? 'groups' : path === pages.people ? 'people' : path === pages.account ? 'account' : 'discover';
 }
 
+function readHistoryTarget(): { groupId: string; id: string; kind: 'purchase' | 'receipt' } | null {
+  if (window.location.pathname !== pages.groups) return null;
+  const query = new URLSearchParams(window.location.search);
+  const group = idParamsSchema.safeParse({ id: query.get('group') });
+  const entry = idParamsSchema.safeParse({ id: query.get('historyId') });
+  const kind = query.get('historyKind');
+  return group.success && entry.success && (kind === 'purchase' || kind === 'receipt')
+    ? { groupId: group.data.id, id: entry.data.id, kind }
+    : null;
+}
+
 export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   user: AccountUser;
   onSignOut: () => void;
@@ -44,15 +56,36 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
 }) {
   const userId = user.id;
   const [tab, setTab] = useState<Tab>(currentPage);
+  const [historyTarget, setHistoryTarget] = useState(readHistoryTarget);
   const [demoCatalog, setDemoCatalog] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const inviteDialog = useRef<HTMLDialogElement>(null);
   const activeMain = useRef<HTMLElement>(null);
 
+  const clearHistoryTarget = useCallback(() => {
+    setHistoryTarget(null);
+    const query = new URLSearchParams(window.location.search);
+    if (query.has('historyId') || query.has('historyKind') || query.has('group')) {
+      query.delete('historyId');
+      query.delete('historyKind');
+      query.delete('group');
+      const search = query.size ? '?' + query.toString() : '';
+      window.history.replaceState(null, '', window.location.pathname + search + window.location.hash);
+    }
+  }, []);
+
   const navigate = useCallback((page: Tab) => {
     const hash = page === 'groups' ? window.location.hash : '';
-    if (window.location.pathname !== pages[page] || window.location.hash !== hash) {
-      window.history.pushState(null, '', pages[page] + window.location.search + hash);
+    const query = new URLSearchParams(window.location.search);
+    if (page !== 'groups' && query.has('historyId')) {
+      query.delete('historyId');
+      query.delete('historyKind');
+      query.delete('group');
+      setHistoryTarget(null);
+    }
+    const search = query.size ? '?' + query.toString() : '';
+    if (window.location.pathname !== pages[page] || window.location.hash !== hash || window.location.search !== search) {
+      window.history.pushState(null, '', pages[page] + search + hash);
     }
     if (!hash) setToken('');
     setTab(page);
@@ -153,6 +186,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
       const next = new URLSearchParams(window.location.hash.slice(1)).get('invite') ?? '';
       setToken(next);
       setTab(currentPage());
+      setHistoryTarget(readHistoryTarget());
       setInviteOpen(false);
     }
     window.addEventListener('hashchange', readInvitation);
@@ -228,11 +262,15 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   }, [userId]);
 
   useEffect(() => {
+    if (tab === 'groups' && historyTarget && selectedId.current !== historyTarget.groupId) {
+      const target = groups.find(group => group.id === historyTarget.groupId);
+      if (target) { void select(target, false); return; }
+    }
     if (selectedId.current || !groups.length) return;
     const previous = window.sessionStorage.getItem(`active-group:${userId}`);
     const initial = groups.find(group => group.id === previous) ?? groups[0];
     void select(initial, false);
-  }, [groups, select, userId]);
+  }, [groups, historyTarget, select, tab, userId]);
 
   useEffect(() => {
     const dialog = inviteDialog.current;
@@ -509,6 +547,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
                       aria-current={selected?.id === group.id ? 'true' : undefined}
                       onClick={() => {
                         if (tab === 'groups' && selectedId.current === group.id) setGroupVisit(visit => visit + 1);
+                        clearHistoryTarget();
                         void select(group);
                       }}
                     >
@@ -616,6 +655,8 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
       <section aria-label="Account" hidden={tab !== 'account'}>
         <Account
           user={user}
+          groups={groups}
+          active={tab === 'account'}
           busy={signingOut}
           onSignOut={onSignOut}
           onNavigate={(event, page) => follow(event, page)}
@@ -682,6 +723,8 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
                     onPendingOfferConsumed={consumePendingOffer}
                     onListChange={setGroupList}
                     listRetry={listRetry}
+                    historyTarget={historyTarget?.groupId === selected.id ? historyTarget : null}
+                    onHistoryOpened={clearHistoryTarget}
                   />
                 </div>
               )}

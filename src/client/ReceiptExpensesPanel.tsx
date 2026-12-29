@@ -1,5 +1,5 @@
 import { fileToBase64 } from './fileToBase64.js';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
 import { receiptDraftSchema, type ReceiptDraft } from '../shared/receiptExpenses.js';
 import type { OcrReceipt } from '../shared/receiptOcr.js';
 import type { ReceiptClaim } from '../shared/receiptClaims.js';
@@ -181,11 +181,13 @@ function formToDraft(form: DraftForm): ReceiptDraft {
   });
 }
 
-export function ReceiptExpensesPanel({ groupId, members, userId, active }: {
+export function ReceiptExpensesPanel({ groupId, members, userId, active, historyId, onHistoryOpened }: {
   groupId: string;
   members: Member[];
   userId: string;
   active: boolean;
+  historyId?: string | null;
+  onHistoryOpened?: () => void;
 }) {
   const [expenses, setExpenses] = useState<ReceiptSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -291,6 +293,15 @@ export function ReceiptExpensesPanel({ groupId, members, userId, active }: {
       if (selection.current === id) setError(cause instanceof Error ? cause.message : 'Could not load this receipt. Try again.');
     }
   }
+
+  const openHistoryReceipt = useEffectEvent((id: string) => {
+    onHistoryOpened?.();
+    void openReceipt(id);
+  });
+
+  useEffect(() => {
+    if (active && historyId) openHistoryReceipt(historyId);
+  }, [active, historyId]);
 
   async function run(task: () => Promise<void>) {
     if (actionPending.current) return;

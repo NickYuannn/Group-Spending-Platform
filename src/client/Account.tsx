@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { createLatestOnly } from './latest.js';
 import { formatDollars } from './OfferSummary.js';
 import { PayoutMethodsPanel } from './PayoutMethodsPanel.js';
+import { PersonalHistory } from './PersonalHistory.js';
 
 export type AccountUser = { id: string; name: string; email: string };
 
@@ -37,19 +38,17 @@ export function avatarTint(id: string): string {
   return AVATAR_TINTS[hash % AVATAR_TINTS.length];
 }
 
-/**
- * Personal account workspace: identity, sign-out and signposting to the user's
- * own activity. It deliberately shows no invented spending totals or balances;
- * purchase and spending detail live on the group views until dedicated personal
- * summaries land, so this page links there instead of restating numbers.
- */
 export function Account({
   user,
+  groups,
+  active,
   busy,
   onSignOut,
   onNavigate,
 }: {
   user: AccountUser;
+  groups: readonly { id: string; name: string }[];
+  active: boolean;
   busy: boolean;
   onSignOut: () => void;
   onNavigate: (event: MouseEvent<HTMLAnchorElement>, page: AccountDestination) => void;
@@ -105,7 +104,7 @@ export function Account({
           <li>
             <a className="account-link" href="/groups" onClick={event => onNavigate(event, 'groups')}>
               <span className="account-link-text">
-                <span className="account-link-title">Purchase history</span>
+                <span className="account-link-title">Purchase history by group</span>
                 <span className="account-link-note">Proposals and splits across your groups</span>
               </span>
               <span className="account-link-chevron" aria-hidden="true">&rsaquo;</span>
@@ -131,6 +130,8 @@ export function Account({
           </li>
         </ul>
       </div>
+
+      {active && <PersonalHistory groups={groups} />}
 
       <PayoutMethodsPanel userId={user.id} />
 

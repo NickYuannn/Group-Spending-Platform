@@ -1,5 +1,5 @@
 import { allocate } from '../shared/allocation.js';
-import { useEffect, useState, useRef, type FormEvent } from 'react';
+import { useEffect, useEffectEvent, useState, useRef, type FormEvent } from 'react';
 import { isDemoMerchantUrl } from '../shared/discovery.js';
 import type { OfferSelection, ProductOfferSnapshot } from '../shared/discovery.js';
 import { isProposalLockedStatus } from '../shared/checkout.js';
@@ -73,6 +73,8 @@ export function Purchases({
   onPendingOfferConsumed,
   onListChange,
   listRetry = 0,
+  historyTarget,
+  onHistoryOpened,
 }: {
   groupId: string;
   groupName?: string;
@@ -83,6 +85,8 @@ export function Purchases({
   onPendingOfferConsumed?: (nonce: string) => void;
   onListChange?: (snapshot: PurchaseListSnapshot) => void;
   listRetry?: number;
+  historyTarget?: { id: string; kind: 'purchase' | 'receipt' } | null;
+  onHistoryOpened?: () => void;
 }) {
   const [joinNotices, setJoinNotices] = useState<JoinNotice[]>([]);
   const [list, setList] = useState<PurchaseListItem[]>([]);
@@ -239,6 +243,21 @@ export function Purchases({
     await loadDetail(id);
   }
 
+  const openHistoryPurchase = useEffectEvent((id: string) => {
+    onHistoryOpened?.();
+    if (list.some(entry => entry.id === id)) {
+      void openPurchase(id).catch(() => setLoadError('Could not load this purchase.'));
+    } else {
+      setLoadError('This purchase is unavailable in the selected group.');
+    }
+  });
+
+  useEffect(() => {
+    if (active && !loading && !loadError && historyTarget?.kind === 'purchase') {
+      openHistoryPurchase(historyTarget.id);
+    }
+  }, [active, historyTarget, loading, loadError]);
+
   const formVisible = creating || editing;
   const viewKey = creating ? 'create' : editing ? 'edit' : detail?.proposal.id;
 
@@ -337,7 +356,9 @@ export function Purchases({
       </section>
     )}
 
-    {!viewKey && import.meta.env.VITE_RECEIPT_PILOT === 'true' && <ReceiptExpensesPanel key={groupId} groupId={groupId} members={members} userId={userId} active={active} />}
+    {!viewKey && import.meta.env.VITE_RECEIPT_PILOT === 'true' && <ReceiptExpensesPanel key={groupId}
+      groupId={groupId} members={members} userId={userId} active={active}
+      historyId={historyTarget?.kind === 'receipt' ? historyTarget.id : null} onHistoryOpened={onHistoryOpened} />}
 
     {viewKey && (
       <button type="button" className="proposals-back" disabled={busy} onClick={backToList}>
