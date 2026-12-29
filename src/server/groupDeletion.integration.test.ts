@@ -1,0 +1,567 @@
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildApp } from './app.js';
+import { createAuth } from './auth.js';
+import { GROUP_ARCHIVED_ERROR, checkProposalDeletable, checkReceiptDeletable } from './deletionGuards.js';
+
+const databaseURL = process.env.DATABASE_URL;
+if (!databaseURL) throw new Error('DATABASE_URL is required for group deletion integration tests');
+
+const pool = new pg.Pool({ connectionString: databaseURL });
+const baseURL = 'http://localhost:5173';
+const auth = createAuth(pool, { baseURL, secret: 'test-only-secret-123456789012345678901234567890' });
+const app = buildApp(auth, baseURL, pool);
+
+async function signup(index: number) {
+  const email = `group-del-${randomUUID()}@example.test`;
+  const result = await app.inject({
+    method: 'POST',
+    url: '/api/auth/sign-up/email',
+    remoteAddress: `198.51.100.${index + 1}`,
+    headers: { origin: baseURL },
+    payload: { email, name: `DelUser ${index}`, password: 'correct-horse-battery-staple' },
+  });
+  expect(result.statusCode).toBe(200);
+  const id = result.json().user.id as string;
+  const values = result.headers['set-cookie'];
+  const cookies = Array.isArray(values) ? values : [String(values ?? '')];
+  const cookie = cookies.find(item => item.includes('session_token='));
+  if (!cookie) throw new Error('Missing session cookie');
+  return { id, email, cookie: cookie.split(';')[0] };
+}
+
+function tokenFrom(link: string, param = 'invite') {
+  return new URLSearchParams(new URL(link).hash.slice(1)).get(param)!;
+}
+
+async function createGroup(cookie: string, name: string) {
+  const res = await app.inject({
+    method: 'POST',
+    url: '/api/groups',
+    headers: { cookie, origin: baseURL },
+    payload: { name },
+  });
+  expect(res.statusCode).toBe(201);
+  return res.json() as { id: string; name: string; ownerId: string; archivedAt: string | null };
+}
+
+async function addMember(ownerCookie: string, memberCookie: string, groupId: string) {
+  const inv = await app.inject({
+    method: 'POST',
+    url: `/api/groups/${groupId}/invitations`,
+    headers: { cookie: ownerCookie, origin: baseURL },
+  });
+  expect(inv.statusCode).toBe(201);
+  const accept = await app.inject({
+    method: 'POST',
+    url: '/api/invitations/accept',
+    headers: { cookie: memberCookie, origin: baseURL },
+    payload: { token: tokenFrom(inv.json().link) },
+  });
+  expect(accept.statusCode).toBe(200);
+}
+
+async function makeFriends(a: { id: string; email: string; cookie: string }, b: { id: string; email: string; cookie: string }) {
+  const req = await app.inject({
+    method: 'POST',
+    url: '/api/friends/requests',
+    headers: { cookie: a.cookie, origin: baseURL },
+    payload: { email: b.email },
+  });
+  expect(req.statusCode).toBe(202);
+  const list = await app.inject({ method: 'GET', url: '/api/friends', headers: { cookie: b.cookie } });
+  const incoming = (list.json().incoming as Array<{ id: string; userId: string }>).find(row => row.userId === a.id);
+  expect(incoming).toBeDefined();
+  const accept = await app.inject({
+    method: 'POST',
+    url: `/api/friends/requests/${incoming!.id}/accept`,
+    headers: { cookie: b.cookie, origin: baseURL },
+  });
+  expect(accept.statusCode).toBe(200);
+}
+
+function makeDraftReceipt(payerId: string, participantIds: string[]) {
+  return {
+    merchant: 'Corner Market',
+    purchasedOn: '2026-12-01',
+    currency: 'USD' as const,
+    payerId,
+    participantIds,
+    items: [{ description: 'Milk', quantity: 1, unitCents: 500, lineCents: 500, discountCents: 0 }],
+    discountCents: 0,
+    taxCents: 0,
+    feeCents: 0,
+    tipCents: 0,
+    totalCents: 500,
+  };
+}
+
+describe('group deletion and archiving (#53)', () => {
+  beforeAll(async () => { await app.ready(); });
+  afterAll(async () => {
+    // Disposable test database retains protected proposal/activity history rows.
+    await app.close();
+    await pool.end();
+  });
+
+  it('enforces auth (401), origin (403), owner-only (404), cache-control, and exact confirmName (400)', async () => {
+    const owner = await signup(0);
+    const member = await signup(1);
+    const stranger = await signup(2);
+    const grp = await createGroup(owner.cookie, 'Guard Group');
+    await addMember(owner.cookie, member.cookie, grp.id);
+
+    // Unauthenticated -> 401
+    expect((await app.inject({ method: 'GET', url: `/api/groups/${grp.id}/deletion-status` })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/archive` })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/restore` })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'DELETE', url: `/api/groups/${grp.id}`, payload: { confirmName: 'Guard Group' } })).statusCode).toBe(401);
+
+    // Untrusted origin -> 403
+    expect((await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/archive`, headers: { cookie: owner.cookie, origin: 'https://evil.invalid' } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/restore`, headers: { cookie: owner.cookie, origin: 'https://evil.invalid' } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'DELETE', url: `/api/groups/${grp.id}`, headers: { cookie: owner.cookie, origin: 'https://evil.invalid' }, payload: { confirmName: 'Guard Group' } })).statusCode).toBe(403);
+
+    // Non-owner member and stranger -> 404
+    for (const cookie of [member.cookie, stranger.cookie]) {
+      expect((await app.inject({ method: 'GET', url: `/api/groups/${grp.id}/deletion-status`, headers: { cookie } })).statusCode).toBe(404);
+      expect((await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/archive`, headers: { cookie, origin: baseURL } })).statusCode).toBe(404);
+      expect((await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/restore`, headers: { cookie, origin: baseURL } })).statusCode).toBe(404);
+      expect((await app.inject({ method: 'DELETE', url: `/api/groups/${grp.id}`, headers: { cookie, origin: baseURL }, payload: { confirmName: 'Guard Group' } })).statusCode).toBe(404);
+    }
+
+    // Cache-control: no-store
+    const statusRes = await app.inject({ method: 'GET', url: `/api/groups/${grp.id}/deletion-status`, headers: { cookie: owner.cookie } });
+    expect(statusRes.statusCode).toBe(200);
+    expect(statusRes.headers['cache-control']).toBe('no-store');
+    expect(statusRes.json().canDelete).toBe(true);
+
+    // Wrong or missing confirmName -> 400
+    expect((await app.inject({ method: 'DELETE', url: `/api/groups/${grp.id}`, headers: { cookie: owner.cookie, origin: baseURL } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'DELETE', url: `/api/groups/${grp.id}`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { confirmName: 'guard group' } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'DELETE', url: `/api/groups/${grp.id}`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { confirmName: ' Guard Group ' } })).statusCode).toBe(400);
+
+    // Exact match deletes empty group and preserves other accounts
+    const del = await app.inject({ method: 'DELETE', url: `/api/groups/${grp.id}`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { confirmName: 'Guard Group' } });
+    expect(del.statusCode).toBe(200);
+    expect(del.headers['cache-control']).toBe('no-store');
+    expect(del.json().deleted).toBe(true);
+    expect((await app.inject({ method: 'GET', url: `/api/groups/${grp.id}`, headers: { cookie: owner.cookie } })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: '/api/me', headers: { cookie: member.cookie } })).statusCode).toBe(200);
+  });
+
+  it('deletes an unused group with members, all invite types, draft proposals, draft receipts, and revokes guest tokens while preserving other groups', async () => {
+    const owner = await signup(3);
+    const member = await signup(4);
+    const friend = await signup(5);
+    await makeFriends(owner, friend);
+
+    const keepGroup = await createGroup(owner.cookie, 'Keep Group');
+    const delGroup = await createGroup(owner.cookie, 'Disposable Group');
+    await addMember(owner.cookie, member.cookie, delGroup.id);
+
+    // Create pending link invite, direct invite, and private invite + group guest member + failed attempt
+    const linkInv = await app.inject({ method: 'POST', url: `/api/groups/${delGroup.id}/invitations`, headers: { cookie: owner.cookie, origin: baseURL } });
+    expect(linkInv.statusCode).toBe(201);
+    const directInv = await app.inject({ method: 'POST', url: `/api/groups/${delGroup.id}/direct-invites`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { inviteeId: friend.id } });
+    expect(directInv.statusCode).toBe(201);
+    const privateInv = await app.inject({ method: 'POST', url: `/api/groups/${delGroup.id}/private-invites`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { mode: 'link_only', maxUses: 5 } });
+    expect(privateInv.statusCode).toBe(201);
+    const privateToken = tokenFrom(privateInv.json().link, 'group-guest');
+    const guestJoin = await app.inject({ method: 'POST', url: '/api/group-guest/join', headers: { origin: baseURL }, payload: { token: privateToken, displayName: 'Temp Guest' } });
+    expect(guestJoin.statusCode).toBe(200);
+    const guestCookie = String(guestJoin.headers['set-cookie']).split(';')[0];
+    expect((await app.inject({ method: 'GET', url: '/api/group-guest/session', headers: { cookie: guestCookie } })).statusCode).toBe(200);
+
+    // Create draft proposal with manual offer + guest invitation/session + preview link
+    const propRes = await app.inject({
+      method: 'POST',
+      url: `/api/groups/${delGroup.id}/proposals`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: {
+        item: 'Draft Lamp',
+        budgetCents: 4000,
+        requirements: 'Warm light',
+        productUrl: 'https://shop.example/lamp',
+        totalCents: 3000,
+        participantIds: [owner.id, member.id],
+        offer: {
+          source: 'manual',
+          offer: {
+            title: 'Lamp',
+            merchant: 'Example Shop',
+            url: 'https://shop.example/lamp',
+            priceCents: 3000,
+            currency: 'USD',
+            shipping: { status: 'unknown' },
+            tax: { status: 'unknown' },
+          },
+        },
+      },
+    });
+    expect(propRes.statusCode).toBe(201);
+    const proposalId = propRes.json().id as string;
+
+    // Seed draft proposal preview link + guest slot + session directly to verify FK-safe cleanup
+    const propGuestId = randomUUID();
+    const propGuestInvId = randomUUID();
+    await pool.query(
+      `INSERT INTO "transaction_participant" (id, "subjectType", "subjectId", kind, "userId", "displayName", status, "createdBy")
+       VALUES ($1, 'proposal', $2, 'guest', NULL, 'Prop Guest', 'active', $3)`,
+      [propGuestId, proposalId, owner.id],
+    );
+    await pool.query(
+      `INSERT INTO "guest_invitation" (id, "participantId", "subjectType", "subjectId", "tokenHash", purpose, "createdBy", "expiresAt", "redeemedAt")
+       VALUES ($1, $2, 'proposal', $3, $4, 'initial', $5, clock_timestamp() + INTERVAL '1 hour', clock_timestamp())`,
+      [propGuestInvId, propGuestId, proposalId, `hash-${randomUUID()}`, owner.id],
+    );
+    await pool.query(
+      `INSERT INTO "guest_session" (id, "participantId", "subjectType", "subjectId", "invitationId", "tokenHash", "expiresAt")
+       VALUES ($1, $2, 'proposal', $3, $4, $5, clock_timestamp() + INTERVAL '1 hour')`,
+      [randomUUID(), propGuestId, proposalId, propGuestInvId, `sess-${randomUUID()}`],
+    );
+    await pool.query(
+      `INSERT INTO "transaction_preview_link" (id, "subjectType", "subjectId", "tokenHash", "createdBy", "expiresAt")
+       VALUES ($1, 'proposal', $2, $3, $4, clock_timestamp() + INTERVAL '1 hour')`,
+      [randomUUID(), proposalId, `prev-${randomUUID()}`, owner.id],
+    );
+
+    // Create unconfirmed draft receipt
+    const receiptRes = await app.inject({
+      method: 'POST',
+      url: `/api/groups/${delGroup.id}/receipt-expenses`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: makeDraftReceipt(owner.id, [owner.id, member.id]),
+    });
+    expect(receiptRes.statusCode).toBe(201);
+    const receiptId = receiptRes.json().id as string;
+
+    expect((await checkProposalDeletable(pool, proposalId)).canDelete).toBe(true);
+    expect((await checkReceiptDeletable(pool, receiptId)).canDelete).toBe(true);
+
+    const statusRes = await app.inject({ method: 'GET', url: `/api/groups/${delGroup.id}/deletion-status`, headers: { cookie: owner.cookie } });
+    expect(statusRes.statusCode).toBe(200);
+    const status = statusRes.json();
+    expect(status.canDelete).toBe(true);
+    expect(status.counts).toMatchObject({
+      members: 2,
+      pendingLinkInvites: 1,
+      pendingDirectInvites: 1,
+      pendingPrivateInvites: 1,
+      pendingInvites: 3,
+      groupGuestMembers: 1,
+      draftProposals: 1,
+      draftReceipts: 1,
+      protectedProposals: 0,
+      protectedReceipts: 0,
+      outstandingCents: 0,
+    });
+
+    // Delete the group
+    const delRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/groups/${delGroup.id}`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { confirmName: 'Disposable Group' },
+    });
+    expect(delRes.statusCode).toBe(200);
+    expect(delRes.json().deleted).toBe(true);
+
+    // Group guest token is revoked immediately (401)
+    expect((await app.inject({ method: 'GET', url: '/api/group-guest/session', headers: { cookie: guestCookie } })).statusCode).toBe(401);
+
+    // Detached analytics_event survived with NULL groupId/proposalId
+    const analytics = await pool.query<{ groupId: string | null; proposalId: string | null }>(
+      'SELECT "groupId", "proposalId" FROM "analytics_event" WHERE "eventKey" = $1',
+      [`proposal_created:none:${proposalId}`],
+    );
+    expect(analytics.rows[0]).toEqual({ groupId: null, proposalId: null });
+
+    // Other group is untouched
+    expect((await app.inject({ method: 'GET', url: `/api/groups/${keepGroup.id}`, headers: { cookie: owner.cookie } })).statusCode).toBe(200);
+  });
+
+  it('blocks deletion (409) for approved-unpaid proposals, confirmed receipts, and stale eligibility', async () => {
+    const owner = await signup(6);
+    const member = await signup(7);
+
+    // 1. Stale eligibility -> submitted proposal -> approved-but-unpaid proposal
+    const propGroup = await createGroup(owner.cookie, 'Protected Proposal Group');
+    await addMember(owner.cookie, member.cookie, propGroup.id);
+    const draft = await app.inject({
+      method: 'POST',
+      url: `/api/groups/${propGroup.id}/proposals`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: {
+        item: 'Microwave',
+        budgetCents: 12000,
+        requirements: 'Compact',
+        productUrl: 'https://shop.example/microwave',
+        totalCents: 10000,
+        participantIds: [owner.id, member.id],
+      },
+    });
+    const proposalId = draft.json().id as string;
+
+    // Initially eligible (stale snapshot)
+    const before = await app.inject({ method: 'GET', url: `/api/groups/${propGroup.id}/deletion-status`, headers: { cookie: owner.cookie } });
+    expect(before.json().canDelete).toBe(true);
+
+    // Submit proposal -> now protected
+    const submitted = await app.inject({
+      method: 'POST',
+      url: `/api/proposals/${proposalId}/submit`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { expectedVersion: 1 },
+    });
+    expect(submitted.statusCode).toBe(200);
+
+    // Delete with stale UI expectation fails with 409 and returns fresh status
+    const staleDel = await app.inject({
+      method: 'DELETE',
+      url: `/api/groups/${propGroup.id}`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { confirmName: 'Protected Proposal Group' },
+    });
+    expect(staleDel.statusCode).toBe(409);
+    expect(staleDel.json().status.canDelete).toBe(false);
+    expect(staleDel.json().status.counts.protectedProposals).toBe(1);
+
+    // Revise with buyer & approve both -> approved but unpaid -> still 409 with outstandingCents = 5000
+    const revised = await app.inject({
+      method: 'PUT',
+      url: `/api/proposals/${proposalId}/revision`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: {
+        expectedVersion: 2,
+        item: 'Microwave',
+        budgetCents: 12000,
+        requirements: 'Compact',
+        productUrl: 'https://shop.example/microwave',
+        totalCents: 10000,
+        participantIds: [owner.id, member.id],
+        buyerId: owner.id,
+        allocation: { mode: 'equal' },
+      },
+    });
+    expect(revised.statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/approve`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 3 } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/approve`, headers: { cookie: member.cookie, origin: baseURL }, payload: { expectedVersion: 3 } })).statusCode).toBe(200);
+
+    const approvedStatus = await app.inject({ method: 'GET', url: `/api/groups/${propGroup.id}/deletion-status`, headers: { cookie: owner.cookie } });
+    expect(approvedStatus.json().canDelete).toBe(false);
+    expect(approvedStatus.json().counts.outstandingCents).toBe(5000);
+
+    // 2. Confirmed receipt blocks deletion with 409 and counts outstandingCents
+    const rcptGroup = await createGroup(owner.cookie, 'Protected Receipt Group');
+    await addMember(owner.cookie, member.cookie, rcptGroup.id);
+    const receiptRes = await app.inject({
+      method: 'POST',
+      url: `/api/groups/${rcptGroup.id}/receipt-expenses`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: makeDraftReceipt(owner.id, [owner.id, member.id]),
+    });
+    expect(receiptRes.statusCode).toBe(201);
+    const receiptId = receiptRes.json().id as string;
+    const claimId = randomUUID();
+    expect((await app.inject({
+      method: 'POST',
+      url: `/api/receipt-expenses/${receiptId}/claims`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { action: 'claim', expectedVersion: 1, claimId, lineIndex: 0, quantity: 1, shareWith: [member.id] },
+    })).statusCode).toBe(200);
+    expect((await app.inject({
+      method: 'POST',
+      url: `/api/receipt-expenses/${receiptId}/claims`,
+      headers: { cookie: member.cookie, origin: baseURL },
+      payload: { action: 'accept', expectedVersion: 2, claimId },
+    })).statusCode).toBe(200);
+    const preview = await app.inject({
+      method: 'POST',
+      url: `/api/receipt-expenses/${receiptId}/split-preview`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { expectedVersion: 3 },
+    });
+    expect(preview.statusCode).toBe(200);
+    const splitKey = preview.json().splitKey as string;
+    expect(splitKey).toMatch(/^[0-9a-f]{64}$/);
+    expect((await app.inject({
+      method: 'POST',
+      url: `/api/receipt-expenses/${receiptId}/confirm`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { expectedVersion: 3, splitKey, acceptPayerRole: true },
+    })).statusCode).toBe(200);
+    expect((await app.inject({
+      method: 'POST',
+      url: `/api/receipt-expenses/${receiptId}/confirm`,
+      headers: { cookie: member.cookie, origin: baseURL },
+      payload: { expectedVersion: 3, splitKey, acceptPayerRole: false },
+    })).statusCode).toBe(200);
+
+    const rcptStatus = await app.inject({ method: 'GET', url: `/api/groups/${rcptGroup.id}/deletion-status`, headers: { cookie: owner.cookie } });
+    expect(rcptStatus.json().canDelete).toBe(false);
+    expect(rcptStatus.json().counts.protectedReceipts).toBe(1);
+    expect(rcptStatus.json().counts.outstandingCents).toBe(250);
+    expect((await app.inject({
+      method: 'DELETE',
+      url: `/api/groups/${rcptGroup.id}`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { confirmName: 'Protected Receipt Group' },
+    })).statusCode).toBe(409);
+
+    // 3. Report reimbursement on archived group still succeeds, preserving obligations
+    expect((await app.inject({ method: 'POST', url: `/api/groups/${rcptGroup.id}/archive`, headers: { cookie: owner.cookie, origin: baseURL } })).statusCode).toBe(200);
+    const report = await app.inject({
+      method: 'POST',
+      url: `/api/receipt-expenses/${receiptId}/reimbursements`,
+      headers: { cookie: member.cookie, origin: baseURL },
+      payload: {
+        action: 'report',
+        expectedVersion: 3,
+        amountCents: 250,
+        method: 'venmo',
+        idempotencyKey: `rep-${randomUUID()}`,
+      },
+    });
+    expect(report.statusCode).toBe(201);
+  });
+
+  it('archives/restores idempotently, blocks new activity/invites, and preserves expired/revoked invites', async () => {
+    const owner = await signup(8);
+    const member = await signup(9);
+    const friend = await signup(10);
+    const newcomer = await signup(11);
+    await makeFriends(owner, friend);
+
+    const grp = await createGroup(owner.cookie, 'Archive Me');
+    await addMember(owner.cookie, member.cookie, grp.id);
+
+    // Create active invites BEFORE archiving, plus one revoked invite
+    const activeLink = await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/invitations`, headers: { cookie: owner.cookie, origin: baseURL } });
+    const revokedLink = await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/invitations`, headers: { cookie: owner.cookie, origin: baseURL } });
+    expect((await app.inject({ method: 'DELETE', url: `/api/groups/${grp.id}/invitations/${revokedLink.json().id}`, headers: { cookie: owner.cookie, origin: baseURL } })).statusCode).toBe(204);
+    const direct = await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/direct-invites`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { inviteeId: friend.id } });
+    const priv = await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/private-invites`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { mode: 'approval_required' } });
+    const privToken = tokenFrom(priv.json().link, 'group-guest');
+    const pendingGuest = await app.inject({ method: 'POST', url: '/api/group-guest/join', headers: { origin: baseURL }, payload: { token: privToken, displayName: 'Waiting Guest' } });
+    expect(pendingGuest.statusCode).toBe(200);
+    const guestList = await app.inject({ method: 'GET', url: `/api/groups/${grp.id}/guest-members`, headers: { cookie: owner.cookie } });
+    const guestMemberId = guestList.json().guestMembers[0].id as string;
+
+    // Archive is idempotent
+    const arch1 = await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/archive`, headers: { cookie: owner.cookie, origin: baseURL } });
+    expect(arch1.statusCode).toBe(200);
+    const arch2 = await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/archive`, headers: { cookie: owner.cookie, origin: baseURL } });
+    expect(arch2.statusCode).toBe(200);
+    expect(arch2.json().archivedAt).toBe(arch1.json().archivedAt);
+
+    // Default listing hides archived; includeArchived=true shows it
+    expect((await app.inject({ method: 'GET', url: '/api/groups', headers: { cookie: member.cookie } })).json().groups).toHaveLength(0);
+    const withArchived = (await app.inject({ method: 'GET', url: '/api/groups?includeArchived=true', headers: { cookie: member.cookie } })).json().groups;
+    expect(withArchived).toHaveLength(1);
+    expect(withArchived[0].archivedAt).toBeTruthy();
+
+    // All new mutations & admissions return 409
+    const blocked = [
+      await app.inject({
+        method: 'POST', url: `/api/groups/${grp.id}/proposals`, headers: { cookie: owner.cookie, origin: baseURL },
+        payload: { item: 'Blocked', budgetCents: 1000, requirements: '', productUrl: null, totalCents: null, participantIds: [owner.id] },
+      }),
+      await app.inject({
+        method: 'POST', url: `/api/groups/${grp.id}/receipt-expenses`, headers: { cookie: owner.cookie, origin: baseURL },
+        payload: makeDraftReceipt(owner.id, [owner.id]),
+      }),
+      await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/invitations`, headers: { cookie: owner.cookie, origin: baseURL } }),
+      await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/direct-invites`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { inviteeId: friend.id } }),
+      await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/private-invites`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { mode: 'link_only' } }),
+      await app.inject({ method: 'POST', url: '/api/invitations/preview', headers: { cookie: newcomer.cookie, origin: baseURL }, payload: { token: tokenFrom(activeLink.json().link) } }),
+      await app.inject({ method: 'POST', url: '/api/invitations/accept', headers: { cookie: newcomer.cookie, origin: baseURL }, payload: { token: tokenFrom(activeLink.json().link) } }),
+      await app.inject({ method: 'POST', url: `/api/group-invites/${direct.json().id}/respond`, headers: { cookie: friend.cookie, origin: baseURL }, payload: { action: 'accept' } }),
+      await app.inject({ method: 'POST', url: '/api/group-guest/preview', headers: { origin: baseURL }, payload: { token: privToken } }),
+      await app.inject({ method: 'POST', url: '/api/group-guest/join', headers: { origin: baseURL }, payload: { token: privToken, displayName: 'Late Guest' } }),
+      await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/guest-members/${guestMemberId}/approve`, headers: { cookie: owner.cookie, origin: baseURL } }),
+    ];
+    for (const res of blocked) {
+      expect(res.statusCode).toBe(409);
+      expect(res.json().error).toBe(GROUP_ARCHIVED_ERROR);
+    }
+
+    // Existing member can still read group details & lists
+    expect((await app.inject({ method: 'GET', url: `/api/groups/${grp.id}`, headers: { cookie: member.cookie } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: `/api/groups/${grp.id}/proposals`, headers: { cookie: member.cookie } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: `/api/groups/${grp.id}/receipt-expenses`, headers: { cookie: member.cookie } })).statusCode).toBe(200);
+
+    // Restore clears archivedAt, re-enables proposals, and keeps revoked invites revoked
+    const restored = await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/restore`, headers: { cookie: owner.cookie, origin: baseURL } });
+    expect(restored.statusCode).toBe(200);
+    expect(restored.json().archivedAt).toBeNull();
+    expect((await app.inject({ method: 'POST', url: '/api/invitations/accept', headers: { cookie: newcomer.cookie, origin: baseURL }, payload: { token: tokenFrom(revokedLink.json().link) } })).statusCode).toBe(409);
+    expect((await app.inject({
+      method: 'POST', url: `/api/groups/${grp.id}/proposals`, headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { item: 'Allowed again', budgetCents: 1000, requirements: '', productUrl: null, totalCents: null, participantIds: [owner.id] },
+    })).statusCode).toBe(201);
+  });
+
+  it('serializes concurrent proposal submission and deletion so no protected record is erased', async () => {
+    const owner = await signup(12);
+    const grp = await createGroup(owner.cookie, 'Race Group');
+    const draft = await app.inject({
+      method: 'POST',
+      url: `/api/groups/${grp.id}/proposals`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: {
+        item: 'Race Item',
+        budgetCents: 5000,
+        requirements: '',
+        productUrl: 'https://shop.example/race',
+        totalCents: 2500,
+        participantIds: [owner.id],
+      },
+    });
+    const proposalId = draft.json().id as string;
+
+    const [submitRes, deleteRes] = await Promise.all([
+      app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/submit`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 1 } }),
+      app.inject({ method: 'DELETE', url: `/api/groups/${grp.id}`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { confirmName: 'Race Group' } }),
+    ]);
+
+    const outcomes = [submitRes.statusCode, deleteRes.statusCode].sort();
+    expect([[200, 409], [404, 200]].some(pair => pair[0] === outcomes[0] && pair[1] === outcomes[1]) || (submitRes.statusCode === 200 && deleteRes.statusCode === 409) || (submitRes.statusCode === 404 && deleteRes.statusCode === 200)).toBe(true);
+
+    const groupRow = await pool.query('SELECT id FROM "group" WHERE id = $1', [grp.id]);
+    const propRow = await pool.query('SELECT status FROM "proposal" WHERE id = $1', [proposalId]);
+    if (deleteRes.statusCode === 200) {
+      expect(groupRow.rowCount).toBe(0);
+      expect(propRow.rowCount).toBe(0);
+    } else {
+      expect(groupRow.rowCount).toBe(1);
+      expect(propRow.rows[0]?.status).toBe('NEGOTIATING');
+    }
+  });
+
+  it('blocks a proposal waiting on a group lock when the group is archived before commit', async () => {
+    const owner = await signup(13);
+    const grp = await createGroup(owner.cookie, 'Archive Lock Race');
+    const locker = await pool.connect();
+    try {
+      await locker.query('BEGIN');
+      await locker.query('SELECT id FROM "group" WHERE id = $1 FOR UPDATE', [grp.id]);
+      const pendingProposal = app.inject({
+        method: 'POST',
+        url: `/api/groups/${grp.id}/proposals`,
+        headers: { cookie: owner.cookie, origin: baseURL },
+        payload: { item: 'Late Proposal', budgetCents: 1000, requirements: '', productUrl: null, totalCents: null, participantIds: [owner.id] },
+      });
+      await new Promise(resolve => setTimeout(resolve, 250));
+      await locker.query('UPDATE "group" SET "archivedAt" = clock_timestamp() WHERE id = $1', [grp.id]);
+      await locker.query('COMMIT');
+      const result = await pendingProposal;
+      expect(result.statusCode).toBe(409);
+      expect(result.json().error).toBe(GROUP_ARCHIVED_ERROR);
+    } finally {
+      await locker.query('ROLLBACK');
+      locker.release();
+    }
+  });
+});

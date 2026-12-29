@@ -410,7 +410,7 @@ export function GroupsContextSidebar({
   onJumpToProposals,
   onBrowseDiscover,
 }: {
-  group: { id: string; name: string; ownerId: string } | null;
+  group: { id: string; name: string; ownerId: string; archivedAt?: string | null } | null;
   userId: string;
   members: readonly { id: string; name: string }[];
   proposals: readonly PurchaseDashboardItem[];
@@ -424,6 +424,7 @@ export function GroupsContextSidebar({
   onBrowseDiscover: () => void;
 }) {
   const isOwner = group?.ownerId === userId;
+  const isArchived = Boolean(group?.archivedAt);
   const summary = group && !loading && !error ? summarizeGroupLifecycle(proposals, userId) : null;
   const badge = summary ? summary.rows.filter(row => row.id === 'needs_attention')[0]?.count : undefined;
 
@@ -440,12 +441,15 @@ export function GroupsContextSidebar({
         <>
           <section className="context-section" aria-label="Selected group">
             <h3 className="context-section-title">Selected group</h3>
-            <p className="context-strong context-group-name">{group.name}</p>
+            <div className="group-title-row">
+              <p className="context-strong context-group-name">{group.name}</p>
+              {isArchived && <span className="group-archived-pill">Archived</span>}
+            </div>
             <div className="context-actions">
               <button type="button" className="ghost-button context-compact-button" onClick={onJumpToProposals}>
                 View proposals
               </button>
-              {isOwner && (
+              {isOwner && !isArchived && (
                 <button type="button" className="ghost-button context-compact-button" onClick={onOpenInvite}>
                   Invite member
                 </button>

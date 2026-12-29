@@ -24,6 +24,7 @@ import {
   type PrivateGroupInviteMode,
 } from '../shared/groupInvites.js';
 import type { Auth } from './auth.js';
+import { assertGroupActive, GROUP_ARCHIVED_ERROR, lockGroup } from './deletionGuards.js';
 
 const GENERIC_UNAVAILABLE_ERROR = 'Unable to join with this invite link.';
 const GENERIC_THROTTLED_ERROR = 'Too many attempts. Please try again later.';
@@ -189,34 +190,57 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
     const codeHash = joinCode !== null && codeSalt !== null ? hashGroupJoinCode(codeSalt, joinCode) : null;
     const id = randomUUID();
 
-    const res = await pool.query<{
-      id: string;
-      createdAt: Date | string;
-      expiresAt: Date | string;
-    }>(
-      `WITH now_ts AS (SELECT clock_timestamp() AS now)
-       INSERT INTO "private_group_invite" (
-         id, "groupId", "tokenHash", mode, "codeHash", "codeSalt", "maxUses", "useCount", "createdBy", "createdAt", "expiresAt"
-       )
-       SELECT $1, $2, $3, $4, $5, $6, $7, 0, $8, now_ts.now, now_ts.now + ($9::integer * INTERVAL '1 hour')
-       FROM now_ts
-       RETURNING id, "createdAt", "expiresAt"`,
-      [id, params.data.id, tokenHash, mode, codeHash, codeSalt, maxUses, userId, ttlHours],
-    );
-
-    const row = res.rows[0];
-    return reply.code(201).send({
-      id: row.id,
-      mode,
-      requiresCode,
-      requiresApproval,
-      maxUses,
-      useCount: 0,
-      createdAt: toIso(row.createdAt),
-      expiresAt: toIso(row.expiresAt),
-      link: buildGroupGuestLink(baseURL, token),
-      ...(joinCode !== null ? { joinCode } : {}),
-    });
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const active = await assertGroupActive(client, params.data.id, 'FOR SHARE');
+      if (!active.ok) {
+        await client.query('ROLLBACK');
+        return reply.code(active.status).send({ error: active.error });
+      }
+      if (active.group.ownerId !== userId) {
+        await client.query('ROLLBACK');
+        return reply.code(404).send({ error: 'Not found' });
+      }
+      const member = await client.query('SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2 FOR SHARE', [active.group.id, userId]);
+      if (member.rowCount !== 1) {
+        await client.query('ROLLBACK');
+        return reply.code(404).send({ error: 'Not found' });
+      }
+      const res = await client.query<{
+        id: string;
+        createdAt: Date | string;
+        expiresAt: Date | string;
+      }>(
+        `WITH now_ts AS (SELECT clock_timestamp() AS now)
+         INSERT INTO "private_group_invite" (
+           id, "groupId", "tokenHash", mode, "codeHash", "codeSalt", "maxUses", "useCount", "createdBy", "createdAt", "expiresAt"
+         )
+         SELECT $1, $2, $3, $4, $5, $6, $7, 0, $8, now_ts.now, now_ts.now + ($9::integer * INTERVAL '1 hour')
+         FROM now_ts
+         RETURNING id, "createdAt", "expiresAt"`,
+        [id, params.data.id, tokenHash, mode, codeHash, codeSalt, maxUses, userId, ttlHours],
+      );
+      await client.query('COMMIT');
+      const row = res.rows[0];
+      return reply.code(201).send({
+        id: row.id,
+        mode,
+        requiresCode,
+        requiresApproval,
+        maxUses,
+        useCount: 0,
+        createdAt: toIso(row.createdAt),
+        expiresAt: toIso(row.expiresAt),
+        link: buildGroupGuestLink(baseURL, token),
+        ...(joinCode !== null ? { joinCode } : {}),
+      });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
   });
 
   // Organizer lists private group invite metadata ONLY (never tokens, hashes, salts, or codes).
@@ -338,6 +362,15 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      const active = await assertGroupActive(client, params.data.id, 'FOR SHARE');
+      if (!active.ok) {
+        await client.query('ROLLBACK');
+        return reply.code(active.status).send({ error: active.error });
+      }
+      if (active.group.ownerId !== userId) {
+        await client.query('ROLLBACK');
+        return reply.code(404).send({ error: 'Not found' });
+      }
       await client.query(
         'SELECT id FROM "group_guest_member" WHERE id = $1 AND "groupId" = $2 FOR UPDATE',
         [params.data.guestMemberId, params.data.id],
@@ -400,6 +433,11 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      const groupRow = await lockGroup(client, params.data.id, 'FOR SHARE');
+      if (!groupRow || groupRow.ownerId !== userId) {
+        await client.query('ROLLBACK');
+        return reply.code(404).send({ error: 'Not found' });
+      }
       await client.query(
         'SELECT id FROM "group_guest_member" WHERE id = $1 AND "groupId" = $2 FOR UPDATE',
         [params.data.guestMemberId, params.data.id],
@@ -479,6 +517,7 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
     const res = await pool.query<{
       tokenHash: string;
       groupName: string;
+      archivedAt: Date | string | null;
       mode: PrivateGroupInviteMode;
       maxUses: number | null;
       useCount: number;
@@ -486,7 +525,7 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
       revokedAt: Date | string | null;
       expired: boolean;
     }>(
-      `SELECT i."tokenHash", g.name AS "groupName", i.mode, i."maxUses", i."useCount",
+      `SELECT i."tokenHash", g.name AS "groupName", g."archivedAt", i.mode, i."maxUses", i."useCount",
               i."expiresAt", i."revokedAt", (i."expiresAt" <= clock_timestamp()) AS expired
        FROM "private_group_invite" i
        JOIN "group" g ON g.id = i."groupId"
@@ -497,6 +536,9 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
       return reply.code(409).send({ error: GENERIC_UNAVAILABLE_ERROR });
     }
     const row = res.rows[0];
+    if (row.archivedAt !== null) {
+      return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
+    }
     if (row.revokedAt !== null || row.expired || (row.maxUses !== null && row.useCount >= row.maxUses)) {
       return reply.code(409).send({ error: GENERIC_UNAVAILABLE_ERROR });
     }
@@ -520,14 +562,20 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      // Locate candidate invite without locking, then lock the invite row and re-read fresh state.
-      const candidate = await client.query<{ id: string; tokenHash: string }>(
-        'SELECT id, "tokenHash" FROM "private_group_invite" WHERE "tokenHash" = $1',
+      // Locate candidate invite without locking, then lock group -> invite in canonical order.
+      const candidate = await client.query<{ id: string; groupId: string; tokenHash: string }>(
+        'SELECT id, "groupId", "tokenHash" FROM "private_group_invite" WHERE "tokenHash" = $1',
         [presentedTokenHash],
       );
       if (candidate.rowCount !== 1 || !hexHashesEqual(candidate.rows[0].tokenHash, presentedTokenHash)) {
         await client.query('ROLLBACK');
         return reply.code(403).send({ error: GENERIC_UNAVAILABLE_ERROR });
+      }
+
+      const active = await assertGroupActive(client, candidate.rows[0].groupId, 'FOR SHARE');
+      if (!active.ok) {
+        await client.query('ROLLBACK');
+        return reply.code(active.status === 409 ? 409 : 403).send({ error: active.status === 409 ? active.error : GENERIC_UNAVAILABLE_ERROR });
       }
 
       const inviteId = candidate.rows[0].id;

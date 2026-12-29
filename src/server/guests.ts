@@ -24,6 +24,7 @@ import {
   type SubjectType,
 } from '../shared/guest.js';
 import type { Auth } from './auth.js';
+import { lockGroup } from './deletionGuards.js';
 
 export interface GuestSessionContext {
   sessionId: string;
@@ -815,12 +816,25 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
     try {
       await client.query('BEGIN');
       // Look up candidate invitation without locking first so we always acquire
-      // locks in canonical order: transaction_participant -> guest_invitation -> guest_session.
-      const candidate = await client.query<{ id: string; participantId: string; tokenHash: string }>(
-        'SELECT id, "participantId", "tokenHash" FROM "guest_invitation" WHERE "tokenHash" = $1',
+      // locks in canonical order: group -> transaction_participant -> guest_invitation -> guest_session.
+      const candidate = await client.query<{
+        id: string;
+        participantId: string;
+        subjectType: SubjectType;
+        subjectId: string;
+        tokenHash: string;
+      }>(
+        'SELECT id, "participantId", "subjectType", "subjectId", "tokenHash" FROM "guest_invitation" WHERE "tokenHash" = $1',
         [presentedHash],
       );
       if (candidate.rowCount !== 1 || !tokenHashesEqual(candidate.rows[0].tokenHash, presentedHash)) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Invitation unavailable' });
+      }
+      const parentGroup = candidate.rows[0].subjectType === 'proposal'
+        ? await client.query<{ groupId: string }>('SELECT "groupId" FROM "proposal" WHERE id = $1', [candidate.rows[0].subjectId])
+        : await client.query<{ groupId: string }>('SELECT "groupId" FROM "receipt_expense" WHERE id = $1', [candidate.rows[0].subjectId]);
+      if (parentGroup.rowCount !== 1 || !await lockGroup(client, parentGroup.rows[0].groupId, 'FOR SHARE')) {
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Invitation unavailable' });
       }

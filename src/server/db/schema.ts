@@ -30,6 +30,7 @@ export const group = pgTable('group', {
   id: text('id').primaryKey(), name: text('name').notNull(),
   ownerId: text('ownerId').notNull().references(() => user.id),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+  archivedAt: timestamp('archivedAt', { withTimezone: true }),
 });
 export const membership = pgTable('membership', {
   groupId: text('groupId').notNull().references(() => group.id, { onDelete: 'cascade' }),

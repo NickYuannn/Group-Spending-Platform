@@ -1,0 +1,1 @@
+ALTER TABLE "group" ADD COLUMN "archivedAt" timestamp with time zone;
