@@ -107,6 +107,24 @@ describe('configured link import boundary', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it('uses the most specific approved scope and ignores canonicals pointing into a different scope', async () => {
+    const product = { ...source, pathPrefix: '/listings/' };
+    const booking = { ...source, pathPrefix: '/listings/hotels/', kind: 'booking' as const };
+    const bookingUrl = 'https://shop.example/listings/hotels/cabin';
+    const productUrl = 'https://shop.example/listings/kettle';
+    const read = vi.fn(async () => fixture.replace('/products/kettle-canonical', bookingUrl));
+    const service = new LinkImportService([product, booking], 'fixture secret', async () => [publicAddress], read);
+    expect(service.isBooking(bookingUrl)).toBe(true);
+    expect(service.isBooking(productUrl)).toBe(false);
+    const result = await service.import(bookingUrl, 'user', 'client');
+    expect(result).toMatchObject({ status: 'partial', observation: { kind: 'booking', url: bookingUrl } });
+    if (!('observation' in result)) throw new Error('Expected a booking observation');
+    expect(result.observation.priceCents).toBeUndefined();
+    await expect(service.import(productUrl, 'user', 'client')).resolves.toMatchObject({
+      status: 'ok', observation: { kind: 'product', url: productUrl, priceCents: 3701 },
+    });
+  });
+
   it('limits repeated user requests across IPs', async () => {
     const read = vi.fn(async () => fixture);
     const service = new LinkImportService([source], 'fixture secret', async () => [publicAddress], read);

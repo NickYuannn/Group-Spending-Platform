@@ -54,7 +54,7 @@ export function OfferSummary({ offer, compact = false, showDemoBadge = true }: {
       <p className="offer-price">${formatDollars(offer.priceCents)}</p>
     </div>
     <p className="offer-meta">{offer.merchant} · {formatFee('Shipping', offer.shipping)} · {formatFee('Tax', offer.tax)}</p>
-    <p className="offer-estimate">{offer.provenance.sourceName === bookingOfferSourceName
+    <p className="offer-estimate">{offer.provenance.kind === 'manual' && offer.provenance.sourceName === bookingOfferSourceName
       ? `Reviewed booking total: $${formatDollars(offer.priceCents)}`
       : describeOfferTotal(offer)}</p>
     <div ref={detailsRef} className={`offer-details${detailsOpen ? ' is-open' : ''}`}>

@@ -533,7 +533,19 @@ const importMessages = {
   timeout: 'The source took too long to respond. Try again or enter the details below.',
   rate_limited: 'Too many import requests. Try again in a minute or enter the details below.',
 };
-type ImportedField = 'item' | 'merchant' | 'itemPrice' | 'shipping' | 'tax';
+type SourceField = 'item' | 'merchant' | 'itemPrice' | 'shipping' | 'tax' | 'budget';
+
+function offerFieldValues(offer: ProductOffer): Partial<Record<SourceField, string>> {
+  const total = knownOfferSubtotalCents(offer).allInCents;
+  return {
+    item: offer.title,
+    merchant: offer.merchant,
+    itemPrice: dollars(offer.priceCents),
+    ...(offer.shipping.status === 'known' ? { shipping: dollars(offer.shipping.cents) } : {}),
+    ...(offer.tax.status === 'known' ? { tax: dollars(offer.tax.cents) } : {}),
+    ...(total !== null ? { budget: dollars(total) } : {}),
+  };
+}
 
 export function ProposalForm({
   groupId,
@@ -585,7 +597,8 @@ export function ProposalForm({
   const [bookingConfirmed, setBookingConfirmed] = useState(false);
   const importRequest = useRef<AbortController | null>(null);
   const formEdits = useRef(new Set<string>());
-  const importedValues = useRef<Partial<Record<ImportedField, string>>>({});
+  const sourceValues = useRef(!initial && initialOffer ? offerFieldValues(initialOffer.preview) : {});
+  const totalIsDerived = useRef(sourceValues.current.budget !== undefined);
   useEffect(() => () => importRequest.current?.abort(), [groupId]);
   const [totalText, setTotalText] = useState(() => {
     if (initial) return dollars(initial.totalCents);
@@ -695,6 +708,7 @@ export function ProposalForm({
   }
 
   function handleTotalChange(nextTotal: string) {
+    totalIsDerived.current = false;
     setBookingConfirmed(false);
     setTotalText(nextTotal);
     setSplitError('');
@@ -711,12 +725,14 @@ export function ProposalForm({
     setTaxText(nextTax);
     setSplitError('');
     const nextBreakdown = computeEstimatedTotalCents(nextPrice, nextShipping, nextTax);
-    if (booking || (imported && (!nextShipping.trim() || !nextTax.trim()))) return;
+    if (importBusy || booking || (imported && (!nextShipping.trim() || !nextTax.trim()))) return;
     if (nextBreakdown.valid && nextBreakdown.totalCents !== null) {
       const nextTotal = dollars(nextBreakdown.totalCents);
+      totalIsDerived.current = true;
       setTotalText(nextTotal);
       syncCustomForTotal(nextTotal);
     } else if (!nextBreakdown.hasAnyPart) {
+      totalIsDerived.current = false;
       setTotalText('');
       syncCustomForTotal('');
     }
@@ -808,13 +824,17 @@ export function ProposalForm({
   }
 
   function applyOffer(chosen: SelectedOfferDraft) {
-    discardImportedValues();
+    const previous = discardSourceValues();
     clearImport();
     setBookingLink(false);
     setRecognizedBookingLink(false);
     setOfferDraft(chosen);
     setPickerOpen(false);
     setManualSeed(null);
+    const fields = offerFieldValues(chosen.preview);
+    if (itemText.trim() && itemText !== previous.item) delete fields.item;
+    if (budgetText.trim() && budgetText !== previous.budget) delete fields.budget;
+    sourceValues.current = fields;
     setItemText(current => current.trim() ? current : chosen.preview.title);
     setMerchantText(chosen.preview.merchant);
     setItemPriceText(dollars(chosen.preview.priceCents));
@@ -822,6 +842,7 @@ export function ProposalForm({
     setTaxText(chosen.preview.tax.status === 'known' ? dollars(chosen.preview.tax.cents) : '');
     setUrlText(chosen.preview.url);
     const { allInCents } = knownOfferSubtotalCents(chosen.preview);
+    totalIsDerived.current = allInCents !== null;
     if (allInCents !== null) {
       const nextTotal = dollars(allInCents);
       setTotalText(nextTotal);
@@ -856,25 +877,30 @@ export function ProposalForm({
     itemPrice: { value: itemPriceText, set: setItemPriceText },
     shipping: { value: shippingText, set: setShippingText },
     tax: { value: taxText, set: setTaxText },
+    budget: { value: budgetText, set: setBudgetText },
   };
 
-  function discardImportedValues() {
-    const previous = importedValues.current;
-    importedValues.current = {};
-    for (const field of Object.keys(previous) as ImportedField[]) {
+  function discardSourceValues() {
+    const previous = sourceValues.current;
+    sourceValues.current = {};
+    for (const field of Object.keys(previous) as SourceField[]) {
       importFields[field].set(current => current === previous[field] ? '' : current);
+    }
+    if (totalIsDerived.current && (previous.itemPrice !== undefined || previous.shipping !== undefined || previous.tax !== undefined)) {
+      handleTotalChange('');
     }
     return previous;
   }
 
   async function importLink() {
-    const previous = discardImportedValues();
+    const previous = discardSourceValues();
     clearImport();
     const url = cleanImportUrl(urlText);
     if (!url) {
       setImportStatus(importMessages.invalid);
       return;
     }
+    if (totalIsDerived.current) handleTotalChange('');
     const controller = new AbortController();
     importRequest.current = controller;
     setUrlText(url.href);
@@ -897,11 +923,11 @@ export function ProposalForm({
         return;
       }
       const observation = linkImportObservationSchema.parse(result.observation);
-      const fill = (name: ImportedField, value: string | undefined) => {
+      const fill = (name: SourceField, value: string | undefined) => {
         const field = importFields[name];
         const hadManualValue = field.value.trim() && field.value !== previous[name];
         if (value === undefined || hadManualValue || editedWhileLoading.has(name)) return;
-        importedValues.current[name] = value;
+        sourceValues.current[name] = value;
         field.set(value);
       };
       setUrlText(observation.url);
@@ -1058,7 +1084,7 @@ export function ProposalForm({
         const field = event.target;
         if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) {
           formEdits.current.add(field.name);
-          delete importedValues.current[field.name as ImportedField];
+          delete sourceValues.current[field.name as SourceField];
         }
       }}>
         <div className="proposal-form-fields">
@@ -1068,7 +1094,7 @@ export function ProposalForm({
                 <span>Product link <span className="proposal-optional">(product or booking)</span></span>
                 <input name="url" type="url" value={urlText}
                   onChange={event => {
-                    discardImportedValues();
+                    discardSourceValues();
                     clearImport();
                     setBookingLink(false);
                     if (!sameImportLocation(urlText, event.target.value)) setRecognizedBookingLink(false);
@@ -1090,7 +1116,7 @@ export function ProposalForm({
               {imported.observation.warnings.includes('currency') && <p>A single USD price was unavailable. Enter your USD estimate.</p>}
               {imported.observation.description && <p>{imported.observation.description}</p>}
               {imported.observation.availability && <p>Observed availability: {imported.observation.availability.replaceAll('-', ' ')}</p>}
-              {!booking && <button type="button" className="text-button" onClick={() => { importedValues.current = {}; clearImport(); }}>Use manual estimate</button>}
+              {!booking && <button type="button" className="text-button" onClick={() => { sourceValues.current = {}; clearImport(); }}>Use manual estimate</button>}
             </div>}
           </div>
           <div className="proposal-row-title-merchant">

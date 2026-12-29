@@ -25,6 +25,8 @@ const windowMs = 60_000;
 export async function loadLinkImport(path: string | undefined, secret: string) {
   if (!path) return new LinkImportService([], secret);
   const sources = sourceSchema.array().max(20).parse(JSON.parse(await readFile(path, 'utf8')));
+  const scopes = new Set(sources.map(source => source.host + source.pathPrefix));
+  if (scopes.size !== sources.length) throw new Error('Link import sources must have distinct host and path scopes');
   return new LinkImportService(sources, secret);
 }
 
@@ -105,9 +107,14 @@ export class LinkImportService {
     private readonly now = () => Date.now(),
   ) {}
 
+  private sourceFor(url: URL) {
+    return this.sources.reduce<Source | undefined>((best, source) =>
+      matchesScope(url, source) && (!best || source.pathPrefix.length > best.pathPrefix.length) ? source : best, undefined);
+  }
+
   isBooking(input: string | null): boolean {
     const url = input && cleanImportUrl(input);
-    return !!url && this.sources.some(source => source.kind === 'booking' && matchesScope(url, source));
+    return !!url && this.sourceFor(url)?.kind === 'booking';
   }
 
   private signature(payload: string) {
@@ -131,7 +138,7 @@ export class LinkImportService {
   async import(input: string, actor: string, ip: string): Promise<LinkImportResult> {
     const url = cleanImportUrl(input);
     if (!url) return { status: 'invalid' };
-    const source = this.sources.find(candidate => matchesScope(url, candidate));
+    const source = this.sourceFor(url);
     if (!source || !this.secret) return { status: 'unsupported' };
     if (url.search) return source.kind === 'booking' ? { status: 'unsupported', kind: 'booking' } : { status: 'unsupported' };
     const now = this.now();
@@ -163,7 +170,7 @@ export class LinkImportService {
           if (!resolved.length || resolved.some(address => !isPublicImportAddress(address))) throw new BlockedPage();
           const html = await this.readHtml(url, resolved[0], controller.signal);
           if (Buffer.byteLength(html) > maxBytes) throw new BlockedPage();
-          return extractLinkMetadata(html, url, source.kind, source.merchant, new Date(this.now()).toISOString(), candidate => !candidate.search && matchesScope(candidate, source));
+          return extractLinkMetadata(html, url, source.kind, source.merchant, new Date(this.now()).toISOString(), candidate => !candidate.search && this.sourceFor(candidate) === source);
         })(),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => { controller.abort(); reject(new Error('Import timed out')); }, this.timeoutMs);

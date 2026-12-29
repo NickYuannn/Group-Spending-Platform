@@ -47,6 +47,9 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await expect(page.getByLabel('Item price ($)')).toHaveValue('39.99');
   await expect(page.getByLabel('Estimated total ($)')).toHaveValue('');
   await expect(field).toHaveValue(url);
+  await page.getByLabel('Shipping ($)').fill('0');
+  await page.getByLabel('Tax ($)').fill('0');
+  await expect(page.getByLabel('Estimated total ($)')).toHaveValue('39.99');
   const secondResult = await service.import(secondUrl, user.id, 'client');
   await page.route('**/api/discovery/import', route => route.fulfill({ json: secondResult }), { times: 1 });
   await field.fill(secondUrl);
@@ -54,6 +57,7 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await expect(page.getByLabel('Item', { exact: true })).toHaveValue('My kettle');
   await expect(page.getByLabel(/^Merchant/)).toHaveValue('Second merchant');
   await expect(page.getByLabel('Item price ($)')).toHaveValue('49.99');
+  await expect(page.getByLabel('Estimated total ($)')).toHaveValue('');
   await page.getByLabel('Item price ($)').fill('40.01');
   await page.getByLabel('Estimated total ($)').fill('45.01');
   await page.getByLabel('Budget ($)').fill('50');
