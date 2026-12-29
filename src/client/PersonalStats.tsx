@@ -123,6 +123,12 @@ export function PersonalStats({ userId }: { userId: string }) {
     };
   }, [userId, mode, period, appliedFrom, appliedTo, loadStats]);
 
+  function selectMode(nextMode: PersonalStatsMode) {
+    if (nextMode === mode) return;
+    setStats(null);
+    setMode(nextMode);
+  }
+
   function selectPeriod(nextPeriod: PersonalStatsPeriod) {
     setDateError('');
     setPeriod(nextPeriod);
@@ -130,7 +136,7 @@ export function PersonalStats({ userId }: { userId: string }) {
       if (!appliedFrom && !appliedTo) {
         abortRef.current?.abort();
         latest.current.invalidate();
-        setStatus(prev => (prev === 'loading' ? (stats !== null ? 'ready' : 'idle') : prev));
+        setStatus(prev => (prev === 'loading' ? (stats !== null && stats.mode === mode ? 'ready' : 'idle') : prev));
       }
       return;
     }
@@ -154,8 +160,9 @@ export function PersonalStats({ userId }: { userId: string }) {
   }
 
   const sandbox = mode === 'sandbox';
-  const hasActivity = stats !== null && hasAnyPersonalStatsActivity(stats);
-  const completedCount = stats ? stats.purchaseCount + stats.receiptCount : 0;
+  const visibleStats = stats !== null && stats.mode === mode ? stats : null;
+  const hasActivity = visibleStats !== null && hasAnyPersonalStatsActivity(visibleStats);
+  const completedCount = visibleStats ? visibleStats.purchaseCount + visibleStats.receiptCount : 0;
 
   return (
     <section className="account-section space-y-4 stats-section" aria-labelledby="personal-stats-heading">
@@ -173,7 +180,7 @@ export function PersonalStats({ userId }: { userId: string }) {
             type="button"
             className={mode === 'reported' ? 'mode-tab is-active' : 'mode-tab'}
             aria-pressed={mode === 'reported'}
-            onClick={() => setMode('reported')}
+            onClick={() => selectMode('reported')}
           >
             Reported (unverified)
           </button>
@@ -181,7 +188,7 @@ export function PersonalStats({ userId }: { userId: string }) {
             type="button"
             className={mode === 'sandbox' ? 'mode-tab is-active' : 'mode-tab'}
             aria-pressed={mode === 'sandbox'}
-            onClick={() => setMode('sandbox')}
+            onClick={() => selectMode('sandbox')}
           >
             Sandbox (simulated)
           </button>
@@ -247,7 +254,7 @@ export function PersonalStats({ userId }: { userId: string }) {
         </div>
       )}
 
-      {status === 'ready' && stats && !hasActivity && (
+      {status === 'ready' && visibleStats && !hasActivity && (
         <div className="stats-empty">
           <p className="prompt-muted">
             {sandbox
@@ -262,7 +269,7 @@ export function PersonalStats({ userId }: { userId: string }) {
         </div>
       )}
 
-      {status === 'ready' && stats && hasActivity && (
+      {status === 'ready' && visibleStats && hasActivity && (
         <div className="space-y-4">
           <div className="stats-block" aria-labelledby="stats-spending-heading">
             <div className="stats-block-header">
@@ -277,23 +284,23 @@ export function PersonalStats({ userId }: { userId: string }) {
             <dl className="stats-metric-grid" aria-label="Personal spending metrics">
               <div className="stats-metric stats-metric-primary">
                 <dt>Your spending</dt>
-                <dd>{money(stats.personalSpendingCents)}</dd>
+                <dd>{money(visibleStats.personalSpendingCents)}</dd>
               </div>
               <div className="stats-metric">
                 <dt>Purchases</dt>
-                <dd>{stats.purchaseCount}</dd>
+                <dd>{visibleStats.purchaseCount}</dd>
               </div>
               <div className="stats-metric">
                 <dt>Receipts</dt>
-                <dd>{stats.receiptCount}</dd>
+                <dd>{visibleStats.receiptCount}</dd>
               </div>
               <div className="stats-metric">
                 <dt>Average share</dt>
-                <dd>{stats.averageContributionCents === null ? '—' : money(stats.averageContributionCents)}</dd>
+                <dd>{visibleStats.averageContributionCents === null ? '—' : money(visibleStats.averageContributionCents)}</dd>
               </div>
               <div className="stats-metric">
                 <dt>Buyer / payer roles</dt>
-                <dd>{stats.buyerOrPayerCount}</dd>
+                <dd>{visibleStats.buyerOrPayerCount}</dd>
               </div>
             </dl>
 
@@ -304,7 +311,7 @@ export function PersonalStats({ userId }: { userId: string }) {
                   <BarList
                     label="Monthly spending trend"
                     sandbox={sandbox}
-                    rows={stats.monthlyTrends.map(row => ({
+                    rows={visibleStats.monthlyTrends.map(row => ({
                       key: row.month,
                       name: row.month,
                       meta: `${row.count} ${row.count === 1 ? 'item' : 'items'}`,
@@ -317,7 +324,7 @@ export function PersonalStats({ userId }: { userId: string }) {
                   <BarList
                     label="Spending by group"
                     sandbox={sandbox}
-                    rows={stats.byGroup.map((row, index) => ({
+                    rows={visibleStats.byGroup.map((row, index) => ({
                       key: row.groupId ?? `former-${index}`,
                       name: row.groupName,
                       meta: `${row.count} ${row.count === 1 ? 'item' : 'items'}`,
@@ -330,7 +337,7 @@ export function PersonalStats({ userId }: { userId: string }) {
                   <BarList
                     label="Spending by category"
                     sandbox={sandbox}
-                    rows={stats.byCategory.map(row => ({
+                    rows={visibleStats.byCategory.map(row => ({
                       key: row.category,
                       name: row.category,
                       meta: `${row.count} ${row.count === 1 ? 'item' : 'items'}`,
@@ -358,19 +365,19 @@ export function PersonalStats({ userId }: { userId: string }) {
                 <dl className="stats-ledger-list">
                   <div>
                     <dt>{sandbox ? 'Awaiting simulated settlement' : 'Remaining (unconfirmed)'}</dt>
-                    <dd>{money(stats.reimbursements.youOwe.confirmedRemainingCents)}</dd>
+                    <dd>{money(visibleStats.reimbursements.youOwe.confirmedRemainingCents)}</dd>
                   </div>
                   <div>
                     <dt>Self-reported pending</dt>
-                    <dd>{money(stats.reimbursements.youOwe.selfReportedPendingCents)}</dd>
+                    <dd>{money(visibleStats.reimbursements.youOwe.selfReportedPendingCents)}</dd>
                   </div>
                   <div>
                     <dt>Disputed</dt>
-                    <dd>{money(stats.reimbursements.youOwe.disputedCents)}</dd>
+                    <dd>{money(visibleStats.reimbursements.youOwe.disputedCents)}</dd>
                   </div>
                   <div>
                     <dt>Pending commitments</dt>
-                    <dd>{money(stats.reimbursements.youOwe.pendingCommitmentsCents)}</dd>
+                    <dd>{money(visibleStats.reimbursements.youOwe.pendingCommitmentsCents)}</dd>
                   </div>
                 </dl>
               </div>
@@ -379,15 +386,15 @@ export function PersonalStats({ userId }: { userId: string }) {
                 <dl className="stats-ledger-list">
                   <div>
                     <dt>{sandbox ? 'Awaiting simulated settlement' : 'Remaining (unconfirmed)'}</dt>
-                    <dd>{money(stats.reimbursements.owedToYou.confirmedRemainingCents)}</dd>
+                    <dd>{money(visibleStats.reimbursements.owedToYou.confirmedRemainingCents)}</dd>
                   </div>
                   <div>
                     <dt>Self-reported pending</dt>
-                    <dd>{money(stats.reimbursements.owedToYou.selfReportedPendingCents)}</dd>
+                    <dd>{money(visibleStats.reimbursements.owedToYou.selfReportedPendingCents)}</dd>
                   </div>
                   <div>
                     <dt>Disputed</dt>
-                    <dd>{money(stats.reimbursements.owedToYou.disputedCents)}</dd>
+                    <dd>{money(visibleStats.reimbursements.owedToYou.disputedCents)}</dd>
                   </div>
                 </dl>
               </div>
@@ -402,11 +409,11 @@ export function PersonalStats({ userId }: { userId: string }) {
             <dl className="stats-metric-grid">
               <div className="stats-metric">
                 <dt>Full group purchase value</dt>
-                <dd>{money(stats.fullGroupValueCents)}</dd>
+                <dd>{money(visibleStats.fullGroupValueCents)}</dd>
               </div>
               <div className="stats-metric">
                 <dt>Fronted as buyer / payer</dt>
-                <dd>{money(stats.frontedTotalCents)}</dd>
+                <dd>{money(visibleStats.frontedTotalCents)}</dd>
               </div>
             </dl>
           </div>
