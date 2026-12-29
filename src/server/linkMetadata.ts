@@ -100,7 +100,9 @@ export function extractLinkMetadata(html: string, source: URL, kind: Kind, merch
   const offers = values(product?.offers);
   const offer = offers.length === 1 ? record(offers[0]) : undefined;
   const ambiguous = products.length > 1 || offers.length > 1 || !!product?.hasVariant
-    || matchesType(product?.['@type'], 'ProductGroup') || (offer !== undefined && !matchesType(offer['@type'], 'Offer'))
+    || matchesType(product?.['@type'], 'ProductGroup') || (offer !== undefined &&
+      (!matchesType(offer['@type'], 'Offer') || matchesType(offer['@type'], 'AggregateOffer')
+        || ['lowPrice', 'highPrice', 'offerCount', 'offers'].some(field => offer[field] !== undefined)))
     || ['product:price:amount', 'product:price:currency', 'og:price:amount', 'og:price:currency'].some(key => (metadata.get(key)?.size ?? 0) > 1);
   const ogPrices = [
     { amount: meta('product:price:amount'), currency: meta('product:price:currency') },

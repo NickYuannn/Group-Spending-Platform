@@ -105,6 +105,11 @@ export class LinkImportService {
     private readonly now = () => Date.now(),
   ) {}
 
+  isBooking(input: string | null): boolean {
+    const url = input && cleanImportUrl(input);
+    return !!url && this.sources.some(source => source.kind === 'booking' && matchesScope(url, source));
+  }
+
   private signature(payload: string) {
     return createHmac('sha256', this.secret).update('group-spending-link-import/v1\0').update(payload).digest();
   }

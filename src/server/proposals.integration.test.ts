@@ -75,6 +75,23 @@ describe('purchase proposals', () => {
       offer: { priceCents: 14001, provenance: { sourceUrl: productUrl, verified: false } },
     });
     expect(new Date(version.offer.observedAt).toISOString()).toBe(observation.observedAt);
+    const editUrl = `/api/proposals/${saved.json().id}/draft`;
+    const changed = { ...draft, expectedVersion: 1, requirements: 'Three nights, 4 guests', totalCents: 14501 };
+    const previousOffer = { source: 'existing', id: version.offer.id };
+    const unconfirmed = { ...changed, offer: previousOffer };
+    expect((await app.inject({ method: 'PUT', url: editUrl, headers, payload: unconfirmed })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'PUT', url: editUrl, headers, payload: { ...changed, offer: null } })).statusCode).toBe(400);
+    const confirmed = {
+      ...changed,
+      offer: { source: 'manual', bookingTotalConfirmed: true, offer: { ...offer.offer, priceCents: 14501 } },
+    };
+    const edited = await app.inject({ method: 'PUT', url: editUrl, headers, payload: confirmed });
+    expect(edited.statusCode).toBe(200);
+    const submitted = await app.inject({ method: 'POST', url: `/api/proposals/${saved.json().id}/submit`, headers, payload: { expectedVersion: 2 } });
+    expect(submitted.json().status).toBe('NEGOTIATING');
+    const latest = (await app.inject({ method: 'GET', url: `/api/proposals/${saved.json().id}`, headers })).json().versions;
+    expect(latest[0].offer.priceCents).toBe(14001);
+    expect(latest[2]).toMatchObject({ requirements: changed.requirements, totalCents: 14501, offer: { priceCents: 14501, provenance: { sourceUrl: productUrl } } });
   });
   it('requires version-specific unanimous approval and handles decisions and racing revisions', async () => {
     const [owner, member, outsider] = await Promise.all([5, 6, 7].map(signup));

@@ -31,10 +31,13 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await expect(field).toBeFocused();
 
   const url = 'https://vendor.example/products/kettle';
+  const secondUrl = 'https://other-vendor.example/products/kettle';
   const service = new LinkImportService([
     { host: 'vendor.example', pathPrefix: '/products/', kind: 'product', merchant: 'Fixture merchant', permissionReference: 'Local fixture' },
+    { host: 'other-vendor.example', pathPrefix: '/products/', kind: 'product', merchant: 'Second merchant', permissionReference: 'Local fixture' },
   ], 'browser-test-only-secret-12345678901234567890', async () => [{ address: '93.184.215.14', family: 4 }],
-  async () => '<meta property="og:title" content="Fixture title"><meta property="product:price:amount" content="39.99"><meta property="product:price:currency" content="USD">');
+  async sourceUrl => '<meta property="og:title" content="Fixture title"><meta property="product:price:currency" content="USD">'
+    + (sourceUrl.href === url ? '<meta property="product:price:amount" content="39.99">' : '<meta property="product:price:amount" content="49.99">'));
   const result = await service.import(url, user.id, 'client');
   await page.route('**/api/discovery/import', route => route.fulfill({ json: result }), { times: 1 });
   await page.getByLabel('Item', { exact: true }).fill('My kettle');
@@ -44,6 +47,13 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await expect(page.getByLabel('Item price ($)')).toHaveValue('39.99');
   await expect(page.getByLabel('Estimated total ($)')).toHaveValue('');
   await expect(field).toHaveValue(url);
+  const secondResult = await service.import(secondUrl, user.id, 'client');
+  await page.route('**/api/discovery/import', route => route.fulfill({ json: secondResult }), { times: 1 });
+  await field.fill(secondUrl);
+  await page.getByRole('button', { name: 'Import', exact: true }).click();
+  await expect(page.getByLabel('Item', { exact: true })).toHaveValue('My kettle');
+  await expect(page.getByLabel(/^Merchant/)).toHaveValue('Second merchant');
+  await expect(page.getByLabel('Item price ($)')).toHaveValue('49.99');
   await page.getByLabel('Item price ($)').fill('40.01');
   await page.getByLabel('Estimated total ($)').fill('45.01');
   await page.getByLabel('Budget ($)').fill('50');

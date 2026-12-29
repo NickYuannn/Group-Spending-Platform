@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { manualOfferSchema, persistedCentsSchema, persistedFeeSchema } from './discovery.js';
 
+export const bookingOfferSourceName = 'Reviewed booking total';
+
 export function cleanImportUrl(input: string): URL | null {
   const value = input.trim();
   if (value.length > 2048 || !/^https:\/\/[a-z0-9.-]+(?::443)?(?:[/?#]|$)/i.test(value)
@@ -14,6 +16,12 @@ export function cleanImportUrl(input: string): URL | null {
   const tracking = [...url.searchParams.keys()].filter(key => /^(?:utm_.*|gclid|fbclid|msclkid|mc_cid|mc_eid)$/i.test(key));
   for (const key of tracking) url.searchParams.delete(key);
   return url.href.length <= 2048 ? url : null;
+}
+
+export function sameImportLocation(left: string, right: string): boolean {
+  const a = cleanImportUrl(left);
+  const b = cleanImportUrl(right);
+  return !!a && !!b && a.origin === b.origin && a.pathname === b.pathname;
 }
 
 export const linkImportRequestSchema = z.object({ url: z.string().max(2048) }).strict();

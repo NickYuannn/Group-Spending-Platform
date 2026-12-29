@@ -51,6 +51,7 @@ describe('permitted link metadata', () => {
   it.each([
     ['competing products', fixture.replace('"@graph":[', '"@graph":[{"@type":"Product","name":"Other"},'), 'ambiguous'],
     ['aggregate price', fixture.replace('"Offer"', '"AggregateOffer"'), 'ambiguous'],
+    ['multi-typed aggregate', fixture.replace('"Offer","price"', '["Offer","AggregateOffer"],"lowPrice":"37.01","highPrice":"39.99","offerCount":2,"price"'), 'ambiguous'],
     ['conflicting metadata', fixture + '<meta property="product:price:amount" content="33"><meta property="product:price:currency" content="USD">', 'ambiguous'],
     ['non-USD', fixture.replace('"USD"', '"CAD"'), 'currency'],
     ['fractional cents', fixture.replace('37.01', '37.001'), 'manual_price'],
