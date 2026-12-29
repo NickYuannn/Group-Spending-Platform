@@ -264,7 +264,6 @@ describe('manual merchant checkout and purchase confirmation (#13)', () => {
     expect(sConf.statusCode).toBe(201);
     expect(sConf.json()).toMatchObject({ mode: 'sandbox', status: 'PURCHASE_RECORDED', isSimulated: true, verifiedFunds: true });
   }, 15_000);
-});
 
   it('requires confirmation of the changed booking total and creates a separate reviewed offer', async () => {
     const url = 'https://booking.example/stays/cabin';
@@ -295,3 +294,4 @@ describe('manual merchant checkout and purchase confirmation (#13)', () => {
     expect(versions[3]).toMatchObject({ totalCents: 11001, offer: { priceCents: 11001, provenance: { sourceUrl: url, verified: false } }, approvals: [] });
     expect(versions[3].allocation.shares.map((share: { amountCents: number }) => share.amountCents).sort()).toEqual([5500, 5501]);
   });
+});
