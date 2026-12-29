@@ -22,6 +22,7 @@ import {
 import { recordAnalyticsEvent } from './analytics.js';
 import type { Auth } from './auth.js';
 import { getAuthenticatedGuest, type GuestSessionContext } from './guests.js';
+import { GROUP_ARCHIVED_ERROR, lockGroup } from './deletionGuards.js';
 import { hashIdempotencyPayload, recordAuditEvent } from './ledger.js';
 import { readRecipientSnapshot } from './payouts.js';
 import {
@@ -341,6 +342,15 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      // Unlocked lookup so canonical lock order is always group -> proposal.
+      const candidate = await client.query<{ groupId: string }>(
+        'SELECT "groupId" FROM "proposal" WHERE id = $1',
+        [params.data.id],
+      );
+      const lockedGroup = candidate.rowCount === 1
+        ? await lockGroup(client, candidate.rows[0].groupId, 'FOR SHARE')
+        : null;
+      if (!lockedGroup) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       const propRes = await client.query<{
         id: string;
         groupId: string;
@@ -366,6 +376,10 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
       if (prop.groupOwnerId !== userId && prop.createdBy !== userId) {
         await client.query('ROLLBACK');
         return reply.code(403).send({ error: 'Only the proposal organizer can assign guest participants' });
+      }
+      if (lockedGroup.archivedAt !== null) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
       }
       if (isProposalLockedStatus(prop.status) || !isProposalOpenForGuestInvites(prop.status)) {
         const msg = isFundingLockedStatus(prop.status)

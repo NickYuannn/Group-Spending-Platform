@@ -527,7 +527,10 @@ describe('group deletion and archiving (#53)', () => {
     ]);
 
     const outcomes = [submitRes.statusCode, deleteRes.statusCode].sort();
-    expect([[200, 409], [404, 200]].some(pair => pair[0] === outcomes[0] && pair[1] === outcomes[1]) || (submitRes.statusCode === 200 && deleteRes.statusCode === 409) || (submitRes.statusCode === 404 && deleteRes.statusCode === 200)).toBe(true);
+    expect(outcomes).toEqual([200, 409] );
+    const validPair = (submitRes.statusCode === 200 && deleteRes.statusCode === 409)
+      || (submitRes.statusCode === 404 && deleteRes.statusCode === 200);
+    expect(validPair).toBe(true);
 
     const groupRow = await pool.query('SELECT id FROM "group" WHERE id = $1', [grp.id]);
     const propRow = await pool.query('SELECT status FROM "proposal" WHERE id = $1', [proposalId]);
@@ -563,5 +566,208 @@ describe('group deletion and archiving (#53)', () => {
       await locker.query('ROLLBACK');
       locker.release();
     }
+  });
+
+  it('prevents anti-enumeration leaks (404 before 409) and hides archived status from invalid/expired/revoked tokens', async () => {
+    const owner = await signup(14);
+    const member = await signup(15);
+    const stranger = await signup(16);
+    const friend = await signup(17);
+    await makeFriends(owner, friend);
+
+    const grp = await createGroup(owner.cookie, 'Archived Privacy');
+    await addMember(owner.cookie, member.cookie, grp.id);
+
+    const draft = await app.inject({
+      method: 'POST',
+      url: `/api/groups/${grp.id}/proposals`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: {
+        item: 'Private Draft',
+        budgetCents: 2000,
+        requirements: '',
+        productUrl: 'https://shop.example/private',
+        totalCents: 1500,
+        participantIds: [owner.id],
+      },
+    });
+    const proposalId = draft.json().id as string;
+
+    // Create a revoked link invite, an expired private invite, and a revoked guest invite
+    const revokedLink = await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/invitations`, headers: { cookie: owner.cookie, origin: baseURL } });
+    await app.inject({ method: 'DELETE', url: `/api/groups/${grp.id}/invitations/${revokedLink.json().id}`, headers: { cookie: owner.cookie, origin: baseURL } });
+    const expiredPriv = await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/private-invites`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { mode: 'link_only' } });
+    await pool.query('UPDATE "private_group_invite" SET "createdAt" = clock_timestamp() - INTERVAL \'10 seconds\', "expiresAt" = clock_timestamp() - INTERVAL \'1 second\' WHERE id = $1', [expiredPriv.json().id]);
+    const validGuestInv = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/guests`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { displayName: 'Guest One' } });
+    expect(validGuestInv.statusCode).toBe(201);
+    const validGuestToken = tokenFrom(validGuestInv.json().invitation.link, 'guest');
+    const revokedGuestInv = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/guests`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { displayName: 'Guest Two' } });
+    const revokedGuestToken = tokenFrom(revokedGuestInv.json().invitation.link, 'guest');
+    await app.inject({
+      method: 'DELETE',
+      url: `/api/proposals/${proposalId}/guests/${revokedGuestInv.json().participant.id}/invitations/${revokedGuestInv.json().invitation.id}`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+    });
+
+    const directInv = await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/direct-invites`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { inviteeId: friend.id } });
+    await app.inject({ method: 'DELETE', url: `/api/groups/${grp.id}/direct-invites/${directInv.json().id}`, headers: { cookie: owner.cookie, origin: baseURL } });
+
+    // Archive the group
+    expect((await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/archive`, headers: { cookie: owner.cookie, origin: baseURL } })).statusCode).toBe(200);
+
+    // Non-owner / stranger MUST receive 404 (never 409) on archived group endpoints
+    expect((await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/invitations`, headers: { cookie: member.cookie, origin: baseURL } })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/invitations`, headers: { cookie: stranger.cookie, origin: baseURL } })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/private-invites`, headers: { cookie: member.cookie, origin: baseURL }, payload: { mode: 'link_only' } })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/direct-invites`, headers: { cookie: stranger.cookie, origin: baseURL }, payload: { inviteeId: member.id } })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/receipt-expenses`, headers: { cookie: stranger.cookie, origin: baseURL }, payload: makeDraftReceipt(stranger.id, [stranger.id]) })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/preview-link`, headers: { cookie: stranger.cookie, origin: baseURL } })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/guests`, headers: { cookie: stranger.cookie, origin: baseURL }, payload: { displayName: 'Probe' } })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/join-requests`, headers: { cookie: stranger.cookie, origin: baseURL }, payload: { expectedVersion: 1 } })).statusCode).toBe(404);
+
+    // Invalid/expired/revoked tokens MUST return unavailable/revoked/expired (NOT GROUP_ARCHIVED_ERROR)
+    const revAccept = await app.inject({ method: 'POST', url: '/api/invitations/accept', headers: { cookie: stranger.cookie, origin: baseURL }, payload: { token: tokenFrom(revokedLink.json().link) } });
+    expect(revAccept.statusCode).toBe(409);
+    expect(revAccept.json().error).not.toBe(GROUP_ARCHIVED_ERROR);
+
+    const expPrivPreview = await app.inject({ method: 'POST', url: '/api/group-guest/preview', headers: { origin: baseURL }, payload: { token: tokenFrom(expiredPriv.json().link, 'group-guest') } });
+    expect(expPrivPreview.statusCode).toBe(409);
+    expect(expPrivPreview.json().error).not.toBe(GROUP_ARCHIVED_ERROR);
+
+    const expPrivJoin = await app.inject({ method: 'POST', url: '/api/group-guest/join', headers: { origin: baseURL }, payload: { token: tokenFrom(expiredPriv.json().link, 'group-guest'), displayName: 'Late' } });
+    expect(expPrivJoin.statusCode).toBe(409);
+    expect(expPrivJoin.json().error).not.toBe(GROUP_ARCHIVED_ERROR);
+
+    const revDirectAccept = await app.inject({ method: 'POST', url: `/api/group-invites/${directInv.json().id}/respond`, headers: { cookie: friend.cookie, origin: baseURL }, payload: { action: 'accept' } });
+    expect(revDirectAccept.statusCode).toBe(409);
+    expect(revDirectAccept.json().error).not.toBe(GROUP_ARCHIVED_ERROR);
+
+    const revGuestPreview = await app.inject({ method: 'POST', url: '/api/guest/invite-preview', headers: { origin: baseURL }, payload: { token: revokedGuestToken } });
+    expect(revGuestPreview.statusCode).toBe(409);
+    expect(revGuestPreview.json().error).not.toBe(GROUP_ARCHIVED_ERROR);
+
+    const revGuestRedeem = await app.inject({ method: 'POST', url: '/api/guest/redeem', headers: { origin: baseURL }, payload: { token: revokedGuestToken } });
+    expect(revGuestRedeem.statusCode).toBe(409);
+    expect(revGuestRedeem.json().error).not.toBe(GROUP_ARCHIVED_ERROR);
+
+    // Valid unredeemed guest token + draft edit/submit + preview-link/guests/join-requests DO return 409 GROUP_ARCHIVED_ERROR for authorized users
+    const validGuestPrev = await app.inject({ method: 'POST', url: '/api/guest/invite-preview', headers: { origin: baseURL }, payload: { token: validGuestToken } });
+    expect(validGuestPrev.statusCode).toBe(409);
+    expect(validGuestPrev.json().error).toBe(GROUP_ARCHIVED_ERROR);
+
+    const validGuestRedeem = await app.inject({ method: 'POST', url: '/api/guest/redeem', headers: { origin: baseURL }, payload: { token: validGuestToken } });
+    expect(validGuestRedeem.statusCode).toBe(409);
+    expect(validGuestRedeem.json().error).toBe(GROUP_ARCHIVED_ERROR);
+
+    const draftSubmit = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/submit`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 1 } });
+    expect(draftSubmit.statusCode).toBe(409);
+    expect(draftSubmit.json().error).toBe(GROUP_ARCHIVED_ERROR);
+
+    const draftEdit = await app.inject({
+      method: 'PUT',
+      url: `/api/proposals/${proposalId}/draft`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { expectedVersion: 1, item: 'Edited', budgetCents: 2000, requirements: '', productUrl: 'https://shop.example/private', totalCents: 1500, participantIds: [owner.id] },
+    });
+    expect(draftEdit.statusCode).toBe(409);
+    expect(draftEdit.json().error).toBe(GROUP_ARCHIVED_ERROR);
+
+    const previewLinkRes = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/preview-link`, headers: { cookie: owner.cookie, origin: baseURL } });
+    expect(previewLinkRes.statusCode).toBe(409);
+    expect(previewLinkRes.json().error).toBe(GROUP_ARCHIVED_ERROR);
+
+    const guestSlotRes = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/guests`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { displayName: 'New Guest' } });
+    expect(guestSlotRes.statusCode).toBe(409);
+    expect(guestSlotRes.json().error).toBe(GROUP_ARCHIVED_ERROR);
+
+    const joinReqRes = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/join-requests`, headers: { cookie: member.cookie, origin: baseURL }, payload: { expectedVersion: 1 } });
+    expect(joinReqRes.statusCode).toBe(409);
+    expect(joinReqRes.json().error).toBe(GROUP_ARCHIVED_ERROR);
+  });
+
+  it('counts outstandingCents for PURCHASE_REPORTED and partial/unconfirmed EXTERNAL_SETTLEMENT_REPORTED even when settledAt is set', async () => {
+    const owner = await signup(18);
+    const member = await signup(19);
+    const grp = await createGroup(owner.cookie, 'Pilot Debt Group');
+    await addMember(owner.cookie, member.cookie, grp.id);
+
+    const draft = await app.inject({
+      method: 'POST',
+      url: `/api/groups/${grp.id}/proposals`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: {
+        item: 'Toaster',
+        budgetCents: 10000,
+        requirements: '',
+        productUrl: 'https://shop.example/toaster',
+        totalCents: 10000,
+        participantIds: [owner.id, member.id],
+      },
+    });
+    const proposalId = draft.json().id as string;
+    await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/submit`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 1 } });
+    await app.inject({
+      method: 'PUT',
+      url: `/api/proposals/${proposalId}/revision`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: {
+        expectedVersion: 2,
+        item: 'Toaster',
+        budgetCents: 10000,
+        requirements: '',
+        productUrl: 'https://shop.example/toaster',
+        totalCents: 10000,
+        participantIds: [owner.id, member.id],
+        buyerId: owner.id,
+        allocation: { mode: 'equal' },
+      },
+    });
+    await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/approve`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 3 } });
+    await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/approve`, headers: { cookie: member.cookie, origin: baseURL }, payload: { expectedVersion: 3 } });
+
+    // Simulate PURCHASE_REPORTED state
+    await pool.query('UPDATE "proposal" SET status = \'PURCHASE_REPORTED\', mode = \'pilot\', "purchaseRecordedAt" = clock_timestamp() WHERE id = $1', [proposalId]);
+    const reportedStatus = await app.inject({ method: 'GET', url: `/api/groups/${grp.id}/deletion-status`, headers: { cookie: owner.cookie } });
+    expect(reportedStatus.json().canDelete).toBe(false);
+    expect(reportedStatus.json().counts.outstandingCents).toBe(5000);
+
+    // Simulate EXTERNAL_SETTLEMENT_REPORTED with settledAt ALREADY set on first self-reported (unconfirmed) payment
+    await pool.query('UPDATE "proposal" SET status = \'EXTERNAL_SETTLEMENT_REPORTED\', "settledAt" = clock_timestamp() WHERE id = $1', [proposalId]);
+    const extStatus = await app.inject({ method: 'GET', url: `/api/groups/${grp.id}/deletion-status`, headers: { cookie: owner.cookie } });
+    expect(extStatus.json().canDelete).toBe(false);
+    expect(extStatus.json().counts.outstandingCents).toBe(5000);
+  });
+
+  it('serializes concurrent DELETE /api/groups/:id vs POST /api/proposals/:id/preview-link with zero orphaned polymorphic rows', async () => {
+    const owner = await signup(20);
+    const grp = await createGroup(owner.cookie, 'Preview Race Group');
+    const draft = await app.inject({
+      method: 'POST',
+      url: `/api/groups/${grp.id}/proposals`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: {
+        item: 'Preview Race Item',
+        budgetCents: 2000,
+        requirements: '',
+        productUrl: 'https://shop.example/race2',
+        totalCents: 1000,
+        participantIds: [owner.id],
+      },
+    });
+    const proposalId = draft.json().id as string;
+
+    const [previewRes, deleteRes] = await Promise.all([
+      app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/preview-link`, headers: { cookie: owner.cookie, origin: baseURL } }),
+      app.inject({ method: 'DELETE', url: `/api/groups/${grp.id}`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { confirmName: 'Preview Race Group' } }),
+    ]);
+
+    expect(deleteRes.statusCode).toBe(200);
+    expect([201, 404]).toContain(previewRes.statusCode);
+
+    const orphanLinks = await pool.query(
+      'SELECT id FROM "transaction_preview_link" WHERE "subjectType" = \'proposal\' AND "subjectId" = $1',
+      [proposalId],
+    );
+    expect(orphanLinks.rowCount).toBe(0);
   });
 });

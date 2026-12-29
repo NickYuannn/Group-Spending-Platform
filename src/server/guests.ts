@@ -24,7 +24,7 @@ import {
   type SubjectType,
 } from '../shared/guest.js';
 import type { Auth } from './auth.js';
-import { lockGroup } from './deletionGuards.js';
+import { GROUP_ARCHIVED_ERROR, lockGroup } from './deletionGuards.js';
 
 export interface GuestSessionContext {
   sessionId: string;
@@ -280,7 +280,15 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
     client: PoolClient,
     proposalId: string,
     userId: string,
-  ): Promise<{ allowed: boolean; groupId: string; status: string } | null> {
+  ): Promise<{ allowed: boolean; groupId: string; status: string; groupArchived: boolean } | null> {
+    // Unlocked lookup so canonical lock order is always group -> proposal.
+    const candidate = await client.query<{ groupId: string }>(
+      'SELECT "groupId" FROM "proposal" WHERE id = $1',
+      [proposalId],
+    );
+    if (candidate.rowCount !== 1) return null;
+    const lockedGroup = await lockGroup(client, candidate.rows[0].groupId, 'FOR SHARE');
+    if (!lockedGroup) return null;
     const res = await client.query<{ id: string; groupId: string; groupOwnerId: string; createdBy: string; status: string }>(
       `SELECT p.id, p."groupId", g."ownerId" AS "groupOwnerId", p."createdBy", p.status
        FROM "proposal" p
@@ -297,7 +305,7 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
     );
     if (member.rowCount !== 1) return null;
     const allowed = row.groupOwnerId === userId || row.createdBy === userId;
-    return { allowed, groupId: row.groupId, status: row.status };
+    return { allowed, groupId: row.groupId, status: row.status, groupArchived: lockedGroup.archivedAt !== null };
   }
 
   app.addHook('onRequest', async (request, reply) => {
@@ -410,6 +418,7 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
       const authz = await loadProposalOrganizer(client, params.data.id, userId);
       if (!authz) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       if (!authz.allowed) { await client.query('ROLLBACK'); return reply.code(403).send({ error: 'Only the proposal organizer can manage preview links' }); }
+      if (authz.groupArchived) { await client.query('ROLLBACK'); return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR }); }
 
       await client.query(
         `UPDATE "transaction_preview_link"
@@ -485,6 +494,7 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
       const authz = await loadProposalOrganizer(client, params.data.id, userId);
       if (!authz) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       if (!authz.allowed) { await client.query('ROLLBACK'); return reply.code(403).send({ error: 'Only the proposal organizer can manage guest invitations' }); }
+      if (authz.groupArchived) { await client.query('ROLLBACK'); return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR }); }
       if (!isProposalOpenForGuestInvites(authz.status)) {
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Guest invitations cannot be created for a closed or settled proposal' });
@@ -529,6 +539,7 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
       const authz = await loadProposalOrganizer(client, params.data.id, userId);
       if (!authz) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       if (!authz.allowed) { await client.query('ROLLBACK'); return reply.code(403).send({ error: 'Only the proposal organizer can manage guest invitations' }); }
+      if (authz.groupArchived) { await client.query('ROLLBACK'); return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR }); }
       if (!isProposalOpenForGuestInvites(authz.status)) {
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Guest invitations cannot be created for a closed or settled proposal' });
@@ -717,14 +728,16 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
     if (row.subjectType !== 'proposal') {
       return reply.code(409).send({ state: 'invalid', error: 'Transaction unavailable.' });
     }
-    const tx = await pool.query<{ item: string; status: string; currentVersion: number }>(
-      `SELECT v.item, p.status, p."currentVersion"
+    const tx = await pool.query<{ item: string; status: string; currentVersion: number; archivedAt: Date | string | null }>(
+      `SELECT v.item, p.status, p."currentVersion", g."archivedAt"
        FROM "proposal" p
+       JOIN "group" g ON g.id = p."groupId"
        JOIN "proposal_version" v ON v."proposalId" = p.id AND v.version = p."currentVersion"
        WHERE p.id = $1`,
       [row.subjectId],
     );
     if (tx.rowCount !== 1) return reply.code(409).send({ state: 'invalid', error: 'Transaction unavailable.' });
+    if (tx.rows[0].archivedAt !== null) return reply.code(409).send({ state: 'archived', error: GROUP_ARCHIVED_ERROR });
     return {
       state: 'valid',
       subjectType: row.subjectType,
@@ -834,7 +847,10 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
       const parentGroup = candidate.rows[0].subjectType === 'proposal'
         ? await client.query<{ groupId: string }>('SELECT "groupId" FROM "proposal" WHERE id = $1', [candidate.rows[0].subjectId])
         : await client.query<{ groupId: string }>('SELECT "groupId" FROM "receipt_expense" WHERE id = $1', [candidate.rows[0].subjectId]);
-      if (parentGroup.rowCount !== 1 || !await lockGroup(client, parentGroup.rows[0].groupId, 'FOR SHARE')) {
+      const lockedGroup = parentGroup.rowCount === 1
+        ? await lockGroup(client, parentGroup.rows[0].groupId, 'FOR SHARE')
+        : null;
+      if (!lockedGroup) {
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Invitation unavailable' });
       }
@@ -906,6 +922,10 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
       if (inv.expired) {
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Invitation expired' });
+      }
+      if (lockedGroup.archivedAt !== null) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
       }
 
       await client.query(

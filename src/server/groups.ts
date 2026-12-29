@@ -5,7 +5,7 @@ import type { Pool } from 'pg';
 import { acceptInviteSchema, createGroupSchema, deleteGroupSchema, idParamsSchema, inviteParamsSchema, listGroupsQuerySchema } from '../shared/contracts.js';
 import { recordGroupActivation } from './analytics.js';
 import type { Auth } from './auth.js';
-import { assertGroupActive, deleteEligibleGroupContents, evaluateGroupDeletionStatus, GROUP_ARCHIVED_ERROR, lockGroup } from './deletionGuards.js';
+import { deleteEligibleGroupContents, evaluateGroupDeletionStatus, GROUP_ARCHIVED_ERROR, lockGroup } from './deletionGuards.js';
 
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 
@@ -186,19 +186,19 @@ export function registerGroups(app: FastifyInstance, auth: Auth, pool: Pool, bas
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const active = await assertGroupActive(client, input.data.id, 'FOR SHARE');
-      if (!active.ok) {
-        await client.query('ROLLBACK');
-        return reply.code(active.status).send({ error: active.error });
-      }
-      if (active.group.ownerId !== userId) {
+      const lockedGroup = await lockGroup(client, input.data.id, 'FOR SHARE');
+      if (!lockedGroup || lockedGroup.ownerId !== userId) {
         await client.query('ROLLBACK');
         return reply.code(404).send({ error: 'Not found' });
       }
-      const member = await client.query('SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2 FOR SHARE', [active.group.id, userId]);
+      const member = await client.query('SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2 FOR SHARE', [lockedGroup.id, userId]);
       if (member.rowCount !== 1) {
         await client.query('ROLLBACK');
         return reply.code(404).send({ error: 'Not found' });
+      }
+      if (lockedGroup.archivedAt !== null) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
       }
       const token = randomBytes(32).toString('base64url');
       const result = await client.query('INSERT INTO "invitation" (id, "groupId", "tokenHash", "createdBy", "expiresAt") VALUES ($1, $2, $3, $4, NOW() + INTERVAL \'7 days\') RETURNING id, "expiresAt"', [randomUUID(), input.data.id, hashToken(token), userId]);
@@ -249,13 +249,27 @@ export function registerGroups(app: FastifyInstance, auth: Auth, pool: Pool, bas
       // Unlocked lookup so canonical lock order is always group -> invitation.
       const candidate = await client.query<{ id: string; groupId: string }>('SELECT id, "groupId" FROM "invitation" WHERE "tokenHash" = $1', [hashToken(input.data.token)]);
       if (!candidate.rowCount) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Invitation unavailable' }); }
-      const active = await assertGroupActive(client, candidate.rows[0].groupId, 'FOR NO KEY UPDATE');
-      if (!active.ok) {
+      const lockedGroup = await lockGroup(client, candidate.rows[0].groupId, 'FOR NO KEY UPDATE');
+      if (!lockedGroup) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Invitation unavailable' }); }
+      const locked = await client.query<{
+        id: string;
+        groupId: string;
+        acceptedAt: Date | string | null;
+        revokedAt: Date | string | null;
+        expired: boolean;
+      }>(
+        `SELECT id, "groupId", "acceptedAt", "revokedAt", ("expiresAt" <= clock_timestamp()) AS expired
+         FROM "invitation" WHERE id = $1 AND "groupId" = $2 FOR UPDATE`,
+        [candidate.rows[0].id, lockedGroup.id],
+      );
+      if (!locked.rowCount || locked.rows[0].acceptedAt !== null || locked.rows[0].revokedAt !== null || locked.rows[0].expired) {
         await client.query('ROLLBACK');
-        return reply.code(409).send({ error: active.status === 409 ? active.error : 'Invitation unavailable' });
+        return reply.code(409).send({ error: 'Invitation unavailable' });
       }
-      const locked = await client.query('SELECT id FROM "invitation" WHERE id = $1 AND "groupId" = $2 FOR UPDATE', [candidate.rows[0].id, active.group.id]);
-      if (!locked.rowCount) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Invitation unavailable' }); }
+      if (lockedGroup.archivedAt !== null) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
+      }
       const invitation = await client.query('UPDATE "invitation" SET "acceptedAt" = clock_timestamp(), "acceptedBy" = $1 WHERE id = $2 AND "acceptedAt" IS NULL AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp() RETURNING "groupId"', [userId, locked.rows[0].id]);
       if (!invitation.rowCount) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Invitation unavailable' }); }
       const groupId = invitation.rows[0].groupId as string;
@@ -263,7 +277,7 @@ export function registerGroups(app: FastifyInstance, auth: Auth, pool: Pool, bas
       if (!joined.rowCount) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'You are already a member of this group', code: 'already_member' }); }
       await recordGroupActivation(client, groupId);
       await client.query('COMMIT');
-      return { groupId, groupName: active.group.name };
+      return { groupId, groupName: lockedGroup.name };
     } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
   });
 }

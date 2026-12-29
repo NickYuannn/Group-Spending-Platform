@@ -248,17 +248,19 @@ export async function checkReceiptDeletable(
 const OBLIGATION_PROPOSAL_STATUSES = [
   'APPROVED',
   'AWAITING_FUNDING',
-  'FUNDING_LOCKED',
-  'CHECKOUT_OPEN',
+  'READY_FOR_CHECKOUT',
+  'CHECKOUT_OPENED',
   'PURCHASE_RECORDED',
-  'SETTLEMENT_PENDING',
-  'PARTIALLY_SETTLED',
+  'PURCHASE_REPORTED',
+  'EXTERNAL_SETTLEMENT_REPORTED',
 ];
 
 async function computeOutstandingCents(db: Queryable, groupId: string): Promise<number> {
   let totalOutstanding = 0;
 
   // Protected proposals: sum unpaid non-buyer shares minus confirmed reimbursement events.
+  // Do NOT filter on settledAt IS NULL because settlement.ts sets settledAt on the first
+  // self-reported (unconfirmed/partial) payment. Rely on status exclusion + deriveObligationState.
   const proposalShares = await db.query<{
     proposalId: string;
     versionId: string;
@@ -272,7 +274,7 @@ async function computeOutstandingCents(db: Queryable, groupId: string): Promise<
      JOIN "proposal_participant" pp ON pp."versionId" = v.id
      WHERE p."groupId" = $1
        AND p.status = ANY($2::text[])
-       AND p."settledAt" IS NULL
+       AND p.status NOT IN ('SETTLED', 'CANCELLED', 'EXPIRED', 'REFUNDED')
        AND p."cancelledAt" IS NULL
        AND p."expiredAt" IS NULL
        AND v."totalCents" IS NOT NULL
@@ -561,18 +563,12 @@ export async function deleteEligibleGroupContents(client: PoolClient, groupId: s
       [proposalIds],
     );
     await client.query(
-      `DELETE FROM "proposal_decision"
-       WHERE "versionId" IN (SELECT id FROM "proposal_version" WHERE "proposalId" = ANY($1::text[]))`,
-      [proposalIds],
-    );
-    await client.query(
       'DELETE FROM "proposal_join_request" WHERE "proposalId" = ANY($1::text[])',
       [proposalIds],
     );
-    await client.query(
-      'DELETE FROM "payment_recipient_snapshot" WHERE "subjectType" = \'proposal\' AND "subjectId" = ANY($1::text[])',
-      [proposalIds],
-    );
+    // Do NOT delete from proposal_decision or payment_recipient_snapshot here:
+    // evaluateGroupDeletionStatus guarantees zero rows exist, so keeping these
+    // deletes absent ensures any future guard regression fails loudly.
     await client.query(
       `DELETE FROM "in_app_notification"
        WHERE "proposalId" = ANY($1::text[])

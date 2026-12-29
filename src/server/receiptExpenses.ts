@@ -16,7 +16,7 @@ import { receiptImageBodyLimit, receiptImageInput, sanitizeReceiptPng } from './
 import { receiptOcrSchema, receiptOcrWarnings } from '../shared/receiptOcr.js';
 import type { ReceiptOcrProvider } from './receiptOcr.js';
 import { recordAnalyticsEvent } from './analytics.js';
-import { assertGroupActive, lockGroup } from './deletionGuards.js';
+import { GROUP_ARCHIVED_ERROR, lockGroup } from './deletionGuards.js';
 
 const versionParams = idParamsSchema.extend({ version: z.coerce.number().int().min(1).max(2_147_483_647) });
 
@@ -269,9 +269,9 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
     const userId = actor(request);
     const groupId = params.data.id;
     const result = await transaction(pool, async client => {
-      const active = await assertGroupActive(client, groupId, 'FOR SHARE');
-      if (!active.ok) return error(reply, active.status, active.error);
-      if (!await isMember(client, groupId, userId)) return error(reply, 404, 'Not found');
+      const lockedGroup = await lockGroup(client, groupId, 'FOR SHARE');
+      if (!lockedGroup || !await isMember(client, groupId, userId)) return error(reply, 404, 'Not found');
+      if (lockedGroup.archivedAt !== null) return error(reply, 409, GROUP_ARCHIVED_ERROR);
       if (!draft.success) {
         reply.code(400).send({ error: 'Invalid receipt', issues: draft.error.issues });
         return;

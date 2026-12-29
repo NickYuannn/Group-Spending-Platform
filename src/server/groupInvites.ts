@@ -24,7 +24,7 @@ import {
   type PrivateGroupInviteMode,
 } from '../shared/groupInvites.js';
 import type { Auth } from './auth.js';
-import { assertGroupActive, GROUP_ARCHIVED_ERROR, lockGroup } from './deletionGuards.js';
+import { GROUP_ARCHIVED_ERROR, lockGroup } from './deletionGuards.js';
 
 const GENERIC_UNAVAILABLE_ERROR = 'Unable to join with this invite link.';
 const GENERIC_THROTTLED_ERROR = 'Too many attempts. Please try again later.';
@@ -193,19 +193,19 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const active = await assertGroupActive(client, params.data.id, 'FOR SHARE');
-      if (!active.ok) {
-        await client.query('ROLLBACK');
-        return reply.code(active.status).send({ error: active.error });
-      }
-      if (active.group.ownerId !== userId) {
+      const lockedGroup = await lockGroup(client, params.data.id, 'FOR SHARE');
+      if (!lockedGroup || lockedGroup.ownerId !== userId) {
         await client.query('ROLLBACK');
         return reply.code(404).send({ error: 'Not found' });
       }
-      const member = await client.query('SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2 FOR SHARE', [active.group.id, userId]);
+      const member = await client.query('SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2 FOR SHARE', [lockedGroup.id, userId]);
       if (member.rowCount !== 1) {
         await client.query('ROLLBACK');
         return reply.code(404).send({ error: 'Not found' });
+      }
+      if (lockedGroup.archivedAt !== null) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
       }
       const res = await client.query<{
         id: string;
@@ -362,14 +362,14 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const active = await assertGroupActive(client, params.data.id, 'FOR SHARE');
-      if (!active.ok) {
-        await client.query('ROLLBACK');
-        return reply.code(active.status).send({ error: active.error });
-      }
-      if (active.group.ownerId !== userId) {
+      const lockedGroup = await lockGroup(client, params.data.id, 'FOR SHARE');
+      if (!lockedGroup || lockedGroup.ownerId !== userId) {
         await client.query('ROLLBACK');
         return reply.code(404).send({ error: 'Not found' });
+      }
+      if (lockedGroup.archivedAt !== null) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
       }
       await client.query(
         'SELECT id FROM "group_guest_member" WHERE id = $1 AND "groupId" = $2 FOR UPDATE',
@@ -536,11 +536,11 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
       return reply.code(409).send({ error: GENERIC_UNAVAILABLE_ERROR });
     }
     const row = res.rows[0];
-    if (row.archivedAt !== null) {
-      return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
-    }
     if (row.revokedAt !== null || row.expired || (row.maxUses !== null && row.useCount >= row.maxUses)) {
       return reply.code(409).send({ error: GENERIC_UNAVAILABLE_ERROR });
+    }
+    if (row.archivedAt !== null) {
+      return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
     }
     return {
       groupName: row.groupName,
@@ -572,10 +572,10 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
         return reply.code(403).send({ error: GENERIC_UNAVAILABLE_ERROR });
       }
 
-      const active = await assertGroupActive(client, candidate.rows[0].groupId, 'FOR SHARE');
-      if (!active.ok) {
+      const lockedGroup = await lockGroup(client, candidate.rows[0].groupId, 'FOR SHARE');
+      if (!lockedGroup) {
         await client.query('ROLLBACK');
-        return reply.code(active.status === 409 ? 409 : 403).send({ error: active.status === 409 ? active.error : GENERIC_UNAVAILABLE_ERROR });
+        return reply.code(403).send({ error: GENERIC_UNAVAILABLE_ERROR });
       }
 
       const inviteId = candidate.rows[0].id;
@@ -637,6 +637,10 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
       if (invite.revokedAt !== null || invite.expired || (invite.maxUses !== null && invite.useCount >= invite.maxUses)) {
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: GENERIC_UNAVAILABLE_ERROR });
+      }
+      if (lockedGroup.archivedAt !== null) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
       }
 
       const clientIpHash = hashGroupInviteClientIp(invite.id, request.ip || 'unknown');

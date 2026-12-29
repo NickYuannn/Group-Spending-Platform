@@ -5,7 +5,7 @@ import type { Pool } from 'pg';
 import { canonicalPair, directInviteSchema, friendRequestSchema, idParamsSchema, inviteParamsSchema, respondInviteSchema } from '../shared/contracts.js';
 import { recordGroupActivation } from './analytics.js';
 import type { Auth } from './auth.js';
-import { assertGroupActive } from './deletionGuards.js';
+import { GROUP_ARCHIVED_ERROR, lockGroup } from './deletionGuards.js';
 
 const NEUTRAL_REQUEST_MESSAGE = 'If an account matches that email, a friend request has been sent.';
 const FRIEND_RATE_WINDOW_MS = 10 * 60 * 1000;
@@ -191,19 +191,19 @@ export function registerSocial(app: FastifyInstance, auth: Auth, pool: Pool, bas
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const active = await assertGroupActive(client, params.data.id, 'FOR SHARE');
-      if (!active.ok) {
-        await client.query('ROLLBACK');
-        return reply.code(active.status).send({ error: active.error });
-      }
-      if (active.group.ownerId !== userId) {
+      const lockedGroup = await lockGroup(client, params.data.id, 'FOR SHARE');
+      if (!lockedGroup || lockedGroup.ownerId !== userId) {
         await client.query('ROLLBACK');
         return reply.code(404).send({ error: 'Not found' });
       }
-      const ownerMember = await client.query('SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2 FOR SHARE', [active.group.id, userId]);
+      const ownerMember = await client.query('SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2 FOR SHARE', [lockedGroup.id, userId]);
       if (ownerMember.rowCount !== 1) {
         await client.query('ROLLBACK');
         return reply.code(404).send({ error: 'Not found' });
+      }
+      if (lockedGroup.archivedAt !== null) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
       }
       const existingMember = await client.query('SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2', [params.data.id, input.data.inviteeId]);
       if (existingMember.rowCount) {
@@ -251,21 +251,31 @@ export function registerSocial(app: FastifyInstance, auth: Auth, pool: Pool, bas
         return reply.code(404).send({ error: 'Not found' });
       }
       let groupName = '';
+      let groupArchived = false;
       if (input.data.action === 'accept') {
-        const active = await assertGroupActive(client, candidate.rows[0].groupId, 'FOR NO KEY UPDATE');
-        if (!active.ok) {
+        const lockedGroup = await lockGroup(client, candidate.rows[0].groupId, 'FOR NO KEY UPDATE');
+        if (!lockedGroup) {
           await client.query('ROLLBACK');
-          return reply.code(active.status).send({ error: active.error });
+          return reply.code(404).send({ error: 'Not found' });
         }
-        groupName = active.group.name;
+        groupName = lockedGroup.name;
+        groupArchived = lockedGroup.archivedAt !== null;
       }
-      const locked = await client.query(
-        'SELECT id, "groupId", "inviteeId", status FROM "direct_group_invite" WHERE id = $1 FOR UPDATE',
+      const locked = await client.query<{ id: string; groupId: string; inviteeId: string; status: string; expired: boolean }>(
+        'SELECT id, "groupId", "inviteeId", status, ("expiresAt" <= clock_timestamp()) AS expired FROM "direct_group_invite" WHERE id = $1 FOR UPDATE',
         [params.data.id],
       );
       if (!locked.rowCount || locked.rows[0].inviteeId !== userId) {
         await client.query('ROLLBACK');
         return reply.code(404).send({ error: 'Not found' });
+      }
+      if (locked.rows[0].status !== 'PENDING' || locked.rows[0].expired) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Invitation is no longer available' });
+      }
+      if (input.data.action === 'accept' && groupArchived) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
       }
       const nextStatus = input.data.action === 'accept' ? 'ACCEPTED' : 'DECLINED';
       const updated = await client.query(

@@ -16,6 +16,7 @@ import {
   revokeUnredeemedGuestInvitations,
 } from './guests.js';
 import { recordAuditEvent } from './ledger.js';
+import { lockGroup } from './deletionGuards.js';
 
 export const updateGuestDisplayNameSchema = z.object({
   displayName: guestDisplayNameSchema,
@@ -190,7 +191,7 @@ export function registerGuestManagement(
   }
 
   /**
-   * Canonical lock order: proposal -> membership -> transaction_participant -> guest_invitation -> guest_session.
+   * Canonical lock order: group -> proposal -> membership -> transaction_participant -> guest_invitation -> guest_session.
    */
   async function loadProposalOrganizer(
     client: PoolClient,
@@ -203,6 +204,14 @@ export function registerGuestManagement(
     currentVersion: number;
     mode: string | null;
   } | null> {
+    // Unlocked lookup so canonical lock order is always group -> proposal.
+    const candidate = await client.query<{ groupId: string }>(
+      'SELECT "groupId" FROM "proposal" WHERE id = $1',
+      [proposalId],
+    );
+    if (candidate.rowCount !== 1 || !await lockGroup(client, candidate.rows[0].groupId, 'FOR SHARE')) {
+      return null;
+    }
     const res = await client.query<{
       id: string;
       groupId: string;
