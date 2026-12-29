@@ -596,7 +596,7 @@ export function CheckoutAndSettlementPanel({
               editable={isBuyer && checkout.mode === 'pilot'}
               onEvidenceChange={loadAll}
             />}
-            {checkout.purchaseRecord && isBuyer && <p className="prompt-muted">Receipt ref {checkout.purchaseRecord.receiptReference}</p>}
+            {checkout.purchaseRecord && <p className="prompt-muted">Receipt ref {checkout.purchaseRecord.receiptReference}</p>}
           </>
         )}
 
