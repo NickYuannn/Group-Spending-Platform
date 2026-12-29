@@ -6,7 +6,7 @@ An AI-assisted group shopping platform for roommates, friends and families. Inst
 
 ## Status
 
-Planning / pre-MVP. No live payment processing, bank accounts, card storage or automated merchant checkout is implemented. The repository name is temporary; product branding is undecided.
+Planning / pre-MVP. No live payment processing, bank accounts, card storage or automated merchant checkout is implemented. Product branding is undecided.
 
 ## Example
 

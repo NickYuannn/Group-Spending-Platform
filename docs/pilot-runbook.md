@@ -1,6 +1,6 @@
 # Roommate pilot runbook
 
-The local rehearsal uses four test accounts, a disposable PostgreSQL database, and fictional purchase and payment references. Issues [#19](https://github.com/NickYuannn/animated-octo-guacamole/issues/19) and [#20](https://github.com/NickYuannn/animated-octo-guacamole/issues/20) stay open until real groups can participate.
+The local rehearsal uses four test accounts, a disposable PostgreSQL database, and fictional purchase and payment references. Issues [#19](https://github.com/NickYuannn/Group-Spending-Platform/issues/19) and [#20](https://github.com/NickYuannn/Group-Spending-Platform/issues/20) stay open until real groups can participate.
 
 ## Rehearse locally
 
