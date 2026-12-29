@@ -1,5 +1,6 @@
 import { joinDecisionSchema, loadProposalJoinRequests, respondToProposalJoinRequest } from './proposalJoinRequests.js';
 import { randomUUID } from 'node:crypto';
+import { loadPurchaseSummary } from './purchaseSummary.js';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
@@ -230,12 +231,19 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
       && ['NEGOTIATING', 'APPROVED'].includes(p.status)
       && !isProposalLockedStatus(p.status);
 
+    const record = ownPart && await client.query<{ id: string }>(
+      'SELECT id FROM purchase_record WHERE "proposalId" = $1 AND "versionId" = $2', [p.id, p.versionId],
+    );
+    const purchaseSummary = record && record.rows[0]
+      ? await loadPurchaseSummary(client, record.rows[0].id, null, guest.participantId)
+      : undefined;
     const joinRequests = canDecide
       ? await loadProposalJoinRequests(client, p.id, p.versionId, { participantId: guest.participantId })
       : [];
     return {
       subjectType: 'proposal' as const,
       subjectId: p.id,
+      purchaseSummary,
       joinRequests: joinRequests.map(({ id, requesterName, requesterUserId }) => {
         if (p.allocationMode !== 'equal' || totalCents === null || partsRes.rows.length >= 100) {
           return { id, requesterName, revisedShares: [] };
@@ -729,9 +737,9 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
       const nextVersion = prop.currentVersion + 1;
       const nextVersionId = randomUUID();
       await client.query(
-        `INSERT INTO "proposal_version" (id, "proposalId", version, item, "budgetCents", requirements, "productUrl", "totalCents", "allocationMode", "buyerId", "offerId", "createdBy")
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'custom', $9, $10, (SELECT "createdBy" FROM "proposal" WHERE id = $2))`,
-        [nextVersionId, prop.id, nextVersion, curVer.item, curVer.budgetCents, curVer.requirements, curVer.productUrl, totalCents, curVer.buyerId, curVer.offerId],
+        `INSERT INTO "proposal_version" (id, "proposalId", version, item, "budgetCents", requirements, "productUrl", "totalCents", "allocationMode", "buyerId", "offerId", "createdBy", "revisionGuestActorId")
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'custom', $9, $10, (SELECT "createdBy" FROM "proposal" WHERE id = $2), $11)`,
+        [nextVersionId, prop.id, nextVersion, curVer.item, curVer.budgetCents, curVer.requirements, curVer.productUrl, totalCents, curVer.buyerId, curVer.offerId, guest.participantId],
       );
       await client.query(
         `INSERT INTO "proposal_participant" ("versionId", "participantId", "userId", "amountCents")

@@ -355,9 +355,30 @@ describe('guest negotiation, approval, claim and external payment reporting (#93
       verified: false,
     });
 
+    const attachment = '/api/guest/proposal/purchase-evidence';
+    const history = '/api/guest/proposal/purchase-activity';
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC';
+    expect((await app.inject({ method: 'PUT', url: `/api/proposals/${proposalId}/purchase-evidence`,
+      headers: { cookie: owner.cookie, origin: baseURL }, payload: { pngBase64, redacted: true } })).statusCode).toBe(200);
+    const purchase = await app.inject({ url: '/api/guest/proposal', headers: { cookie: guestCookie } });
+    expect(purchase.json().purchaseSummary).toMatchObject({ ownShareCents: guestShare, hasAttachment: true });
+    expect(purchase.body).not.toContain('ORDER-93');
+    expect((await app.inject({ url: attachment, headers: { cookie: guestCookie } })).statusCode).toBe(200);
+    const memberReport = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/settlement/external`,
+      headers: { cookie: member.cookie, origin: baseURL },
+      payload: { expectedVersion: 4, amountCents: 100, reference: 'member-private-note', idempotencyKey: randomUUID() } });
+    expect(memberReport.statusCode).toBe(201);
+    const activity = await app.inject({ url: history, headers: { cookie: guestCookie } });
+    expect(activity.statusCode).toBe(200);
+    expect(activity.body).not.toMatch(/Venmo-93|member-private-note/);
+    expect(activity.json().entries.filter((entry: { action: string }) => entry.action === 'payment.reported'))
+      .toEqual([expect.objectContaining({ byViewer: true, actorRole: 'guest', mode: 'pilot' })]);
+
     // Organizer revokes guest session -> subsequent guest actions immediately return 401.
     expect((await app.inject({ method: 'DELETE', url: `/api/proposals/${proposalId}/guests/${guestParticipantId}/sessions`, headers: { cookie: owner.cookie, origin: baseURL } })).statusCode).toBe(204);
     expect((await app.inject({ method: 'GET', url: '/api/guest/proposal', headers: { cookie: guestCookie } })).statusCode).toBe(401);
+    expect((await app.inject({ url: attachment, headers: { cookie: guestCookie } })).statusCode).toBe(401);
+    expect((await app.inject({ url: history, headers: { cookie: guestCookie } })).statusCode).toBe(401);
   }, 20000);
 
   it('handles mixed registered + guest proposals safely across submit, revision, accept-counteroffer, claim, reopen-price-change and sandbox funding', async () => {

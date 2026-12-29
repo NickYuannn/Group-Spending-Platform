@@ -61,6 +61,10 @@ Purchase lifecycle: DRAFT → NEGOTIATING → APPROVED → AWAITING_FUNDING → 
 - One settlement per purchase version; repeated requests and concurrent approvals must be safe. No client-supplied balance or status is authoritative.
 - Merchant links may expire; recheck source/price before checkout when possible. AI cannot trigger financial actions.
 
+Pilot purchase evidence separates purchase completion from reimbursement settlement. The buyer may record the actual merchant and upload a private, redacted merchant screenshot. Active purchase participants can download the screenshot for up to 30 days. The buyer can remove it without changing purchase or reimbursement records. The shareable app-generated confirmation contains the reported purchase total and contribution status and omits private evidence and participant details by default.
+
+Purchase activity preserves actor attribution and proposal version, and records new events with the underlying change in the same transaction. Reimbursement activity omits raw notes, payout details and references. Guest access remains scoped to the invited purchase and the guest's own payment events. Activity records are protected group history. Media can be deleted independently of that history, and account retention and redaction rules must account for both when implementing #82.
+
 ## 6. Proposed system design
 
 React/TypeScript/Tailwind responsive web client; Fastify API; PostgreSQL/Drizzle; Supabase Auth; shopping provider and payment provider interfaces. Technology choices remain provisional until foundation work.

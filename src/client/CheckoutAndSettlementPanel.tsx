@@ -13,10 +13,9 @@ import {
 import { formatDollars, parseDollarCents } from './DiscoveryPanel.js';
 import { createLatestOnly } from './latest.js';
 import { PaymentLinksPanel } from './PaymentLinksPanel.js';
+import { PurchaseSummary } from './PurchaseSummary.js';
 import { useRevalidate } from './revalidate.js';
 import './checkoutPanel.css';
-
-type Member = { id: string; name: string };
 
 export function checkoutModeLabel(mode: 'sandbox' | 'pilot' | null): string {
   if (mode === 'sandbox') return 'Sandbox · Simulated';
@@ -84,7 +83,6 @@ export function CheckoutAndSettlementPanel({
   proposalId,
   proposalStatus,
   proposalVersion,
-  members,
   userId,
   isParticipant,
   demoOffer = false,
@@ -94,7 +92,6 @@ export function CheckoutAndSettlementPanel({
   proposalId: string;
   proposalStatus: string;
   proposalVersion: number;
-  members: Member[];
   userId: string;
   isParticipant: boolean;
   demoOffer?: boolean;
@@ -188,7 +185,6 @@ export function CheckoutAndSettlementPanel({
 
   if (!visible) return null;
 
-  const nameOf = (id: string | null) => (id ? (members.find(m => m.id === id)?.name ?? id) : 'Not selected');
   const isBuyer = !!checkout?.buyerId && checkout.buyerId === userId;
   const activeMode = checkout?.mode ?? (proposalStatus === 'READY_FOR_CHECKOUT' ? 'sandbox' : 'pilot');
   const ownObligation: ReimbursementObligationView | null =
@@ -280,11 +276,13 @@ export function CheckoutAndSettlementPanel({
     if (finalTotalCents === null) return;
     const receiptReference = String(form.get('receiptRef') ?? '').trim();
     const note = String(form.get('note') ?? '').trim() || undefined;
-    await runAction(JSON.stringify(['confirm', mode, proposalVersion, finalTotalCents, receiptReference, note]), async idempotencyKey => {
+    const merchant = String(form.get('merchant') ?? '').trim() || undefined;
+    const purchasedOn = String(form.get('purchasedOn') ?? '') || undefined;
+    await runAction(JSON.stringify(['confirm', mode, proposalVersion, finalTotalCents, receiptReference, note, merchant, purchasedOn]), async idempotencyKey => {
       await fetchJson(`/api/proposals/${proposalId}/checkout/confirm`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ mode, expectedVersion: proposalVersion, finalTotalCents, receiptReference, note, idempotencyKey }),
+        body: JSON.stringify({ mode, expectedVersion: proposalVersion, finalTotalCents, receiptReference, note, merchant, purchasedOn, idempotencyKey }),
       });
       setPriceChangedCents(null);
       setNotice(mode === 'sandbox' ? 'Simulated purchase recorded.' : 'Pilot purchase reported (unverified).');
@@ -557,6 +555,10 @@ export function CheckoutAndSettlementPanel({
                     required
                   />
                 </label>
+                {checkout.mode === 'pilot' && <>
+                  <label className="block">Actual merchant (optional)<input name="merchant" maxLength={160} /></label>
+                  <label className="block">Purchase date (optional)<input name="purchasedOn" type="date" /></label>
+                </>}
                 <label className="block">
                   Receipt / order reference
                   <input name="receiptRef" maxLength={200} placeholder="ORD-12345" required />
@@ -587,22 +589,16 @@ export function CheckoutAndSettlementPanel({
               </div>
             )}
 
-            {checkout.purchaseRecord && (
-              <dl className="cp-meta-grid">
-                <div className="cp-meta-item">
-                  <dt>Receipt ref</dt>
-                  <dd>{checkout.purchaseRecord.receiptReference}</dd>
-                </div>
-                <div className="cp-meta-item">
-                  <dt>Final total</dt>
-                  <dd>${formatDollars(checkout.purchaseRecord.finalTotalCents)}</dd>
-                </div>
-                <div className="cp-meta-item">
-                  <dt>Recorded by</dt>
-                  <dd>{nameOf(checkout.purchaseRecord.recordedBy)}</dd>
-                </div>
-              </dl>
-            )}
+            {checkout.purchaseSummary && settlement && <PurchaseSummary
+              summary={checkout.purchaseSummary}
+              settlementLabel={settlement.overallStatus === 'RECIPIENT_CONFIRMED' || settlement.overallStatus === 'SIMULATED_SETTLED'
+                ? 'All contributions settled'
+                : settlement.confirmationLabel ?? 'Settlement pending'}
+              evidenceUrl={`/api/proposals/${proposalId}/purchase-evidence`}
+              editable={isBuyer && checkout.mode === 'pilot'}
+              onEvidenceChange={loadAll}
+            />}
+            {checkout.purchaseRecord && isBuyer && <p className="prompt-muted">Receipt ref {checkout.purchaseRecord.receiptReference}</p>}
           </>
         )}
 

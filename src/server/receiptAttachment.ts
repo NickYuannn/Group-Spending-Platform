@@ -1,7 +1,13 @@
 ﻿import { promisify } from 'node:util';
 import { crc32, deflate, inflate } from 'node:zlib';
+import { z } from 'zod';
 
 export const receiptImageLimit = 1024 * 1024;
+export const receiptImageInput = z.strictObject({
+  redacted: z.literal(true),
+  pngBase64: z.base64().min(1).max(4 * Math.ceil(receiptImageLimit / 3)),
+});
+export const receiptImageBodyLimit = 4 * Math.ceil(receiptImageLimit / 3) + 128;
 const pixelLimit = 4_194_304;
 const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const compress = promisify(deflate);

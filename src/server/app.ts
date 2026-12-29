@@ -11,6 +11,8 @@ import { registerReceiptExpenses } from './receiptExpenses.js';
 import type { ReceiptOcrProvider } from './receiptOcr.js';
 import { registerFunding, type FundingOptions } from './funding.js';
 import { registerCheckout } from './checkout.js';
+import { registerPurchaseEvidence } from './purchaseEvidence.js';
+import { registerPurchaseActivity } from './purchaseActivity.js';
 import { registerSettlement } from './settlement.js';
 import { registerReadiness } from './readiness.js';
 import { registerAnalytics } from './analytics.js';
@@ -52,7 +54,7 @@ export function buildApp(auth?: Auth, baseURL = 'http://localhost:5173', pool?: 
       if (!session) return reply.code(401).send({ error: 'Unauthorized' });
       return { id: session.user.id, name: session.user.name, email: session.user.email };
     });
-    if (pool) { registerGroups(app, auth, pool, baseURL); registerGroupInvites(app, auth, pool, baseURL); registerProposals(app, auth, pool, baseURL, discovery); registerProposalJoinRequests(app, auth, pool, baseURL); registerReceiptExpenses(app, auth, pool, baseURL, receiptOcr); registerGuests(app, auth, pool, baseURL); registerGuestActions(app, auth, pool, baseURL); registerGuestManagement(app, auth, pool, baseURL); registerGuestConversion(app, auth, pool, baseURL); registerFunding(app, auth, pool, baseURL, fundingOptions); registerCheckout(app, auth, pool, baseURL, affiliateOptions?.programs); registerAffiliate(app, auth, pool, baseURL, affiliateOptions); registerSettlement(app, auth, pool, baseURL); registerReadiness(app, auth, pool, baseURL); registerAnalytics(app, auth, pool); registerSocial(app, auth, pool, baseURL); registerPayouts(app, auth, pool, baseURL); }
+    if (pool) { registerGroups(app, auth, pool, baseURL); registerGroupInvites(app, auth, pool, baseURL); registerProposals(app, auth, pool, baseURL, discovery); registerProposalJoinRequests(app, auth, pool, baseURL); registerReceiptExpenses(app, auth, pool, baseURL, receiptOcr); registerGuests(app, auth, pool, baseURL); registerGuestActions(app, auth, pool, baseURL); registerGuestManagement(app, auth, pool, baseURL); registerGuestConversion(app, auth, pool, baseURL); registerFunding(app, auth, pool, baseURL, fundingOptions); registerCheckout(app, auth, pool, baseURL, affiliateOptions?.programs); registerPurchaseEvidence(app, auth, pool, baseURL); registerPurchaseActivity(app, auth, pool); registerAffiliate(app, auth, pool, baseURL, affiliateOptions); registerSettlement(app, auth, pool, baseURL); registerReadiness(app, auth, pool, baseURL); registerAnalytics(app, auth, pool); registerSocial(app, auth, pool, baseURL); registerPayouts(app, auth, pool, baseURL); }
   }
   return app;
 }

@@ -267,3 +267,10 @@
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+
+.purchase-share-preview {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+}

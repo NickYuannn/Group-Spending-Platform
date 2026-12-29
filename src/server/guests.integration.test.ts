@@ -13,8 +13,6 @@ const pool = new pg.Pool({ connectionString: databaseURL });
 const baseURL = 'http://localhost:5173';
 const auth = createAuth(pool, { baseURL, secret: 'test-only-secret-123456789012345678901234567890' });
 const app = buildApp(auth, baseURL, pool);
-const userIds: string[] = [];
-const groupIds: string[] = [];
 
 async function signup(index: number) {
   const email = `guest-id-${randomUUID()}@example.test`;
@@ -27,7 +25,6 @@ async function signup(index: number) {
   });
   expect(result.statusCode).toBe(200);
   const id = result.json().user.id as string;
-  userIds.push(id);
   const rawCookies = result.headers['set-cookie'];
   const cookies = Array.isArray(rawCookies) ? rawCookies : [String(rawCookies ?? '')];
   const cookie = cookies.find(item => item.includes('session_token='));
@@ -58,7 +55,6 @@ async function createGroupAndProposal(ownerCookie: string, memberIds: string[], 
   });
   expect(groupRes.statusCode).toBe(201);
   const groupId = groupRes.json().id as string;
-  groupIds.push(groupId);
   const propRes = await app.inject({
     method: 'POST',
     url: `/api/groups/${groupId}/proposals`,
@@ -79,19 +75,7 @@ async function createGroupAndProposal(ownerCookie: string, memberIds: string[], 
 describe('scoped guest participant identity and sessions', () => {
   beforeAll(async () => { await app.ready(); });
   afterAll(async () => {
-    if (groupIds.length) {
-      const propIdsRes = await pool.query<{ id: string }>('SELECT id FROM "proposal" WHERE "groupId" = ANY($1::text[])', [groupIds]);
-      const propIds = propIdsRes.rows.map(r => r.id);
-      await pool.query('DELETE FROM "proposal" WHERE "groupId" = ANY($1::text[])', [groupIds]);
-      if (propIds.length) {
-        await pool.query('DELETE FROM "transaction_preview_link" WHERE "subjectType" = \'proposal\' AND "subjectId" = ANY($1::text[])', [propIds]);
-        await pool.query('DELETE FROM "transaction_participant" WHERE "subjectType" = \'proposal\' AND "subjectId" = ANY($1::text[])', [propIds]);
-      }
-      await pool.query('DELETE FROM "group" WHERE id = ANY($1::text[])', [groupIds]);
-    }
-    if (userIds.length) {
-      await pool.query('DELETE FROM "user" WHERE id = ANY($1::text[])', [userIds]);
-    }
+    // Submitted proposals have append-only activity. The disposable DB owns fixture cleanup.
     await app.close();
     await pool.end();
   });

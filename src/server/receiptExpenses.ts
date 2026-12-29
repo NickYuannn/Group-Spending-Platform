@@ -12,16 +12,11 @@ import { z } from 'zod';
 import { idParamsSchema } from '../shared/contracts.js';
 import { isDatabaseText, receiptDraftSchema, receiptEditSchema, reconcileReceipt, type ReceiptDraft } from '../shared/receiptExpenses.js';
 import type { Auth } from './auth.js';
-import { receiptImageLimit, sanitizeReceiptPng } from './receiptAttachment.js';
+import { receiptImageBodyLimit, receiptImageInput, sanitizeReceiptPng } from './receiptAttachment.js';
 import { receiptOcrSchema, receiptOcrWarnings } from '../shared/receiptOcr.js';
 import type { ReceiptOcrProvider } from './receiptOcr.js';
 import { recordAnalyticsEvent } from './analytics.js';
 
-const receiptImageInput = z.strictObject({
-  redacted: z.literal(true),
-  pngBase64: z.base64().min(1).max(4 * Math.ceil(receiptImageLimit / 3)),
-});
-const receiptImageBodyLimit = 4 * Math.ceil(receiptImageLimit / 3) + 128;
 const versionParams = idParamsSchema.extend({ version: z.coerce.number().int().min(1).max(2_147_483_647) });
 
 const reimbursementAction = z.discriminatedUnion('action', [

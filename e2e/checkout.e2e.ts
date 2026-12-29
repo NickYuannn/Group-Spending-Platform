@@ -118,8 +118,33 @@ test('completes pilot price reapproval and simulated settlement from the purchas
     await buyerPage.evaluate(() => window.dispatchEvent(new Event('focus')));
     await buyerPage.getByRole('button', { name: 'Start pilot checkout (unverified funds)' }).click();
     await buyerPage.getByLabel('Receipt / order reference').fill('SAMPLE-PILOT');
+    await buyerPage.getByLabel('Actual merchant (optional)').fill('Example Appliances');
+    await buyerPage.getByLabel('Purchase date (optional)').fill('2026-12-28');
     await buyerPage.getByRole('button', { name: 'Report real purchase (unverified)' }).click();
     await expect(buyerPage.getByText('SAMPLE-PILOT')).toBeVisible();
+    const summary = buyerPage.getByRole('region', { name: 'Purchase summary' });
+    await expect(summary.getByText('Purchase complete', { exact: true })).toBeVisible();
+    await expect(summary).not.toContainText('All contributions settled');
+    await summary.getByText('Manage private merchant evidence', { exact: true }).click();
+    await summary.getByLabel('Redacted merchant evidence').setInputFiles({
+      name: 'sample.png', mimeType: 'image/png',
+      buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC', 'base64'),
+    });
+    await summary.getByLabel('I removed sensitive details.').check();
+    await summary.getByRole('button', { name: 'Upload evidence' }).click();
+    await expect(summary.getByRole('link', { name: 'Download private merchant evidence (buyer-provided)' })).toBeVisible();
+    await summary.getByRole('button', { name: 'Share confirmation' }).click();
+    const preview = summary.getByLabel('Share preview');
+    await expect(preview).toHaveValue(/Pilot microwave[\s\S]*110\.00/);
+    await expect(preview).not.toHaveValue(/SAMPLE-PILOT|Buyer\n/);
+    await expect(preview).toHaveValue(/Example Appliances/);
+    const printWindowReady = buyerPage.waitForEvent('popup');
+    await summary.getByRole('button', { name: 'Print or save as PDF' }).click();
+    const printWindow = await printWindowReady;
+    await expect(printWindow.locator('pre')).toHaveText(await preview.inputValue());
+    await printWindow.close();
+    await buyerPage.getByText('Purchase activity', { exact: true }).click();
+    await expect(buyerPage.getByRole('list', { name: 'Purchase activity, newest first' })).toContainText('Purchase reported');
     await memberPage.evaluate(() => window.dispatchEvent(new Event('focus')));
     await memberPage.getByLabel('External reimbursement amount ($)').fill('55.00');
     await memberPage.getByLabel('External payment reference').fill('SAMPLE-PAYMENT');
@@ -138,6 +163,7 @@ test('completes pilot price reapproval and simulated settlement from the purchas
     await expect(buyerPage.getByRole('list', { name: 'Settlement history' }))
       .toContainText('Simulated reimbursement settled');
     await expect(buyerPage.locator('.proposal-overview [data-proposal-status]').filter({ hasText: /^Settled in simulation$/ })).toBeVisible();
+    await expect(buyerPage.getByRole('region', { name: 'Purchase summary' })).toContainText('All contributions settled');
     await expect.soft(buyerPage.getByRole('button', { name: 'Revise proposal', exact: true })).toHaveCount(0);
     const ledger = buyerPage.getByRole('button', { name: /View simulated ledger history/ });
     await expect(ledger).toBeVisible();
