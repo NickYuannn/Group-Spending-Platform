@@ -11,6 +11,7 @@ import { createLatestOnly } from './latest.js';
 import { useRevalidate } from './revalidate.js';
 import { SandboxFunding } from './SandboxFunding.js';
 import { CheckoutAndSettlementPanel } from './CheckoutAndSettlementPanel.js';
+import { PurchaseActivity } from './PurchaseActivity.js';
 import { SplitChart, type SplitDatum } from './SplitChart.js';
 import { ProductPageLink } from './ProductPageLink.js';
 import { GuestInvitesPanel } from './GuestInvitesPanel.js';
@@ -528,12 +529,16 @@ export function Purchases({
           </div>
         )}
 
+        {version.participantIds.includes(userId) && detail.proposal.status !== 'DRAFT' && <PurchaseActivity
+          key={`activity-${detail.proposal.id}-${version.version}`}
+          url={`/api/proposals/${detail.proposal.id}/purchase-activity`}
+        />}
+
         <CheckoutAndSettlementPanel
           key={`checkout-${detail.proposal.id}-${version.version}`}
           proposalId={detail.proposal.id}
           proposalStatus={detail.proposal.status}
           proposalVersion={version.version}
-          members={members}
           userId={userId}
           isParticipant={version.participantIds.includes(userId)}
           demoOffer={isDemoMerchantUrl(version.productUrl, version.offer?.provenance.kind)}

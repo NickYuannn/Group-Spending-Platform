@@ -16,15 +16,12 @@ const links = new LinkImportService([
 ], secret, async () => [{ address: '93.184.215.14', family: 4 }],
 async () => '<title>Fixture stay</title><meta property="product:price:amount" content="35"><meta property="product:price:currency" content="USD">');
 const app = buildApp(createAuth(pool, { baseURL, secret }), baseURL, pool, new DiscoveryService(undefined, undefined, undefined, links));
-const users: string[] = [];
-const auditFixtureUsers = new Set<string>();
 
 async function signup(index: number) {
   const email = `proposal-${randomUUID()}@example.test`;
   const response = await app.inject({ method: 'POST', url: '/api/auth/sign-up/email', remoteAddress: `192.0.2.${index + 100}`, headers: { origin: baseURL }, payload: { email, name: `Person ${index}`, password: 'correct-horse-battery-staple' } });
   expect(response.statusCode).toBe(200);
   const id = response.json().user.id as string;
-  users.push(id);
   const values = response.headers['set-cookie'];
   const cookies = Array.isArray(values) ? values : [String(values ?? '')];
   const cookie = cookies.find(value => value.includes('session_token='));
@@ -35,14 +32,9 @@ async function signup(index: number) {
 describe('purchase proposals', () => {
   beforeAll(async () => { await app.ready(); });
   afterAll(async () => {
-    const removable = users.filter(id => !auditFixtureUsers.has(id));
-    if (removable.length) {
-      await pool.query('DELETE FROM "proposal" WHERE "createdBy" = ANY($1::text[])', [removable]);
-      await pool.query('DELETE FROM "transaction_participant" WHERE "userId" = ANY($1::text[]) OR "createdBy" = ANY($1::text[])', [removable]);
-      await pool.query('DELETE FROM "group" WHERE "ownerId" = ANY($1::text[])', [removable]);
-      await pool.query('DELETE FROM "user" WHERE id = ANY($1::text[])', [removable]);
-    }
-    await app.close(); await pool.end();
+    // Submitted proposals have append-only activity. The disposable DB owns fixture cleanup.
+    await app.close();
+    await pool.end();
   });
   it('requires an authenticated same-origin import and preserves booking provenance with the confirmed proposal terms', async () => {
     const owner = await signup(41);
@@ -286,11 +278,6 @@ describe('purchase proposals', () => {
       expect((await post(laterPath, buyer.cookie, { action: 'accept', expectedVersion: 5, customShares: laterShares })).statusCode).toBe(409);
     }
     await pool.query('UPDATE "proposal" SET status = $2 WHERE id = $1', [id, 'CANCELLED']);
-    // The successful funding path writes an immutable audit row. Its local
-    // fixtures are removed with the disposable database, like funding tests.
-    if ([200, 201].includes(start.statusCode)) {
-      for (const user of [buyer, member, newcomer, later]) auditFixtureUsers.add(user.id);
-    }
     const versionAfterRace = accept.statusCode === 200 ? 6 : 5;
     const closed = await post('join-requests', later.cookie, { expectedVersion: versionAfterRace });
     expect(closed.statusCode).toBe(409);

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { centsSchema } from './allocation.js';
+import { isDatabaseText, receiptDateSchema, receiptText } from './receiptExpenses.js';
 import {
   FUNDING_LOCKED_STATUSES,
   expectedVersionSchema,
@@ -30,9 +31,10 @@ export const receiptReferenceSchema = z
   .string()
   .trim()
   .min(1, 'Receipt or order reference is required')
-  .max(200);
+  .max(200)
+  .refine(isDatabaseText, 'Invalid receipt reference');
 
-export const checkoutNoteSchema = z.string().trim().max(1000).optional();
+export const checkoutNoteSchema = z.string().trim().max(1000).refine(isDatabaseText, 'Invalid checkout note').optional();
 
 export const openCheckoutSchema = z
   .object({
@@ -48,6 +50,8 @@ export const confirmPurchaseSchema = z
     expectedVersion: expectedVersionSchema,
     finalTotalCents: centsSchema,
     receiptReference: receiptReferenceSchema,
+    merchant: receiptText.optional(),
+    purchasedOn: receiptDateSchema.optional(),
     note: checkoutNoteSchema,
     idempotencyKey: idempotencyKeySchema,
   })
@@ -101,6 +105,33 @@ export type CheckoutSummary = {
   canOpenPilot: boolean;
   warning: string;
   purchaseRecord: PurchaseRecordView | null;
+  purchaseSummary?: PurchaseSummaryView;
+};
+
+export type PurchaseActivityEntry = {
+  id: string;
+  version: number;
+  actorRole: 'organizer' | 'buyer' | 'participant' | 'guest' | 'system';
+  byViewer: boolean;
+  action: string;
+  mode: CheckoutMode | null;
+  previousStatus: string | null;
+  nextStatus: string | null;
+  createdAt: string;
+};
+
+export type PurchaseSummaryView = {
+  item: string;
+  merchant: string;
+  buyerName: string;
+  purchasedOn: string | null;
+  recordedAt: string;
+  totalCents: number;
+  mode: CheckoutMode;
+  contributionsCents: number;
+  ownShareCents: number;
+  hasAttachment: boolean;
+  offerEstimate: { priceCents: number; shippingCents: number | null; taxCents: number | null } | null;
 };
 
 export type PriceChangeCheck =

@@ -68,12 +68,91 @@ async function createApprovedProposal(seed: number, totalCents = 10000, buyerSha
   expect((await app.inject({ method: 'PUT', url: `${base}/revision`, headers: buyer.headers, payload: { ...draft, expectedVersion: 2, buyerId: buyer.id } })).statusCode).toBe(200);
   expect((await app.inject({ method: 'POST', url: `${base}/approve`, headers: buyer.headers, payload: { expectedVersion: 3 } })).statusCode).toBe(200);
   expect((await app.inject({ method: 'POST', url: `${base}/approve`, headers: member.headers, payload: { expectedVersion: 3 } })).statusCode).toBe(200);
-  return { proposalId, base, buyer, member, outsider };
+  return { proposalId, base, groupId, buyer, member, outsider };
 }
 
 describe('manual merchant checkout and purchase confirmation (#13)', () => {
   beforeAll(async () => { await app.ready(); });
   afterAll(async () => { await app.close(); await pool.end(); });
+
+  it('keeps purchase evidence and activity scoped to split participants', async () => {
+    const f = await createApprovedProposal(19, 10000, 3000, { source: 'manual', offer: {
+      title: 'Microwave', merchant: 'Estimate merchant', url: 'https://merchant.example/microwave', priceCents: 9800,
+      currency: 'USD', shipping: { status: 'unknown' }, tax: { status: 'known', cents: 200 },
+    } });
+    const evidence = `${f.base}/purchase-evidence`;
+    const activity = `${f.base}/purchase-activity`;
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC';
+    const upload = (headers = f.buyer.headers, image = pngBase64) =>
+      app.inject({ method: 'PUT', url: evidence, headers, payload: { redacted: true, pngBase64: image } });
+    expect((await upload()).statusCode).toBe(404);
+    expect((await app.inject({ url: activity })).statusCode).toBe(401);
+    expect((await app.inject({ url: activity, headers: f.outsider.headers })).statusCode).toBe(404);
+    await pool.query('INSERT INTO membership ("groupId", "userId") VALUES ($1, $2)', [f.groupId, f.outsider.id]);
+    expect((await app.inject({ url: activity, headers: f.outsider.headers })).statusCode).toBe(404);
+    await expect(pool.query('DELETE FROM proposal WHERE id = $1', [f.proposalId]))
+      .rejects.toMatchObject({ code: '23503' });
+    const open = await app.inject({ method: 'POST', url: f.base + '/checkout/open',
+      headers: f.buyer.headers, payload: { mode: 'pilot', expectedVersion: 3, idempotencyKey: randomUUID() } });
+    expect(open.statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: f.base + '/checkout/confirm', headers: f.buyer.headers,
+      payload: { mode: 'pilot', expectedVersion: 3, finalTotalCents: 10000, purchasedOn: '0000-01-01',
+        receiptReference: 'test reference', idempotencyKey: randomUUID() } })).statusCode).toBe(400);
+    const confirm = await app.inject({ method: 'POST', url: f.base + '/checkout/confirm', headers: f.buyer.headers,
+      payload: { mode: 'pilot', expectedVersion: 3, finalTotalCents: 10000, merchant: 'Appliances Example', purchasedOn: '2026-12-28',
+        receiptReference: 'private reference', note: 'private note', idempotencyKey: randomUUID() } });
+    expect(confirm.statusCode).toBe(201);
+    expect(confirm.json().purchaseSummary).toMatchObject({ totalCents: 10000, ownShareCents: 3000,
+      merchant: 'Appliances Example', purchasedOn: '2026-12-28', contributionsCents: 7000, hasAttachment: false,
+      offerEstimate: { priceCents: 9800, shippingCents: null, taxCents: 200 } });
+    const history = await app.inject({ url: activity, headers: f.member.headers });
+    expect(history.statusCode).toBe(200);
+    expect(history.headers['cache-control']).toBe('no-store');
+    expect(history.body).not.toMatch(/private reference|private note/);
+    const events = history.json().entries;
+    expect(events.map((entry: { action: string }) => entry.action)).toEqual([
+      'checkout.purchase_reported', 'checkout.opened', 'proposal.approval_status',
+      'decision.approve', 'decision.approve', 'proposal.revised', 'proposal.submitted',
+    ]);
+    expect(events[0]).toMatchObject({ previousStatus: 'CHECKOUT_OPENED', nextStatus: 'PURCHASE_REPORTED' });
+    expect(events[1]).toMatchObject({ previousStatus: 'APPROVED', nextStatus: 'CHECKOUT_OPENED' });
+    expect(events[3]).toMatchObject({ byViewer: true, actorRole: 'participant', version: 3 });
+    expect(events[2]).toMatchObject({ previousStatus: 'NEGOTIATING', nextStatus: 'APPROVED' });
+    await expect(pool.query('DELETE FROM purchase_activity WHERE "proposalId" = $1', [f.proposalId]))
+      .rejects.toThrow(/append-only/i);
+    expect((await upload({ ...f.buyer.headers, origin: 'https://untrusted.example' })).statusCode).toBe(403);
+    expect((await upload(f.member.headers)).statusCode).toBe(403);
+    expect((await upload(f.outsider.headers)).statusCode).toBe(404);
+    expect((await upload(f.buyer.headers, 'aGVsbG8=')).statusCode).toBe(400);
+    expect((await upload(f.buyer.headers, 'A'.repeat(1_420_000))).statusCode).toBe(413);
+    expect((await upload()).statusCode).toBe(200);
+    expect((await app.inject({ url: evidence, headers: f.outsider.headers })).statusCode).toBe(404);
+    const download = await app.inject({ url: evidence, headers: f.member.headers });
+    expect(download.statusCode).toBe(200);
+    expect(download.headers).toMatchObject({
+      'cache-control': 'private, no-store', 'content-disposition': 'attachment; filename="purchase-evidence.png"',
+      'x-content-type-options': 'nosniff',
+    });
+    const observed = await app.inject({ url: f.base + '/checkout', headers: f.member.headers });
+    expect(observed.json().purchaseSummary).toMatchObject({ ownShareCents: 7000, hasAttachment: true });
+    await pool.query('UPDATE purchase_attachment SET "expiresAt" = clock_timestamp() WHERE "purchaseRecordId" = $1',
+      [confirm.json().purchaseRecord.id]);
+    expect((await app.inject({ url: evidence, headers: f.member.headers })).statusCode).toBe(404);
+    expect((await upload()).statusCode).toBe(200);
+    expect((await app.inject({ method: 'DELETE', url: evidence, headers: f.buyer.headers })).statusCode).toBe(200);
+    expect((await app.inject({ url: evidence, headers: f.member.headers })).statusCode).toBe(404);
+  });
+
+  it('attributes automatic expiry to the system when a participant refreshes funding', async () => {
+    const f = await createApprovedProposal(18);
+    expect((await app.inject({ method: 'POST', url: f.base + '/funding/start', headers: f.buyer.headers,
+      payload: { expectedVersion: 3, idempotencyKey: randomUUID() } })).statusCode).toBe(201);
+    await pool.query('UPDATE proposal SET "fundingExpiresAt" = clock_timestamp() WHERE id = $1', [f.proposalId]);
+    expect((await app.inject({ url: f.base + '/funding', headers: f.member.headers })).statusCode).toBe(200);
+    const history = await app.inject({ url: f.base + '/purchase-activity', headers: f.member.headers });
+    expect(history.json().entries[0]).toMatchObject({ action: 'funding.expired', actorRole: 'system', byViewer: false,
+      previousStatus: 'AWAITING_FUNDING', nextStatus: 'EXPIRED' });
+  });
 
   it('rejects pilot checkout for a saved demo offer and permits simulated checkout', async () => {
     const f = await createApprovedProposal(8, 10000, 3000, { source: 'catalog', offerId: demoCatalog.offers[0].id });

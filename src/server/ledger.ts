@@ -370,6 +370,7 @@ export type RecordAuditEventInput = {
   environment?: 'sandbox' | 'pilot';
   isSimulated?: boolean;
   details?: string | null;
+  statusTransition?: { previous: string; next: string; payerParticipantId?: string };
 };
 
 export async function recordAuditEvent(
@@ -393,10 +394,11 @@ export async function recordAuditEvent(
   }
   await client.query(
     `INSERT INTO "audit_event" (
-      id, "proposalId", "versionId", "actorId", "actorParticipantId", action, environment, "isSimulated", details
+      id, "proposalId", "versionId", "actorId", "actorParticipantId", action, environment, "isSimulated", details, "statusTransition"
     )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-    [randomUUID(), input.proposalId, input.versionId ?? null, input.actorId ?? null, input.actorParticipantId ?? null, action, environment, isSimulated, input.details ?? null],
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)`,
+    [randomUUID(), input.proposalId, input.versionId ?? null, input.actorId ?? null, input.actorParticipantId ?? null,
+      action, environment, isSimulated, input.details ?? null, input.statusTransition ? JSON.stringify(input.statusTransition) : null],
   );
 }
 

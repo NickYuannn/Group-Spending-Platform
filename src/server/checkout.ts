@@ -21,6 +21,7 @@ import { deriveFundingSummary } from '../shared/sandbox.js';
 import { recordAnalyticsEvent } from './analytics.js';
 import { resolveAffiliateLink, type AffiliateProgramConfig } from '../shared/affiliate.js';
 import type { Auth } from './auth.js';
+import { loadPurchaseSummary } from './purchaseSummary.js';
 import { hashIdempotencyPayload, readProposalLedger, recordAuditEvent } from './ledger.js';
 
 type ProposalRow = {
@@ -290,7 +291,8 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
       canOpenSandbox,
       canOpenPilot,
       warning: checkoutModeWarning(mode),
-      purchaseRecord: record ? mapPurchaseRecord(record) : null,
+      purchaseRecord: record && version.shares.some(share => share.userId === userId) ? mapPurchaseRecord(record) : null,
+      purchaseSummary: record ? await loadPurchaseSummary(client, record.id, userId, null) : undefined,
       earlyPurchaseAck,
     };
   }
@@ -411,6 +413,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
           versionId: version.id,
           actorId: userId,
           action: 'checkout.opened',
+          statusTransition: { previous: proposal.status, next: updated.rows[0].status },
           environment: 'sandbox',
           isSimulated: true,
           details: JSON.stringify({
@@ -449,6 +452,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         versionId: version.id,
         actorId: userId,
         action: 'checkout.opened',
+        statusTransition: { previous: proposal.status, next: updated.rows[0].status },
         environment: 'pilot',
         isSimulated: false,
         details: JSON.stringify({
@@ -515,6 +519,8 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         mode: input.data.mode,
         finalTotalCents: input.data.finalTotalCents,
         receiptReference: input.data.receiptReference,
+        ...(input.data.merchant ? { merchant: input.data.merchant } : {}),
+        ...(input.data.purchasedOn ? { purchasedOn: input.data.purchasedOn } : {}),
         note: input.data.note ?? null,
       });
 
@@ -599,9 +605,9 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         `INSERT INTO "purchase_record" (
           id, "proposalId", "versionId", mode, "buyerId", "idempotencyKey", "requestHash",
           "approvedTotalCents", "finalTotalCents", currency, "merchantUrl", "receiptReference",
-          "isSimulated", "verifiedFunds", note, "recordedBy"
+          "isSimulated", "verifiedFunds", note, "recordedBy", merchant, "purchasedOn"
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'USD', $10, $11, $12, $13, $14, $15)`,
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'USD', $10, $11, $12, $13, $14, $15, $16, $17)`,
         [
           recordId,
           proposal.id,
@@ -618,6 +624,8 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
           isSandbox,
           input.data.note ?? null,
           userId,
+          input.data.merchant ?? null,
+          input.data.purchasedOn ?? null,
         ],
       );
 
@@ -639,6 +647,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         versionId: version.id,
         actorId: userId,
         action: isSandbox ? 'checkout.purchase_recorded' : 'checkout.purchase_reported',
+        statusTransition: { previous: proposal.status, next: updated.rows[0].status },
         environment: input.data.mode,
         isSimulated: isSandbox,
         details: JSON.stringify({

@@ -1,3 +1,4 @@
+import { fileToBase64 } from './fileToBase64.js';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { receiptDraftSchema, type ReceiptDraft } from '../shared/receiptExpenses.js';
 import type { OcrReceipt } from '../shared/receiptOcr.js';
@@ -106,18 +107,6 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 const json = (method: string, body: unknown): RequestInit => ({
   method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
 });
-
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Could not read the PNG.'));
-    reader.onload = () => {
-      if (typeof reader.result !== 'string') return reject(new Error('Could not read the PNG.'));
-      resolve(reader.result.slice(reader.result.indexOf(',') + 1));
-    };
-    reader.readAsDataURL(file);
-  });
-}
 
 const money = (cents: number) => '$' + formatDollars(cents);
 

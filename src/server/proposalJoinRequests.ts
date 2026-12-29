@@ -246,12 +246,12 @@ export async function respondToProposalJoinRequest(
     const nextVersion = proposal.currentVersion + 1;
     const nextVersionId = randomUUID();
     await client.query(
-      `INSERT INTO "proposal_version" (id, "proposalId", version, item, "budgetCents", requirements, "productUrl", "totalCents", currency, "allocationMode", "buyerId", "offerId", "createdBy")
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+      `INSERT INTO "proposal_version" (id, "proposalId", version, item, "budgetCents", requirements, "productUrl", "totalCents", currency, "allocationMode", "buyerId", "offerId", "createdBy", "revisionGuestActorId")
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
       [
         nextVersionId, proposal.id, nextVersion, proposal.item, proposal.budgetCents, proposal.requirements,
         proposal.productUrl, proposal.totalCents, proposal.currency, proposal.allocationMode, proposal.buyerId,
-        proposal.offerId, createdBy,
+        proposal.offerId, createdBy, input.actorUserId ? null : actorParticipant.participantId,
       ],
     );
     await client.query(

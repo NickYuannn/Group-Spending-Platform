@@ -176,6 +176,13 @@
       "when": 1798479617939,
       "tag": "0024_proposal_join_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798574153028,
+      "tag": "0025_purchase_evidence_activity",
+      "breakpoints": true
     }
   ]
 }

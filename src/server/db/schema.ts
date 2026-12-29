@@ -247,6 +247,7 @@ export const proposalVersion = pgTable('proposal_version', {
   buyerId: text('buyerId').references(() => user.id),
   offerId: text('offerId').references(() => productOffer.id),
   createdBy: text('createdBy').notNull().references(() => user.id),
+  revisionGuestActorId: text('revisionGuestActorId'),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [
   uniqueIndex('proposal_version_number_idx').on(table.proposalId, table.version),
@@ -488,6 +489,7 @@ export const auditEvent = pgTable('audit_event', {
   environment: text('environment').notNull().default('sandbox'),
   isSimulated: boolean('isSimulated').notNull().default(true),
   details: text('details'),
+  statusTransition: jsonb('statusTransition'),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [
   index('audit_event_proposal_idx').on(table.proposalId, table.createdAt, table.id),
@@ -512,6 +514,8 @@ export const purchaseRecord = pgTable('purchase_record', {
   currency: text('currency').notNull().default('USD'),
   merchantUrl: text('merchantUrl').notNull(),
   receiptReference: text('receiptReference').notNull(),
+  merchant: text('merchant'),
+  purchasedOn: date('purchasedOn'),
   isSimulated: boolean('isSimulated').notNull(),
   verifiedFunds: boolean('verifiedFunds').notNull(),
   note: text('note'),
@@ -526,7 +530,35 @@ export const purchaseRecord = pgTable('purchase_record', {
   check('purchase_record_final_chk', sql`${table.finalTotalCents} >= 0`),
   check('purchase_record_exact_price_chk', sql`${table.finalTotalCents} = ${table.approvedTotalCents}`),
   check('purchase_record_mode_flags_chk', sql`(${table.mode} = 'sandbox' AND ${table.isSimulated} = true AND ${table.verifiedFunds} = true) OR (${table.mode} = 'pilot' AND ${table.isSimulated} = false AND ${table.verifiedFunds} = false)`),
+  check('purchase_record_merchant_chk', sql`${table.merchant} IS NULL OR char_length(btrim(${table.merchant})) BETWEEN 1 AND 200`),
   check('purchase_record_receipt_chk', sql`char_length(btrim(${table.receiptReference})) > 0`),
+]);
+
+export const purchaseActivity = pgTable('purchase_activity', {
+  seq: bigint('seq', { mode: 'bigint' }).generatedAlwaysAsIdentity().primaryKey(),
+  proposalId: text('proposalId').notNull().references(() => proposal.id),
+  versionId: text('versionId').notNull().references(() => proposalVersion.id),
+  actorId: text('actorId').notNull(),
+  actorRole: text('actorRole').notNull(),
+  action: text('action').notNull(),
+  mode: text('mode'),
+  payerParticipantId: text('payerParticipantId').references(() => transactionParticipant.id),
+  previousStatus: text('previousStatus'),
+  nextStatus: text('nextStatus'),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+}, table => [
+  index('purchase_activity_proposal_seq_idx').on(table.proposalId, table.seq),
+  check('purchase_activity_mode_chk', sql`${table.mode} IS NULL OR ${table.mode} IN ('sandbox', 'pilot')`),
+  check('purchase_activity_role_chk', sql`${table.actorRole} IN ('organizer', 'buyer', 'participant', 'guest', 'system')`),
+]);
+
+export const purchaseAttachment = pgTable('purchase_attachment', {
+  purchaseRecordId: text('purchaseRecordId').primaryKey().references(() => purchaseRecord.id),
+  image: bytea('image').notNull(),
+  expiresAt: timestamp('expiresAt', { withTimezone: true }).notNull(),
+}, table => [
+  check('purchase_attachment_size_chk', sql`octet_length(${table.image}) BETWEEN 1 AND 1048576`),
+  index('purchase_attachment_expiry_idx').on(table.expiresAt),
 ]);
 
 export const settlement = pgTable('settlement', {

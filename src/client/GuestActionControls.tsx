@@ -6,14 +6,19 @@ import {
   obligationStatusLabel,
   type GuestObligationView,
   type ReimbursementMethod,
+  type OverallReimbursementStatus,
 } from '../shared/settlement.js';
 import { formatDollars, parseDollarCents } from './DiscoveryPanel.js';
 import { PaymentLinksPanel } from './PaymentLinksPanel.js';
+import type { PurchaseSummaryView } from '../shared/checkout.js';
+import { PurchaseSummary, purchaseContributionLabel } from './PurchaseSummary.js';
+import { PurchaseActivity } from './PurchaseActivity.js';
 import { createLatestOnly } from './latest.js';
 
 type GuestProposalView = {
   subjectType: 'proposal';
   subjectId: string;
+  purchaseSummary?: PurchaseSummaryView;
   status: string;
   mode: 'sandbox' | 'pilot' | null;
   currentVersion: number;
@@ -47,6 +52,7 @@ type GuestProposalView = {
     mode: 'sandbox' | 'pilot' | null;
     statusLabel: string;
     overallConfirmationLabel?: string;
+    overallStatus?: OverallReimbursementStatus;
     warning: string | null;
     bankVerified?: false;
     nonBuyerRequiredCents: number;
@@ -285,6 +291,16 @@ export function GuestActionControls({
 
   return (
     <div className="guest-actions-panel">
+      {view.purchaseSummary && <PurchaseSummary
+        key={`summary-${view.subjectId}-${view.currentVersion}`}
+        summary={view.purchaseSummary}
+        settlementLabel={purchaseContributionLabel(view.settlement.overallStatus)}
+        evidenceUrl="/api/guest/proposal/purchase-evidence"
+      />}
+      {view.yourParticipant.includedInCurrentVersion && view.status !== 'DRAFT' && <PurchaseActivity
+        key={`activity-${view.subjectId}-${view.currentVersion}`}
+        url="/api/guest/proposal/purchase-activity"
+      />}
       <div className="guest-meta-row">
         <span className="prompt-muted">
           {view.approvedCount} of {view.participantCount} approved · Version {view.currentVersion}
