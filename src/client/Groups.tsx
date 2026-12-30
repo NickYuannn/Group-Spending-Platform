@@ -8,6 +8,7 @@ import {
 } from './ContextSidebar.js';
 import { DiscoveryPanel, type SelectedOfferDraft } from './DiscoveryPanel.js';
 import { GroupSettingsPanel } from './GroupSettingsPanel.js';
+import { NetBalancesPanel } from './NetBalancesPanel.js';
 import { createLatestOnly } from './latest.js';
 import { useRevalidate } from './revalidate.js';
 import { PROPOSAL_NOTIFICATIONS_ID, Purchases, type PendingOffer, type PurchaseListSnapshot } from './Purchases.js';
@@ -822,6 +823,14 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
                     onHistoryOpened={clearHistoryTarget}
                   />
                 </div>
+              )}
+
+              {members.length > 0 && (
+                <NetBalancesPanel
+                  groupId={selected.id}
+                  active={tab === 'groups'}
+                  refreshKey={`${groupVisit}:${(visibleGroupList?.items ?? []).map(item => `${item.id}:${item.currentVersion}:${item.status}`).join('|')}`}
+                />
               )}
 
               {selected.ownerId === userId && (
