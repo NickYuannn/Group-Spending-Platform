@@ -63,6 +63,10 @@ export const acceptCounterofferSchema = z.object({
 export const friendRequestSchema = z.object({ email: z.email().trim().toLowerCase().max(254) }).strict();
 export const directInviteSchema = z.object({ inviteeId: z.string().min(1).max(128) }).strict();
 export const respondInviteSchema = z.object({ action: z.enum(['accept', 'decline']) }).strict();
+export const updateProfileSchema = z.object({
+  name: z.string().trim().min(1, 'Display name is required').max(80, 'Display name must be 80 characters or fewer')
+    .refine(isDatabaseText, 'Invalid display name'),
+}).strict();
 
 /** Canonical ordering for symmetric user pairs so uniqueness holds independent of direction. */
 export function canonicalPair(first: string, second: string): [string, string] {
