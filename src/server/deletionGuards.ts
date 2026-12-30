@@ -31,8 +31,10 @@ export interface GroupDeletionCounts {
   receiptAttachments: number;
   draftProposals: number;
   draftReceipts: number;
+  pendingRecurringTemplates: number;
   protectedProposals: number;
   protectedReceipts: number;
+  protectedRecurringTemplates: number;
   outstandingCents: number;
   externalPendingRefundCents: number;
   sandboxAvailableCents: number;
@@ -526,6 +528,17 @@ export async function evaluateGroupDeletionStatus(
     `${RECEIPT_PROTECTION_SELECT} WHERE r."groupId" = $1`,
     [groupId],
   );
+  const recurringRes = await db.query<{
+    pendingRecurringTemplates: number;
+    protectedRecurringTemplates: number;
+  }>(
+    `SELECT
+      count(*) FILTER (WHERE "firstActivatedAt" IS NULL AND state = 'pending')::int AS "pendingRecurringTemplates",
+      count(*) FILTER (WHERE "firstActivatedAt" IS NOT NULL OR state <> 'pending')::int AS "protectedRecurringTemplates"
+     FROM "recurring_template"
+     WHERE "groupId" = $1`,
+    [groupId],
+  );
   const outstandingBalances = await computeOutstandingBalances(db, groupId);
   const sandboxBalances = await computeSandboxBalances(db, groupId);
 
@@ -548,6 +561,7 @@ export async function evaluateGroupDeletionStatus(
     else protectedReceipts += 1;
   }
 
+  const { pendingRecurringTemplates, protectedRecurringTemplates } = recurringRes.rows[0];
   const baseCounts = countsRes.rows[0];
   const counts: GroupDeletionCounts = {
     members: baseCounts.members,
@@ -562,8 +576,10 @@ export async function evaluateGroupDeletionStatus(
     receiptAttachments: baseCounts.receiptAttachments,
     draftProposals,
     draftReceipts,
+    pendingRecurringTemplates,
     protectedProposals,
     protectedReceipts,
+    protectedRecurringTemplates,
     ...outstandingBalances,
     ...sandboxBalances,
     auditEvents,
@@ -585,6 +601,13 @@ export async function evaluateGroupDeletionStatus(
         : `${protectedReceipts} confirmed or reimbursed receipts must be preserved.`,
     );
   }
+  if (protectedRecurringTemplates > 0) {
+    reasons.push(
+      protectedRecurringTemplates === 1
+        ? '1 approved or historical recurring agreement must be preserved.'
+        : `${protectedRecurringTemplates} approved or historical recurring agreements must be preserved.`,
+    );
+  }
   if (outstandingBalances.outstandingCents > 0) {
     reasons.push(`${formatCents(outstandingBalances.outstandingCents)} in outstanding obligations remain and cannot be erased.`);
   }
@@ -596,7 +619,7 @@ export async function evaluateGroupDeletionStatus(
   return {
     groupId: groupRow.id,
     groupName: groupRow.name,
-    canDelete: protectedProposals === 0 && protectedReceipts === 0,
+    canDelete: protectedProposals === 0 && protectedReceipts === 0 && protectedRecurringTemplates === 0,
     archived: archivedAt !== null,
     archivedAt,
     reasons,
@@ -696,6 +719,8 @@ export async function deleteEligibleGroupContents(client: PoolClient, groupId: s
     );
   }
 
+  // Delete purely pending unapproved recurring templates (cascades revisions & consents).
+  await client.query('DELETE FROM "recurring_template" WHERE "groupId" = $1', [groupId]);
   // Delete group_guest_member before private_group_invite because inviteId is ON DELETE NO ACTION.
   await client.query('DELETE FROM "group_guest_member" WHERE "groupId" = $1', [groupId]);
   await client.query('DELETE FROM "private_group_invite" WHERE "groupId" = $1', [groupId]);

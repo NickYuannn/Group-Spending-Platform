@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { Groups } from './Groups.js';
 import { GuestInvitePage, type GuestPageMode } from './GuestInvitePage.js';
 import { extractHashParam } from '../shared/guest.js';
+import { extractGroupGuestHashToken } from '../shared/groupInvites.js';
+import { GroupGuestRecurringPage } from './GroupGuestRecurringPage.js';
 import './style.css';
 
 type User = { id: string; name: string; email: string };
@@ -15,12 +17,18 @@ function readGuestModeFromHash(): GuestPageMode | null {
   return null;
 }
 
+function readGroupGuestMode() {
+  const token = extractGroupGuestHashToken(window.location.hash);
+  return token ? { token } : window.location.pathname === '/group-guest' ? { token: null } : null;
+}
+
 function App() {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
+  const [groupGuestMode, setGroupGuestMode] = useState(readGroupGuestMode);
   const [guestMode, setGuestMode] = useState<GuestPageMode | null>(() => readGuestModeFromHash());
   const [resumeGuestAfterAuth, setResumeGuestAfterAuth] = useState(false);
 
@@ -44,6 +52,8 @@ function App() {
   useEffect(() => {
     refresh().catch(() => setError('Unable to connect. Please try again.')).finally(() => setLoading(false));
     const onHashChange = () => {
+      const groupMode = readGroupGuestMode();
+      if (groupMode) { setGroupGuestMode(groupMode); return; }
       const next = readGuestModeFromHash();
       if (next) setGuestMode(next);
     };
@@ -90,6 +100,20 @@ function App() {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
     }
     setGuestMode(null);
+  }
+
+  if (groupGuestMode && !loading) {
+    return <div className="app-shell">
+      <GroupGuestRecurringPage key={groupGuestMode.token ?? 'session'} token={groupGuestMode.token}
+        onJoined={() => {
+          window.history.replaceState(null, '', '/group-guest');
+          setGroupGuestMode({ token: null });
+        }}
+        onExit={() => {
+          window.history.replaceState(null, '', '/');
+          setGroupGuestMode(null);
+        }} />
+    </div>;
   }
 
   if (guestMode && !loading) {
