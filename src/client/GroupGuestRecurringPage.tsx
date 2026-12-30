@@ -1,6 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import type { RecurringTemplateView } from '../shared/recurring.js';
-import { RecurringAgreement } from './RecurringTemplates.js';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import type { RecurringInstanceView, RecurringTemplateView } from '../shared/recurring.js';
+import { createLatestOnly } from './latest.js';
+import { RecurringAgreement, RecurringInstanceCard } from './RecurringTemplates.js';
 
 type GuestSession = { groupName: string; displayName: string; status: 'pending_approval' | 'active' };
 type Invitation = { groupName: string; requiresCode: boolean; requiresApproval: boolean };
@@ -24,12 +25,25 @@ export function GroupGuestRecurringPage({ token, onJoined, onExit }: {
   const [session, setSession] = useState<GuestSession | null>(null);
   const [invitation, setInvitation] = useState<Invitation | null>(null);
   const [templates, setTemplates] = useState<RecurringTemplateView[]>([]);
+  const [instances, setInstances] = useState<RecurringInstanceView[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const latest = useRef(createLatestOnly());
+
+  useEffect(() => {
+    const req = latest.current;
+    return () => req.invalidate();
+  }, []);
 
   async function loadTemplates() {
-    const result = await guestRequest<{ templates: RecurringTemplateView[] }>('/recurring-templates');
-    setTemplates(result.templates);
+    const result = await latest.current(() => Promise.all([
+      guestRequest<{ templates: RecurringTemplateView[] }>('/recurring-templates'),
+      guestRequest<{ instances: RecurringInstanceView[] }>('/recurring-instances'),
+    ]));
+    if (result) {
+      setTemplates(result[0].templates);
+      setInstances(result[1].instances);
+    }
   }
 
   async function act(action: () => Promise<void>) {
@@ -48,11 +62,16 @@ export function GroupGuestRecurringPage({ token, onJoined, onExit }: {
         if (current) setInvitation(preview);
       } else {
         const guest = await guestRequest<GuestSession>('/session');
-        const result = guest.status === 'active'
-          ? await guestRequest<{ templates: RecurringTemplateView[] }>('/recurring-templates') : { templates: [] };
+        const [tpl, inst] = guest.status === 'active'
+          ? await Promise.all([
+            guestRequest<{ templates: RecurringTemplateView[] }>('/recurring-templates'),
+            guestRequest<{ instances: RecurringInstanceView[] }>('/recurring-instances'),
+          ])
+          : [{ templates: [] }, { instances: [] }];
         if (current) {
           setSession(guest);
-          setTemplates(result.templates);
+          setTemplates(tpl.templates);
+          setInstances(inst.instances);
         }
       }
     };
@@ -88,6 +107,11 @@ export function GroupGuestRecurringPage({ token, onJoined, onExit }: {
       {templates.map(template => <RecurringAgreement key={template.id} template={template} busy={busy}
         onDecision={decision => void act(async () => {
           await guestRequest('/recurring-templates/' + template.id + '/decision', { decision, expectedVersion: template.version });
+          await loadTemplates();
+        })} />)}
+      {instances.map(instance => <RecurringInstanceCard key={instance.id} instance={instance} busy={busy}
+        onDecision={decision => void act(async () => {
+          await guestRequest('/recurring-instances/' + instance.id + '/decision', { decision });
           await loadTemplates();
         })} />)}
     </>}

@@ -16,12 +16,14 @@ import { getAuthenticatedGroupGuest } from './groupInvites.js';
 type Identity = { key: string; name: string; epoch: string };
 type GroupScope = { id: string; ownerId: string; archivedAt: Date | string | null };
 type Actor = { key: string; userId?: string };
-type TemplateRow = {
+export type TemplateRow = {
   id: string;
   groupId: string;
   createdBy: string;
   version: number;
   state: RecurringTemplateState;
+  firstActivatedAt?: Date | string | null;
+  lastActivatedAt?: Date | string | null;
   terms: RecurringTerms;
   enrollment: Record<string, string>;
   payoutSnapshot: SnapshotPayoutMethod | null;
@@ -34,11 +36,11 @@ class RecurringError extends Error {
 
 const memberParams = idParamsSchema.extend({ templateId: z.uuid() });
 const guestParams = z.strictObject({ templateId: z.uuid() });
-const templateSelect = `SELECT t.id, t."groupId", t."createdBy", t."currentVersion" AS version, t.state,
-       r.terms, r.enrollment, r."payoutSnapshot"
+export const templateSelect = `SELECT t.id, t."groupId", t."createdBy", t."currentVersion" AS version, t.state,
+       t."firstActivatedAt", t."lastActivatedAt", r.terms, r.enrollment, r."payoutSnapshot"
        FROM recurring_template t JOIN recurring_revision r ON r."templateId" = t.id AND r.version = t."currentVersion"`;
 
-async function lockIdentities(client: PoolClient, groupId: string, keys: string[]) {
+export async function lockIdentities(client: PoolClient, groupId: string, keys: string[]) {
   const registeredIds = keys.filter(key => key.startsWith('u:')).map(key => key.slice(2));
   const guestIds = keys.filter(key => key.startsWith('g:')).map(key => key.slice(2));
   const registered = await client.query<Identity>(
@@ -79,7 +81,7 @@ async function readDecisions(client: PoolClient, template: TemplateRow) {
   return new Map(result.rows.map(row => [row.participantKey, row.action]));
 }
 
-function manages(group: GroupScope, actor: Actor, template: TemplateRow) {
+export function managesRecurring(group: GroupScope, actor: Actor, template: TemplateRow) {
   return actor.userId === group.ownerId || actor.userId === template.createdBy;
 }
 
@@ -108,7 +110,7 @@ async function view(client: PoolClient, group: GroupScope, actor: Actor, templat
     version: template.version,
     state: ended ? 'ended' : !authorized && template.state === 'active' ? 'paused' : template.state,
     needsRevision: !authorized || template.state === 'paused',
-    canManage: manages(group, actor, template) && template.state !== 'ended',
+    canManage: managesRecurring(group, actor, template) && template.state !== 'ended',
     canDecide: authorized && !ended && inScope && ['pending', 'active'].includes(template.state),
     canSetPayout: actor.key === terms.payerKey && template.state !== 'ended',
     terms,
@@ -176,7 +178,12 @@ async function decide(
   } else if (template.terms.participantKeys.every(key => decisions.get(key) === 'accept')) {
     template.state = 'active';
     await client.query(
-      `UPDATE recurring_template SET state = 'active', "firstActivatedAt" = COALESCE("firstActivatedAt", clock_timestamp()) WHERE id = $1`, [id],
+      `UPDATE recurring_template
+       SET state = 'active',
+           "firstActivatedAt" = COALESCE("firstActivatedAt", clock_timestamp()),
+           "lastActivatedAt" = clock_timestamp()
+       WHERE id = $1`,
+      [id],
     );
   }
   return view(client, group, actor, template);
@@ -265,8 +272,8 @@ export function registerRecurringTemplates(app: FastifyInstance, auth: Auth, poo
       const input = reviseRecurringSchema.safeParse(request.body);
       if (!input.success) throw new RecurringError(400, input.error.issues[0]?.message ?? 'Invalid recurring terms');
       const template = await current(client, group.id, params.data.templateId);
-      if (!manages(group, actor, template) && input.data.terms.payerKey !== actor.key) throw new RecurringError(404, 'Recurring template not found');
-      if (!manages(group, actor, template)) {
+      if (!managesRecurring(group, actor, template) && input.data.terms.payerKey !== actor.key) throw new RecurringError(404, 'Recurring template not found');
+      if (!managesRecurring(group, actor, template)) {
         // The nominated payer may attach their selected payout method, but may not change terms.
         const updated = { ...input.data.terms, payoutMethodId: template.terms.payoutMethodId };
         if (template.terms.payerKey !== actor.key || JSON.stringify(updated) !== JSON.stringify(recurringTermsSchema.parse(template.terms))) {
@@ -289,7 +296,7 @@ export function registerRecurringTemplates(app: FastifyInstance, auth: Auth, poo
       const input = recurringStateChangeSchema.safeParse(request.body);
       if (!input.success) throw new RecurringError(400, 'Invalid recurring action');
       const template = await current(client, group.id, params.data.templateId);
-      if (!manages(group, actor, template)) throw new RecurringError(404, 'Recurring template not found');
+      if (!managesRecurring(group, actor, template)) throw new RecurringError(404, 'Recurring template not found');
       const state = input.data.action === 'pause' ? 'paused' : 'ended';
       if (template.version !== input.data.expectedVersion || (template.state === 'ended' && state !== 'ended')) {
         throw new RecurringError(409, 'Recurring template ended or the version changed');

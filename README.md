@@ -121,7 +121,16 @@ Open **Recurring expenses** in a group to record a monthly agreement. Choose the
 
 Every participant, including the payer, accepts the same revision. Each person can decline or withdraw. To restart a paused agreement or change its terms, save a new revision and collect fresh consent. A departed member's earlier approval does not carry over when they rejoin. A change to the saved payout destination requires new consent. The designated payer can use a saved payout destination or arrange reimbursement privately. An approved group guest can open their private group invitation and review agreements assigned to their scoped session.
 
-An agreement authorizes generating expenses under its terms. It creates no expense instance, payment link, or transfer by itself. Monthly generation uses the separate recurring expense flow.
+An agreement authorizes generating expenses under its terms. It creates no expense instance, payment link, or transfer by itself.
+
+### Monthly recurring expense generation
+
+Active, authorized agreements in unarchived groups generate at most one `recurring_instance` per `(templateId, billingPeriod)` (`YYYY-MM`) in the agreement's IANA time zone:
+
+- **Fixed amounts** generate an ordinary `receipt_expense` on or after the scheduled `dayOfMonth` and lock immediately using the pre-approved split and payout snapshot (registered group members only; templates that include group guests do not generate `receipt_expense` records until guest reimbursement is supported).
+- **Variable amounts** start in `NEEDS_AMOUNT` with no obligation, no receipt, and no payment links (a missing amount is never treated as zero). Once the designated payer records the actual positive USD total (with optional bill reference, already-paid flag, and redacted PNG bill attachment), amounts at or below `capCents` lock immediately into a `receipt_expense` when terms and enrollment remain unchanged; amounts above `capCents`, uncapped agreements (`capCents: null`), or changed enrollment/terms transition to `NEEDS_APPROVAL` (still creating no `receipt_expense` or obligations) and require explicit current-instance approval from all included participants before locking (or transition to `DECLINED` if declined).
+- **Missed periods** (prior months after activation with no instance) are surfaced explicitly as `MISSED_REVIEW` rather than surprise historical backfills; organizers or included participants can explicitly generate or skip them.
+- **Zero-cost scheduling:** Generation runs automatically on-demand when a member or guest opens **Recurring expenses** (`GET /api/groups/:id/recurring-instances` / `GET /api/group-guest/recurring-instances`), via a lightweight in-process periodic check, and via `npm run recurring:generate` (`scripts/run_recurring_generation.ts`) for local Docker or free-host cron jobs without any paid scheduler.
 
 ## Personal history
 

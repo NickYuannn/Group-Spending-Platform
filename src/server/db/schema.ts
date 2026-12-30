@@ -811,6 +811,7 @@ export const recurringTemplate = pgTable('recurring_template', {
   currentVersion: integer('currentVersion').notNull().default(1),
   state: text('state').notNull().default('pending'),
   firstActivatedAt: timestamp('firstActivatedAt', { withTimezone: true }),
+  lastActivatedAt: timestamp('lastActivatedAt', { withTimezone: true }),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [
   index('recurring_template_group_idx').on(table.groupId),
@@ -853,6 +854,57 @@ export const recurringConsent = pgTable('recurring_consent', {
   }).onDelete('cascade'),
   index('recurring_consent_lookup_idx').on(table.templateId, table.version, table.participantKey, table.seq),
   check('recurring_consent_action_chk', sql`${table.action} IN ('accept', 'decline', 'withdraw')`),
+]);
+
+export const recurringInstance = pgTable('recurring_instance', {
+  id: text('id').primaryKey(),
+  templateId: text('templateId').notNull().references(() => recurringTemplate.id, { onDelete: 'restrict' }),
+  templateVersion: integer('templateVersion').notNull(),
+  billingPeriod: text('billingPeriod').notNull(),
+  scheduledDate: date('scheduledDate').notNull(),
+  status: text('status').notNull(),
+  expenseId: text('expenseId').references(() => receiptExpense.id, { onDelete: 'restrict' }),
+  recordedTotalCents: integer('recordedTotalCents'),
+  billReference: text('billReference'),
+  alreadyPaid: boolean('alreadyPaid').notNull().default(false),
+  payoutSnapshot: jsonb('payoutSnapshot'),
+  createdBy: text('createdBy').references(() => user.id),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+  updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+}, table => [
+  uniqueIndex('recurring_instance_template_period_uidx').on(table.templateId, table.billingPeriod),
+  uniqueIndex('recurring_instance_expense_uidx').on(table.expenseId).where(sql`${table.expenseId} IS NOT NULL`),
+  foreignKey({
+    name: 'recurring_instance_revision_fk',
+    columns: [table.templateId, table.templateVersion],
+    foreignColumns: [recurringRevision.templateId, recurringRevision.version],
+  }).onDelete('restrict'),
+  check('recurring_instance_period_chk', sql`${table.billingPeriod} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`),
+  check('recurring_instance_status_chk', sql`${table.status} IN ('NEEDS_AMOUNT', 'NEEDS_APPROVAL', 'LOCKED', 'DECLINED', 'MISSED_REVIEW', 'SKIPPED')`),
+  check('recurring_instance_amount_chk', sql`${table.recordedTotalCents} IS NULL OR ${table.recordedTotalCents} > 0`),
+  check('recurring_instance_recorded_total_chk', sql`${table.recordedTotalCents} IS NOT NULL OR ${table.status} IN ('NEEDS_AMOUNT', 'MISSED_REVIEW', 'SKIPPED')`),
+  check('recurring_instance_expense_chk', sql`(${table.expenseId} IS NULL AND ${table.status} <> 'LOCKED') OR (${table.expenseId} IS NOT NULL AND ${table.status} = 'LOCKED')`),
+  check('recurring_instance_bill_ref_chk', sql`${table.billReference} IS NULL OR char_length(${table.billReference}) <= 300`),
+  check('recurring_instance_payout_chk', sql`${table.payoutSnapshot} IS NULL OR jsonb_typeof(${table.payoutSnapshot}) = 'object'`),
+]);
+
+export const recurringInstanceApproval = pgTable('recurring_instance_approval', {
+  instanceId: text('instanceId').notNull().references(() => recurringInstance.id, { onDelete: 'cascade' }),
+  participantKey: text('participantKey').notNull(),
+  decision: text('decision').notNull(),
+  decidedAt: timestamp('decidedAt', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+}, table => [
+  primaryKey({ columns: [table.instanceId, table.participantKey] }),
+  check('recurring_instance_approval_decision_chk', sql`${table.decision} IN ('approve', 'decline')`),
+]);
+
+export const recurringInstanceAttachment = pgTable('recurring_instance_attachment', {
+  instanceId: text('instanceId').primaryKey().references(() => recurringInstance.id, { onDelete: 'cascade' }),
+  image: bytea('image').notNull(),
+  expiresAt: timestamp('expiresAt', { withTimezone: true }).notNull(),
+}, table => [
+  check('recurring_instance_attachment_size_chk', sql`octet_length(${table.image}) BETWEEN 1 AND 1048576`),
+  index('recurring_instance_attachment_expiry_idx').on(table.expiresAt),
 ]);
 
 export const notificationPreference = pgTable('notification_preference', {

@@ -19,6 +19,7 @@
         "test:integration": "node scripts/verify_migrations.mjs",
         "test:discovery-build": "node scripts/verify_discovery_build.mjs",
         "catalog:seed": "tsx scripts/seed_synthetic_catalog.ts",
+        "recurring:generate": "tsx scripts/run_recurring_generation.ts",
         "db:migrate": "drizzle-kit migrate",
         "dev": "concurrently -k npm:dev:api npm:dev:web"
     },
