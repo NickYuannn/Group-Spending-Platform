@@ -795,8 +795,9 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
       `SELECT v.item, p.status, p."currentVersion", v.currency, v."totalCents",
               (SELECT count(*)::int FROM "proposal_participant" pp WHERE pp."versionId" = v.id) AS "participantCount"
        FROM "proposal" p
+       JOIN "group" g ON g.id = p."groupId"
        JOIN "proposal_version" v ON v."proposalId" = p.id AND v.version = p."currentVersion"
-       WHERE p.id = $1`,
+       WHERE p.id = $1 AND g."archivedAt" IS NULL`,
       [row.subjectId],
     );
     if (tx.rowCount !== 1) return reply.code(409).send({ state: 'invalid', error: 'Transaction unavailable.' });

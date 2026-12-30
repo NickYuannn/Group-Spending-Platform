@@ -101,9 +101,16 @@ test('two-layer deletion for empty group, archive/restore for used group, and ow
     await expect(protectedReview.getByText(/1 protected proposal/)).toBeVisible();
     await expect(protectedReview.getByRole('button', { name: 'Continue to delete' })).toHaveCount(0);
 
-    // Archive instead and confirm persistence after reload
+    // Both archive entry points disclose retained history and balances before confirmation.
     await protectedReview.getByRole('button', { name: 'Archive group instead' }).click();
-    await owner.getByRole('button', { name: 'Confirm archive' }).click();
+    const confirmArchive = owner.getByRole('region', { name: 'Confirm group archive' });
+    await expect(confirmArchive).toContainText('1 protected proposal retained');
+    await expect(confirmArchive).toContainText('Outstanding balance retained: $0.00');
+    await confirmArchive.getByRole('button', { name: 'Cancel' }).click();
+    await owner.getByRole('button', { name: 'Archive group', exact: true }).click();
+    await expect(confirmArchive).toContainText('1 protected proposal retained');
+    await expect(confirmArchive).toContainText('Outstanding balance retained: $0.00');
+    await confirmArchive.getByRole('button', { name: 'Confirm archive' }).click();
     await expect(owner.getByText('Archived "Shared Apartment".')).toBeVisible();
     await expect(owner.locator('.group-archived-banner')).toBeVisible();
     await owner.reload();

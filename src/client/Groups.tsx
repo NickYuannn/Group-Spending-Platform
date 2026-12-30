@@ -540,9 +540,11 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   const groupActivityError = visibleGroupList?.error || (selected && members.length === 0 ? loadError : '');
 
   async function handleGroupDeleted(groupId: string, groupName: string) {
-    latest.current.invalidate();
+    if (selectedId.current === groupId) {
+      latest.current.invalidate();
+      setInviteOpen(false);
+    }
     latestGroups.current.invalidate();
-    setInviteOpen(false);
     setGroups(current => current.filter(entry => entry.id !== groupId));
     const loaded = await listGroups().catch(() => groups.filter(entry => entry.id !== groupId));
     if (selectedId.current === groupId) {

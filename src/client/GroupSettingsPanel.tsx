@@ -8,6 +8,10 @@ export type GroupDeletionCounts = {
   pendingDirectInvites: number;
   pendingPrivateInvites: number;
   groupGuestMembers: number;
+  transactionGuestInvites: number;
+  transactionGuestSessions: number;
+  transactionPreviewLinks: number;
+  receiptAttachments: number;
   draftProposals: number;
   draftReceipts: number;
   protectedProposals: number;
@@ -70,7 +74,7 @@ export function GroupSettingsPanel({
     setPanelError('');
   }, [group.id]);
 
-  async function loadDeletionStatus() {
+  async function loadDeletionStatus(next: 'review_delete' | 'confirm_archive' = 'review_delete') {
     const requestedGroupId = group.id;
     setPanelError('');
     setConfirmName('');
@@ -86,7 +90,7 @@ export function GroupSettingsPanel({
       });
       if (data && mountedGroupId.current === requestedGroupId) {
         setStatus(data);
-        setStep('review_delete');
+        setStep(next);
       }
     } catch (error) {
       if (mountedGroupId.current === requestedGroupId) {
@@ -117,8 +121,8 @@ export function GroupSettingsPanel({
       if (mountedGroupId.current === requestedGroupId) {
         setStep('idle');
         setStatus(null);
-        await onArchived(requestedGroupId, group.name, updated.archivedAt);
       }
+      await onArchived(requestedGroupId, group.name, updated.archivedAt);
     } catch (error) {
       if (mountedGroupId.current === requestedGroupId) {
         setPanelError(error instanceof Error ? error.message : 'Could not archive this group.');
@@ -141,8 +145,8 @@ export function GroupSettingsPanel({
       if (mountedGroupId.current === requestedGroupId) {
         setStep('idle');
         setStatus(null);
-        await onRestored(requestedGroupId, group.name);
       }
+      await onRestored(requestedGroupId, group.name);
     } catch (error) {
       if (mountedGroupId.current === requestedGroupId) {
         setPanelError(error instanceof Error ? error.message : 'Could not restore this group.');
@@ -181,9 +185,7 @@ export function GroupSettingsPanel({
         const body = await response.json().catch(() => null) as { error?: string } | null;
         throw new Error(body?.error ?? 'Could not delete this group.');
       }
-      if (mountedGroupId.current === requestedGroupId) {
-        await onDeleted(requestedGroupId, group.name);
-      }
+      await onDeleted(requestedGroupId, group.name);
     } catch (error) {
       if (mountedGroupId.current === requestedGroupId) {
         setPanelError(error instanceof Error ? error.message : 'Could not delete this group.');
@@ -220,7 +222,7 @@ export function GroupSettingsPanel({
               type="button"
               className="ghost-button"
               disabled={busy}
-              onClick={() => { setPanelError(''); setStep('confirm_archive'); }}
+              onClick={() => void loadDeletionStatus('confirm_archive')}
             >
               Archive group
             </button>
@@ -243,13 +245,20 @@ export function GroupSettingsPanel({
         </div>
       )}
 
-      {step === 'confirm_archive' && (
+      {step === 'confirm_archive' && status && (
         <div className="group-settings-box" role="region" aria-label="Confirm group archive">
           <p className="group-settings-subhead">Archive “{group.name}”?</p>
           <p className="prompt-muted">
             New proposals, receipts, and invitations will be blocked. Existing obligations, confirmations,
             reimbursements, disputes, and history stay intact and accessible to current members.
           </p>
+          <ul className="group-settings-list">
+            <li>{plural(status.counts.protectedProposals, 'protected proposal')} retained</li>
+            <li>{plural(status.counts.protectedReceipts, 'protected receipt')} retained</li>
+            <li>{plural(status.counts.auditEvents, 'audit event')} retained</li>
+            <li>{plural(status.counts.settlementEvents, 'settlement event')} retained</li>
+            <li>Outstanding balance retained: {formatUsd(status.counts.outstandingCents)}</li>
+          </ul>
           <div className="row-actions">
             <button type="button" className="ink-button-small" disabled={busy} onClick={() => void handleArchive()}>
               {busy ? 'Archiving…' : 'Confirm archive'}
@@ -276,6 +285,10 @@ export function GroupSettingsPanel({
                 )}
                 <li>{plural(status.counts.draftProposals, 'draft proposal')}</li>
                 <li>{plural(status.counts.draftReceipts, 'unconfirmed receipt')}</li>
+                {status.counts.transactionGuestInvites > 0 && <li>{plural(status.counts.transactionGuestInvites, 'transaction guest invitation')}</li>}
+                {status.counts.transactionGuestSessions > 0 && <li>{plural(status.counts.transactionGuestSessions, 'transaction guest session')}</li>}
+                {status.counts.transactionPreviewLinks > 0 && <li>{plural(status.counts.transactionPreviewLinks, 'transaction preview link')}</li>}
+                {status.counts.receiptAttachments > 0 && <li>{plural(status.counts.receiptAttachments, 'receipt attachment')}</li>}
               </ul>
               <div className="row-actions">
                 <button

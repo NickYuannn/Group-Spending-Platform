@@ -353,6 +353,20 @@ describe('group deletion and archiving (#53)', () => {
     expect(approvedStatus.json().canDelete).toBe(false);
     expect(approvedStatus.json().counts.outstandingCents).toBe(5000);
 
+    const buyerHeaders = { cookie: owner.cookie, origin: baseURL };
+    const proposalPath = `/api/proposals/${proposalId}`;
+    const postAsBuyer = (path: string, body: object) => app.inject({ method: 'POST', url: proposalPath + path, headers: buyerHeaders,
+      payload: { ...body, expectedVersion: 3, idempotencyKey: randomUUID() } });
+    expect((await postAsBuyer('/checkout/open', { mode: 'pilot' })).statusCode).toBe(200);
+    expect((await postAsBuyer('/checkout/confirm', { mode: 'pilot', finalTotalCents: 10000, receiptReference: 'Test receipt' })).statusCode).toBe(201);
+    expect((await app.inject({ method: 'POST', url: `/api/groups/${propGroup.id}/archive`, headers: buyerHeaders })).statusCode).toBe(200);
+    const settlement = await app.inject({ url: proposalPath + '/settlement', headers: buyerHeaders });
+    const payerParticipantId = settlement.json().obligations[0].participantId as string;
+    expect((await postAsBuyer('/settlement/record', { payerParticipantId, amountCents: 5000, method: 'cash' })).statusCode).toBe(201);
+    expect((await postAsBuyer('/settlement/refund', { payerParticipantId, amountCents: 500, method: 'cash', note: 'Test refund' })).statusCode).toBe(201);
+    const afterRefund = await app.inject({ url: `/api/groups/${propGroup.id}/deletion-status`, headers: buyerHeaders });
+    expect(afterRefund.json()).toMatchObject({ canDelete: false, counts: { outstandingCents: 500 } });
+
     // 2. Confirmed receipt blocks deletion with 409 and counts outstandingCents
     const rcptGroup = await createGroup(owner.cookie, 'Protected Receipt Group');
     await addMember(owner.cookie, member.cookie, rcptGroup.id);
@@ -425,6 +439,18 @@ describe('group deletion and archiving (#53)', () => {
       },
     });
     expect(report.statusCode).toBe(201);
+    const reimbursementPath = `/api/receipt-expenses/${receiptId}/reimbursements`;
+    const review = (action: object) => app.inject({ method: 'POST', url: reimbursementPath,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { ...action, payerId: member.id, expectedVersion: 3, idempotencyKey: randomUUID() } });
+    expect((await review({ action: 'dispute', note: 'Payment not located' })).statusCode).toBe(201);
+    const retry = await app.inject({ method: 'POST', url: reimbursementPath,
+      headers: { cookie: member.cookie, origin: baseURL },
+      payload: { action: 'report', expectedVersion: 3, amountCents: 250, method: 'cash', idempotencyKey: randomUUID() } });
+    expect(retry.statusCode).toBe(201);
+    expect((await review({ action: 'confirm', confirmedAmountCents: 250 })).statusCode).toBe(201);
+    const afterReview = await app.inject({ url: `/api/groups/${rcptGroup.id}/deletion-status`, headers: { cookie: owner.cookie } });
+    expect(afterReview.json()).toMatchObject({ canDelete: false, counts: { outstandingCents: 0, settlementEvents: 4 } });
   });
 
   it('archives/restores idempotently, blocks new activity/invites, and preserves expired/revoked invites', async () => {
@@ -449,12 +475,36 @@ describe('group deletion and archiving (#53)', () => {
     const guestList = await app.inject({ method: 'GET', url: `/api/groups/${grp.id}/guest-members`, headers: { cookie: owner.cookie } });
     const guestMemberId = guestList.json().guestMembers[0].id as string;
 
+    const proposal = await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/proposals`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { item: 'Private item', budgetCents: 1000, requirements: '', productUrl: 'https://example.test/item',
+        totalCents: 1000, participantIds: [owner.id] },
+    });
+    expect(proposal.statusCode).toBe(201);
+    const proposalPath = `/api/proposals/${proposal.json().id}`;
+    const previewLink = await app.inject({ method: 'POST', url: proposalPath + '/preview-link',
+      headers: { cookie: owner.cookie, origin: baseURL } });
+    expect(previewLink.statusCode).toBe(201);
+    const preview = () => app.inject({ method: 'POST', url: '/api/guest/preview', headers: { origin: baseURL },
+      payload: { token: tokenFrom(previewLink.json().link, 'preview') } });
+    expect((await preview()).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: proposalPath + '/submit',
+      headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 1 } })).statusCode).toBe(200);
+    const join = await app.inject({ method: 'POST', url: proposalPath + '/join-requests',
+      headers: { cookie: member.cookie, origin: baseURL }, payload: { expectedVersion: 2 } });
+    expect(join.statusCode).toBe(201);
+
     // Archive is idempotent
     const arch1 = await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/archive`, headers: { cookie: owner.cookie, origin: baseURL } });
     expect(arch1.statusCode).toBe(200);
     const arch2 = await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/archive`, headers: { cookie: owner.cookie, origin: baseURL } });
     expect(arch2.statusCode).toBe(200);
     expect(arch2.json().archivedAt).toBe(arch1.json().archivedAt);
+    expect((await preview()).json()).toMatchObject({ state: 'invalid', error: 'Transaction unavailable.' });
+    const decision = await app.inject({ method: 'POST', url: proposalPath + '/join-requests/' + join.json().id + '/decision',
+      headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 2, action: 'accept' } });
+    expect(decision.json()).toMatchObject({ error: GROUP_ARCHIVED_ERROR });
+    expect(decision.statusCode).toBe(409);
 
     // Default listing hides archived; includeArchived=true shows it
     expect((await app.inject({ method: 'GET', url: '/api/groups', headers: { cookie: member.cookie } })).json().groups).toHaveLength(0);
@@ -503,6 +553,28 @@ describe('group deletion and archiving (#53)', () => {
     })).statusCode).toBe(201);
   });
 
+  it('rolls back draft and membership cleanup when the final group delete fails', async () => {
+    const owner = await signup(52);
+    const group = await createGroup(owner.cookie, 'Rollback Group');
+    const proposal = await app.inject({ method: 'POST', url: `/api/groups/${group.id}/proposals`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { item: 'Retained draft', budgetCents: 1000, requirements: '', productUrl: null,
+        totalCents: null, participantIds: [owner.id] } });
+    expect(proposal.statusCode).toBe(201);
+    await pool.query('CREATE TABLE group_deletion_test_blocker (id text PRIMARY KEY REFERENCES "group"(id))');
+    try {
+      await pool.query('INSERT INTO group_deletion_test_blocker VALUES ($1)', [group.id]);
+      const remove = () => app.inject({ method: 'DELETE', url: `/api/groups/${group.id}`,
+        headers: { cookie: owner.cookie, origin: baseURL }, payload: { confirmName: 'Rollback Group' } });
+      expect((await remove()).statusCode).toBe(500);
+      expect((await app.inject({ url: `/api/proposals/${proposal.json().id}`, headers: { cookie: owner.cookie } })).statusCode).toBe(200);
+      await pool.query('DELETE FROM group_deletion_test_blocker WHERE id = $1', [group.id]);
+      expect((await remove()).statusCode).toBe(200);
+    } finally {
+      await pool.query('DROP TABLE group_deletion_test_blocker');
+    }
+  });
+
   it('serializes concurrent proposal submission and deletion so no protected record is erased', async () => {
     const owner = await signup(12);
     const grp = await createGroup(owner.cookie, 'Race Group');
@@ -526,11 +598,7 @@ describe('group deletion and archiving (#53)', () => {
       app.inject({ method: 'DELETE', url: `/api/groups/${grp.id}`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { confirmName: 'Race Group' } }),
     ]);
 
-    const outcomes = [submitRes.statusCode, deleteRes.statusCode].sort();
-    expect(outcomes).toEqual([200, 409] );
-    const validPair = (submitRes.statusCode === 200 && deleteRes.statusCode === 409)
-      || (submitRes.statusCode === 404 && deleteRes.statusCode === 200);
-    expect(validPair).toBe(true);
+    expect([[200, 409], [404, 200]]).toContainEqual([submitRes.statusCode, deleteRes.statusCode]);
 
     const groupRow = await pool.query('SELECT id FROM "group" WHERE id = $1', [grp.id]);
     const propRow = await pool.query('SELECT status FROM "proposal" WHERE id = $1', [proposalId]);

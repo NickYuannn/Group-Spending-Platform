@@ -22,6 +22,10 @@ export interface GroupDeletionCounts {
   pendingDirectInvites: number;
   pendingPrivateInvites: number;
   groupGuestMembers: number;
+  transactionGuestInvites: number;
+  transactionGuestSessions: number;
+  transactionPreviewLinks: number;
+  receiptAttachments: number;
   draftProposals: number;
   draftReceipts: number;
   protectedProposals: number;
@@ -436,8 +440,16 @@ export async function evaluateGroupDeletionStatus(
     pendingDirectInvites: number;
     pendingPrivateInvites: number;
     groupGuestMembers: number;
+    transactionGuestInvites: number;
+    transactionGuestSessions: number;
+    transactionPreviewLinks: number;
+    receiptAttachments: number;
   }>(
-    `SELECT
+    `WITH subjects AS (
+      SELECT 'proposal' AS kind, id FROM proposal WHERE "groupId" = $1
+      UNION ALL SELECT 'receipt', id FROM receipt_expense WHERE "groupId" = $1
+    )
+    SELECT
       (SELECT count(*)::int FROM "membership" WHERE "groupId" = $1) AS members,
       (SELECT count(*)::int FROM "invitation"
         WHERE "groupId" = $1 AND "acceptedAt" IS NULL AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp()
@@ -449,7 +461,11 @@ export async function evaluateGroupDeletionStatus(
         WHERE "groupId" = $1 AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp()
           AND ("maxUses" IS NULL OR "useCount" < "maxUses")
       ) AS "pendingPrivateInvites",
-      (SELECT count(*)::int FROM "group_guest_member" WHERE "groupId" = $1) AS "groupGuestMembers"`,
+      (SELECT count(*)::int FROM "group_guest_member" WHERE "groupId" = $1) AS "groupGuestMembers",
+      (SELECT count(*)::int FROM guest_invitation i JOIN subjects s ON s.kind = i."subjectType" AND s.id = i."subjectId") AS "transactionGuestInvites",
+      (SELECT count(*)::int FROM guest_session gs JOIN subjects s ON s.kind = gs."subjectType" AND s.id = gs."subjectId") AS "transactionGuestSessions",
+      (SELECT count(*)::int FROM transaction_preview_link pl JOIN subjects s ON s.kind = pl."subjectType" AND s.id = pl."subjectId") AS "transactionPreviewLinks",
+      (SELECT count(*)::int FROM receipt_attachment a JOIN subjects s ON s.kind = 'receipt' AND s.id = a."expenseId") AS "receiptAttachments"`,
     [groupId],
   );
   const proposalsRes = await db.query<ProposalProtectionRow>(
@@ -489,6 +505,10 @@ export async function evaluateGroupDeletionStatus(
     pendingPrivateInvites: baseCounts.pendingPrivateInvites,
     pendingInvites: baseCounts.pendingLinkInvites + baseCounts.pendingDirectInvites + baseCounts.pendingPrivateInvites,
     groupGuestMembers: baseCounts.groupGuestMembers,
+    transactionGuestInvites: baseCounts.transactionGuestInvites,
+    transactionGuestSessions: baseCounts.transactionGuestSessions,
+    transactionPreviewLinks: baseCounts.transactionPreviewLinks,
+    receiptAttachments: baseCounts.receiptAttachments,
     draftProposals,
     draftReceipts,
     protectedProposals,

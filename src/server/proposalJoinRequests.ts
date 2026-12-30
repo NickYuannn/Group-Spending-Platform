@@ -54,6 +54,12 @@ export async function respondToProposalJoinRequest(
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    const candidate = await client.query<{ groupId: string }>('SELECT "groupId" FROM "proposal" WHERE id = $1', [input.proposalId]);
+    const group = candidate.rows[0] && await lockGroup(client, candidate.rows[0].groupId, 'FOR SHARE');
+    if (!group) {
+      await client.query('ROLLBACK');
+      return { status: 404, error: 'Proposal not found' };
+    }
     await client.query('SELECT id FROM "proposal" WHERE id = $1 FOR NO KEY UPDATE', [input.proposalId]);
     const proposalRes = await client.query<{
       id: string; groupId: string; createdBy: string; status: string; currentVersion: number;
@@ -143,6 +149,10 @@ export async function respondToProposalJoinRequest(
       return { status: 404, error: 'Join request not found' };
     }
     const joinRequest = requestRes.rows[0];
+    if (input.decision.action === 'accept' && group.archivedAt !== null) {
+      await client.query('ROLLBACK');
+      return { status: 409, error: GROUP_ARCHIVED_ERROR };
+    }
     if (joinRequest.status !== 'pending') {
       await client.query('ROLLBACK');
       return { status: 409, error: 'This join request is no longer pending' };
