@@ -15,7 +15,9 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await expect(page.getByRole('region', { name: 'Product catalog' })).toHaveCount(0);
   const user = await (await page.request.get('/api/me')).json();
 
-  await page.route('**/api/groups/*/proposals', route => route.fulfill({ status: 500, json: { error: 'boom' } }), { times: 1 });
+  const failProposals = (route: Parameters<Parameters<typeof page.route>[1]>[0]) =>
+    route.fulfill({ status: 500, json: { error: 'boom' } });
+  await page.route('**/api/groups/*/proposals', failProposals);
   await page.getByRole('button', { name: 'New group', exact: true }).click();
   await page.getByLabel('Group name').fill('Launchpad group');
   await page.getByRole('button', { name: 'Create group' }).click();
@@ -27,6 +29,7 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   const desktopSnapshot = page.getByRole('region', { name: 'Group snapshot' });
   await expect(desktopSnapshot.getByRole('alert')).toContainText('Could not load proposals.');
   await expect(desktopSnapshot).not.toContainText('Active plans');
+  await page.unroute('**/api/groups/*/proposals', failProposals);
   await desktopSnapshot.getByRole('button', { name: 'Try again' }).click();
   await expect(desktopSnapshot).toContainText('Active plans');
   await expect(page.getByText('No purchases planned for Launchpad group yet.')).toBeVisible();
