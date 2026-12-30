@@ -40,4 +40,15 @@ describe('split pie chart math', () => {
     const totalSweep = slices.reduce((sum, s) => sum + (s.endAngle - s.startAngle), 0);
     expect(totalSweep).toBeCloseTo(Math.PI * 2, 10);
   });
+
+  it('scales SVG angles within one circle when overallocated while keeping percentages vs total', () => {
+    const slices = buildSplitSlices(20000, [
+      { userId: 'a', label: 'Alice', amountCents: 11000 },
+      { userId: 'b', label: 'Bob', amountCents: 10000 },
+    ], -1000);
+    expect(slices).toHaveLength(2);
+    expect(slices.map(s => s.percentLabel)).toEqual(['55.0%', '50.0%']);
+    const totalSweep = slices.reduce((sum, s) => sum + (s.endAngle - s.startAngle), 0);
+    expect(totalSweep).toBeCloseTo(Math.PI * 2, 10);
+  });
 });

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { allocate, allocationSchema, centsSchema, participantIdsSchema } from './allocation.js';
+import { allocateNegotiation, allocationSchema, centsSchema, participantIdsSchema } from './allocation.js';
 import { offerSelectionSchema } from './discovery.js';
 import { isDatabaseText } from './receiptExpenses.js';
 export const healthResponseSchema = z.object({ status: z.literal('ok') });
@@ -35,7 +35,7 @@ export const proposalDraftSchema = z.object({
     if (draft.allocation) context.addIssue({ code: 'custom', message: 'Allocation requires a total', path: ['allocation'] });
     return;
   }
-  try { allocate(draft.totalCents, draft.participantIds, draft.allocation); }
+  try { allocateNegotiation(draft.totalCents, draft.participantIds, draft.allocation); }
   catch { context.addIssue({ code: 'custom', message: 'Invalid contribution allocation', path: ['allocation'] }); }
 });
 export const editProposalSchema = proposalDraftSchema.safeExtend({ expectedVersion: z.number().int().min(1).max(2147483646) }).strict();

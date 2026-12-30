@@ -9,7 +9,7 @@ import { recordAnalyticsEvent } from './analytics.js';
 import type { Auth } from './auth.js';
 import { ensureRegisteredParticipant, ensureRegisteredParticipants } from './guests.js';
 import { GROUP_ARCHIVED_ERROR, checkProposalDeletable, deleteDraftProposals, lockGroup } from './deletionGuards.js';
-import { allocate, allocatePartial, unallocatedCents } from '../shared/allocation.js';
+import { allocate, allocateNegotiation, allocatePartial, unallocatedCents } from '../shared/allocation.js';
 import { isFundingLockedStatus } from '../shared/sandbox.js';
 import { isProposalLockedStatus } from '../shared/checkout.js';
 import { DiscoveryService } from './discovery.js';
@@ -131,7 +131,7 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       [id, draft.participantIds.map(uid => participantMap.get(uid)!), draft.participantIds],
     );
     if (draft.totalCents !== null) {
-      const shares = allocate(draft.totalCents, draft.participantIds, draft.allocation);
+      const { shares } = allocateNegotiation(draft.totalCents, draft.participantIds, draft.allocation);
       await client.query('UPDATE "proposal_version" SET "allocationMode" = $2 WHERE id = $1', [id, draft.allocation?.mode ?? 'equal']);
       await client.query('UPDATE "proposal_participant" p SET "amountCents" = s.amount FROM unnest($2::text[], $3::integer[]) AS s(uid, amount) WHERE p."versionId" = $1 AND p."userId" = s.uid', [id, shares.map(share => share.userId), shares.map(share => share.amountCents)]);
     }
@@ -303,7 +303,7 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
         JOIN "transaction_participant" tp ON tp.id = pp."participantId"
         WHERE pp."versionId" = v.id AND pp."userId" IS NULL
       ), '[]'::json) AS "guestParticipants",
-      COALESCE((SELECT sum(pp."amountCents")::int FROM "proposal_participant" pp WHERE pp."versionId" = v.id), 0) AS "totalAllocatedCents",
+      COALESCE((SELECT sum(pp."amountCents")::bigint FROM "proposal_participant" pp WHERE pp."versionId" = v.id), 0) AS "totalAllocatedCents",
       CASE WHEN v."allocationMode" IS NULL THEN NULL ELSE json_build_object('mode', v."allocationMode", 'shares',
         (SELECT json_agg(json_build_object('userId', pp."userId", 'amountCents', pp."amountCents") ORDER BY pp."userId" COLLATE "C")
         FROM "proposal_participant" pp WHERE pp."versionId" = v.id AND pp."userId" IS NOT NULL)) END AS allocation
@@ -437,7 +437,7 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       const versionId = randomUUID();
       const pids = participants.rows.map(e => e.participantId);
       const shares = row.allocationMode === 'custom'
-        ? allocate(Number(row.totalCents), pids, { mode: 'custom', shares: participants.rows.map(e => ({ userId: e.participantId, amountCents: Number(e.amountCents ?? 0) })) })
+        ? allocateNegotiation(Number(row.totalCents), pids, { mode: 'custom', shares: participants.rows.map(e => ({ userId: e.participantId, amountCents: Number(e.amountCents ?? 0) })) }).shares
         : allocate(Number(row.totalCents), pids, { mode: 'equal' });
       const uidByPid = new Map(participants.rows.map(e => [e.participantId, e.userId]));
       await client.query(
@@ -541,13 +541,21 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       }
       if (!['NEGOTIATING', 'APPROVED'].includes(proposal.status) || proposal.currentVersion !== input.data.expectedVersion) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Proposal changed or cannot be decided' }); }
       if (action === 'approve' && !proposal.buyerId) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Buyer required' }); }
-      if (action === 'approve' && remaining > 0) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Assign the remaining unallocated balance before approving' }); }
+      if (action === 'approve' && currentTotal === null) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Total required before approving' }); }
+      if (action === 'approve' && remaining !== 0) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({
+          error: remaining > 0
+            ? 'Assign the remaining unallocated balance before approving'
+            : 'Reduce overallocated shares to match the total before approving',
+        });
+      }
       const decision = 'type' in input.data ? input.data.type : 'approve';
       const amount = 'amountCents' in input.data ? input.data.amountCents : null;
       const decisionParticipantId = await ensureRegisteredParticipant(client, 'proposal', proposal.id, userId, userId);
       await client.query('INSERT INTO "proposal_decision" ("versionId", "participantId", "userId", type, "amountCents") VALUES ($1,$2,$3,$4,$5) ON CONFLICT ("versionId", "userId") DO UPDATE SET type = EXCLUDED.type, "amountCents" = EXCLUDED."amountCents", "createdAt" = NOW()', [proposal.versionId, decisionParticipantId, userId, decision, amount]);
       const pending = await client.query('SELECT 1 FROM "proposal_participant" pp LEFT JOIN "proposal_decision" d ON d."versionId" = pp."versionId" AND d."participantId" = pp."participantId" AND d.type = \'approve\' WHERE pp."versionId" = $1 AND d."participantId" IS NULL LIMIT 1', [proposal.versionId]);
-      const status = (pending.rowCount || remaining > 0) ? 'NEGOTIATING' : 'APPROVED';
+      const status = (pending.rowCount || currentTotal === null || remaining !== 0) ? 'NEGOTIATING' : 'APPROVED';
       await client.query('UPDATE "proposal" SET status = $2 WHERE id = $1', [proposal.id, status]);
       if (status === 'APPROVED') {
         await recordAnalyticsEvent(client, {

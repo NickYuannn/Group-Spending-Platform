@@ -308,6 +308,9 @@ export function GuestActionControls({
         {view.unallocatedCents !== null && view.unallocatedCents > 0 && (
           <span className="guest-kind-tag">${formatDollars(view.unallocatedCents)} unallocated</span>
         )}
+        {view.unallocatedCents !== null && view.unallocatedCents < 0 && (
+          <span className="guest-kind-tag guest-kind-tag-danger">${formatDollars(-view.unallocatedCents)} overallocated</span>
+        )}
       </div>
 
       {view.yourParticipant.decision && (

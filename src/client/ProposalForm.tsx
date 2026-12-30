@@ -425,7 +425,7 @@ export function computeSplitPreview(input: {
       allocatedCents,
       unallocatedCents: partial.unallocatedCents,
       remainderCents: 0,
-      message: `$${dollars(partial.unallocatedCents)} remaining to allocate before sending.`,
+      message: `Allocated $${dollars(allocatedCents)} / $${dollars(parsedTotal)} (${formatSharePercent(allocatedCents, parsedTotal)}) — $${dollars(partial.unallocatedCents)} remaining (resolve before approving).`,
     };
   }
 
@@ -443,7 +443,7 @@ export function computeSplitPreview(input: {
       allocatedCents,
       unallocatedCents: remaining,
       remainderCents: 0,
-      message: `Custom shares exceed total by $${dollars(-remaining)}.`,
+      message: `Allocated $${dollars(allocatedCents)} / $${dollars(parsedTotal)} (${formatSharePercent(allocatedCents, parsedTotal)}) — custom shares exceed total by $${dollars(-remaining)} (overallocated; reduce before approving).`,
     };
   }
 
@@ -811,10 +811,9 @@ export function ProposalForm({
               return;
             }
           }
-          const message = customShareTotalError(form.get('total'), ids.map(id => form.get(`share-${id}`)));
-          if (message) {
-            setSplitError(message);
-            return;
+          // Validate every custom share parses as a nonnegative finite USD amount within bounds.
+          for (const id of ids) {
+            cents(form.get(`share-${id}`));
           }
         }
       } catch (error) {
@@ -989,8 +988,6 @@ export function ProposalForm({
     || splitPreview.status === 'invalid-total'
     || splitPreview.status === 'no-participants'
     || splitPreview.status === 'invalid-custom'
-    || splitPreview.status === 'under-allocated'
-    || splitPreview.status === 'over-allocated'
     || (revision && parsedTotalCents === null)
   );
 
@@ -1377,6 +1374,12 @@ export function ProposalForm({
                 <li className="proposal-preview-row is-unallocated">
                   <span className="proposal-preview-name">Unallocated</span>
                   <span className="proposal-preview-amount">${dollars(splitPreview.unallocatedCents)}</span>
+                </li>
+              )}
+              {mode === 'custom' && splitPreview.unallocatedCents < 0 && (
+                <li className="proposal-preview-row is-overallocated">
+                  <span className="proposal-preview-name">Overallocated</span>
+                  <span className="proposal-preview-amount">+${dollars(-splitPreview.unallocatedCents)}</span>
                 </li>
               )}
             </ul>

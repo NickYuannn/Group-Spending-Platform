@@ -41,11 +41,14 @@ export function buildSplitSlices(totalCents: number, items: SplitDatum[], unallo
       isUnallocated: true,
     });
   }
+  const allocatedCents = items.reduce((sum, item) => sum + Math.max(0, item.amountCents), 0);
+  const arcTotalCents = Math.max(totalCents, allocatedCents);
   let cursor = -Math.PI / 2;
   let colorIndex = 0;
   return allItems.map(item => {
-    const fraction = Math.max(0, item.amountCents) / totalCents;
-    const sweep = fraction * Math.PI * 2;
+    const shareValue = Math.max(0, item.amountCents);
+    const fraction = shareValue / totalCents;
+    const sweep = (shareValue / arcTotalCents) * Math.PI * 2;
     const isUnallocated = !!item.isUnallocated;
     const slice: ComputedSlice = {
       ...item,
@@ -111,6 +114,7 @@ export function SplitChart({ totalCents, items, unallocatedCents = 0, showStatus
   const rawCenterName = activeSlice?.label ?? 'total';
   const centerName = rawCenterName.length > 14 ? `${rawCenterName.slice(0, 13)}…` : rawCenterName;
   const centerAmount = activeSlice ? formatMoney(activeSlice.amountCents) : formatMoney(totalCents);
+  const isOverallocated = unallocatedCents < 0;
 
   return <div className="split-chart-layout">
     <div className="split-chart-figure">
@@ -150,6 +154,9 @@ export function SplitChart({ totalCents, items, unallocatedCents = 0, showStatus
         <text x={cx} y={cy - 4} textAnchor="middle" className="split-chart-total">{centerAmount}</text>
         <text x={cx} y={cy + 16} textAnchor="middle" className="split-chart-caption">{centerName}</text>
       </svg>
+      {isOverallocated && (
+        <p className="split-chart-overflow-note">Overallocated by {formatMoney(-unallocatedCents)}</p>
+      )}
     </div>
 
     <ul className="split-legend" aria-label="Split breakdown">
