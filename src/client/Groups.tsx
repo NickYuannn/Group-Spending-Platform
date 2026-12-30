@@ -10,6 +10,7 @@ import { DiscoveryPanel, type SelectedOfferDraft } from './DiscoveryPanel.js';
 import { GroupSettingsPanel } from './GroupSettingsPanel.js';
 import { NetBalancesPanel } from './NetBalancesPanel.js';
 import { createLatestOnly } from './latest.js';
+import { formatDollars } from './OfferSummary.js';
 import { useRevalidate } from './revalidate.js';
 import { PROPOSAL_NOTIFICATIONS_ID, Purchases, type PendingOffer, type PurchaseListSnapshot } from './Purchases.js';
 import { SocialPanel, type FriendEntry, type IncomingGroupInvite, type SocialSnapshot } from './SocialPanel.js';
@@ -422,7 +423,11 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   }
 
   function startProposal(options: Omit<PendingOffer, 'nonce'>) {
-    const staged: PendingOffer = { ...options, nonce: crypto.randomUUID() };
+    const staged: PendingOffer = {
+      ...options,
+      nonce: crypto.randomUUID(),
+      returnTo: options.returnTo ?? (tab === 'discover' ? 'discover' : undefined),
+    };
     const chosen = options.offer;
     const target = selected ?? groups[0];
     setError('');
@@ -447,6 +452,11 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   const consumePendingOffer = useCallback((nonce: string) => {
     setPendingOffer(current => current?.nonce === nonce ? null : current);
   }, []);
+
+  const returnToDiscover = useCallback(() => {
+    navigate('discover');
+    activeMain.current?.focus({ preventScroll: true });
+  }, [navigate]);
 
   const handleJoinedFromSocial = useCallback(async (groupId: string, groupName: string) => {
     navigate('groups');
@@ -717,26 +727,97 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
         {!inviteOpen && notice && <p className="status-banner" role="status">{notice}</p>}
         {!inviteOpen && error && <p className="error-text" role="alert">{error}</p>}
         {loadError && <p className="error-text" role="alert">{loadError} <button type="button" className="ghost-button" onClick={() => void reloadGroups()}>Try again</button></p>}
-      <section aria-label="Discover" hidden={tab !== 'discover'}>
+      <section aria-label="Discover" hidden={tab !== 'discover'} className="space-y-5">
         {demoDiscoveryEnabled ? <DiscoveryPanel browseCatalog onDemoCatalog={setDemoCatalog}
           actionLabel={selected ? `Send to ${selected.name}` : 'Save offer & create group'}
           onSelectOffer={handleSendOffer}
           onSelectionChange={setSelectedOffer}
           onOfferViewed={handleOfferViewed} /> : (
-          <div className="prompt-card space-y-4">
-            <h2 className="editorial-heading">Plan a purchase</h2>
-            <div className="row-actions">
-              <button type="button" className="ink-button" onClick={() => startProposal({ startWithImport: true })}>Import a link</button>
-              <button type="button" className="ghost-button" onClick={() => startProposal({})}>Add purchase</button>
-            </div>
-            <div className="row-actions" role="group" aria-label="Quick add by category">
-              {purchaseCategories.map(category => (
-                <button type="button" key={category} className="ghost-button" onClick={() => startProposal({ requirements: category })}>
-                  {category}
+          <>
+            <div className="prompt-card launchpad-card">
+              <div className="launchpad-head">
+                <h2 className="editorial-heading">Plan a purchase</h2>
+                <p className="prompt-muted">
+                  {selected ? `Starts a draft in ${selected.name}.` : 'Create a group to start splitting together.'}
+                </p>
+              </div>
+              <div className="launchpad-primary-actions">
+                <button type="button" className="ink-button launchpad-action" onClick={() => startProposal({ startWithImport: true })}>
+                  <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M6.8 9.2a3 3 0 0 0 4.2 0l2-2a3 3 0 0 0-4.2-4.2l-1 1" />
+                    <path d="M9.2 6.8a3 3 0 0 0-4.2 0l-2 2a3 3 0 0 0 4.2 4.2l1-1" />
+                  </svg>
+                  Import a link
                 </button>
-              ))}
+                <button type="button" className="launchpad-secondary-action launchpad-action" onClick={() => startProposal({})}>
+                  <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                    <path d="M8 3.5v9M3.5 8h9" />
+                  </svg>
+                  Add purchase
+                </button>
+              </div>
+              <div className="launchpad-categories">
+                <span className="launchpad-categories-label">Categories</span>
+                <div className="launchpad-category-row" role="group" aria-label="Quick add by category">
+                  {purchaseCategories.map(category => (
+                    <button type="button" key={category} className="launchpad-category-chip" onClick={() => startProposal({ requirements: category })}>
+                      {category}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
-          </div>
+
+            {selected && (
+              <section className="launchpad-planned" aria-labelledby="launchpad-planned-heading">
+                <div className="launchpad-planned-head">
+                  <h3 id="launchpad-planned-heading">Planned for {selected.name}</h3>
+                  <button type="button" className="text-button" onClick={() => navigate('groups')}>View all</button>
+                </div>
+                {groupActivityError ? (
+                  <p className="error-text" role="alert">
+                    {groupActivityError}{' '}
+                    <button type="button" className="text-button" onClick={() => visibleGroupList ? setListRetry(nonce => nonce + 1) : void reloadGroups()}>
+                      Try again
+                    </button>
+                  </p>
+                ) : (visibleGroupList?.loading ?? true) ? (
+                  <p className="prompt-muted" role="status">Loading planned purchases…</p>
+                ) : (() => {
+                  const activePlans = (visibleGroupList?.items ?? [])
+                    .filter(item => !item.archivedAt && !['CANCELLED', 'EXPIRED', 'REFUNDED', 'SETTLED'].includes(item.status))
+                    .slice(0, 4);
+                  if (activePlans.length === 0) {
+                    return (
+                      <div className="launchpad-empty">
+                        <p className="launchpad-empty-title">No purchases planned for {selected.name} yet.</p>
+                        <p className="prompt-muted">Import a product link, add a purchase manually, or pick a category above to pre-fill a draft.</p>
+                      </div>
+                    );
+                  }
+                  return (
+                    <ul className="launchpad-plan-list">
+                      {activePlans.map(plan => {
+                        const hasTotal = typeof plan.totalCents === 'number' && Number.isSafeInteger(plan.totalCents);
+                        return (
+                          <li key={plan.id} className="launchpad-plan-row">
+                            <button type="button" className="launchpad-plan-button" onClick={() => navigate('groups')}>
+                              <span className="launchpad-plan-title">{plan.item || 'Untitled purchase'}</span>
+                              <span className="launchpad-plan-meta">
+                                {hasTotal ? `$${formatDollars(plan.totalCents)}` : 'Estimate TBD'}
+                                {' · '}
+                                {plan.status.toLowerCase().replaceAll('_', ' ')}
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  );
+                })()}
+              </section>
+            )}
+          </>
         )}
       </section>
 
@@ -813,10 +894,12 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
                     key={selected.id + ':' + groupVisit}
                     groupId={selected.id}
                     active={tab === 'groups'}
+                    preloadList={tab === 'discover' && !demoDiscoveryEnabled}
                     members={members}
                     userId={userId}
                     pendingOffer={pendingOffer?.groupId === selected.id ? pendingOffer : null}
                     onPendingOfferConsumed={consumePendingOffer}
+                    onReturnFromNewProposal={returnToDiscover}
                     onListChange={setGroupList}
                     listRetry={listRetry}
                     historyTarget={historyTarget?.groupId === selected.id ? historyTarget : null}
@@ -855,9 +938,12 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
         userId={userId}
         selectedOffer={selectedOffer}
         recentOffers={recentOffers}
+        proposals={visibleGroupList?.items ?? []}
+        proposalsLoading={!!selected && !groupActivityError && (visibleGroupList?.loading ?? true)}
         onSelectRecent={setSelectedOffer}
         onClearSelection={() => setSelectedOffer(null)}
         onProposeOffer={handleSendOffer}
+        onOpenGroup={() => navigate('groups')}
       />
     )}
     {tab === 'groups' && (

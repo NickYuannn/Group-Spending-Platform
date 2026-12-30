@@ -33,7 +33,8 @@ test('personal account page shows the signed-in user, navigates, isolates users,
     await expect(alice.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Account', exact: true })).toHaveCount(0);
     const aliceHeading = alice.getByRole('heading', { name: 'Alice', exact: true });
     await expect(aliceHeading).toBeVisible();
-    await expect(alice.getByText(aliceReg.email, { exact: true })).toBeVisible();
+    const accountRegion = alice.getByRole('region', { name: 'Account' });
+    await expect(accountRegion.getByText(aliceReg.email, { exact: true })).toBeVisible();
     // No invented spending total or placeholder balance is presented as real data.
     await expect(alice.getByText('Coming soon').first()).toBeVisible();
     await expect(alice.locator('.account-page')).not.toContainText('$');
@@ -56,7 +57,6 @@ test('personal account page shows the signed-in user, navigates, isolates users,
     await alice.setViewportSize({ width: 1280, height: 800 });
     await alice.getByRole('link', { name: 'Alice', exact: true }).click();
     await expect(aliceHeading).toBeVisible();
-    const accountRegion = alice.getByRole('region', { name: 'Account' });
     await expect(accountRegion.getByRole('button', { name: 'Sign out' })).toBeVisible();
     const desktopOverflow = await alice.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
     expect(desktopOverflow, 'desktop account view should not overflow horizontally').toBe(false);
@@ -153,7 +153,7 @@ test('personal account page shows the signed-in user, navigates, isolates users,
     // Bob only ever sees his own identity on his account page, never Alice's.
     await bob.getByRole('link', { name: 'Bob', exact: true }).click();
     await expect(bob.getByRole('heading', { name: 'Bob', exact: true })).toBeVisible();
-    await expect(bob.getByText(bobReg.email, { exact: true })).toBeVisible();
+    await expect(bob.getByRole('region', { name: 'Account' }).getByText(bobReg.email, { exact: true })).toBeVisible();
     await expect(bob.getByText('Alice', { exact: true })).toHaveCount(0);
     await expect(bob.getByText(aliceReg.email, { exact: true })).toHaveCount(0);
     await expect(bob.getByText('No purchases or receipt expenses match these filters.')).toBeVisible();
