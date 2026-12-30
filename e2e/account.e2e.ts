@@ -36,13 +36,13 @@ test('personal account page shows the signed-in user, navigates, isolates users,
     const accountRegion = alice.getByRole('region', { name: 'Account' });
     await expect(accountRegion.getByText(aliceReg.email, { exact: true })).toBeVisible();
     // No invented spending total or placeholder balance is presented as real data.
-    await expect(alice.getByText('Coming soon').first()).toBeVisible();
     await expect(alice.locator('.account-page')).not.toContainText('$');
+    await expect(alice.getByRole('form', { name: 'Profile settings' })).toBeVisible();
+    await expect(alice.getByRole('form', { name: 'Security settings' })).toBeVisible();
+    await expect(alice.getByRole('form', { name: 'Notification preferences' })).toBeVisible();
 
-    // Activity rows read as interactive (a chevron affordance per link) and the
-    // Settings previews are visually muted roadmap rows, not active controls.
+    // Activity rows read as interactive (a chevron affordance per link).
     await expect(alice.locator('.account-link .account-link-chevron')).toHaveCount(3);
-    await expect(alice.locator('.account-section-muted')).toBeVisible();
 
     // Mobile (390x844) account page does not overflow horizontally.
     const mobileOverflow = await alice.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
@@ -57,7 +57,7 @@ test('personal account page shows the signed-in user, navigates, isolates users,
     await alice.setViewportSize({ width: 1280, height: 800 });
     await alice.getByRole('link', { name: 'Alice', exact: true }).click();
     await expect(aliceHeading).toBeVisible();
-    await expect(accountRegion.getByRole('button', { name: 'Sign out' })).toBeVisible();
+    await expect(accountRegion.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
     const desktopOverflow = await alice.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
     expect(desktopOverflow, 'desktop account view should not overflow horizontally').toBe(false);
     // On a wide viewport the capped column is centred, not pinned to the left edge.
@@ -159,13 +159,28 @@ test('personal account page shows the signed-in user, navigates, isolates users,
     await expect(bob.getByText('No purchases or receipt expenses match these filters.')).toBeVisible();
     await expect(bob.getByText('Alice camping stove')).toHaveCount(0);
 
+    // Alice updates her display name and notification preferences; both survive reload.
+    const profileForm = accountRegion.getByRole('form', { name: 'Profile settings' });
+    await profileForm.getByLabel('Display name').fill('Alice Updated');
+    await profileForm.getByRole('button', { name: 'Save display name' }).click();
+    await expect(profileForm.getByRole('status')).toContainText('Display name saved.');
+    await expect(alice.getByRole('heading', { name: 'Alice Updated', exact: true })).toBeVisible();
+    await expect(alice.locator('header').getByText('Alice Updated', { exact: true })).toBeVisible();
+    const prefsForm = accountRegion.getByRole('form', { name: 'Notification preferences' });
+    await prefsForm.getByLabel('Remind after (hours)').fill('48');
+    await prefsForm.getByRole('button', { name: 'Save notification preferences' }).click();
+    await expect(prefsForm.getByRole('status')).toContainText('Notification preferences saved.');
+    await alice.reload();
+    await expect(alice.getByRole('heading', { name: 'Alice Updated', exact: true })).toBeVisible();
+    await expect(alice.getByRole('form', { name: 'Notification preferences' }).getByLabel('Remind after (hours)')).toHaveValue('48');
+
     // Signing out denies the account view: a direct visit to /account shows the sign-in screen, not account data.
-    await accountRegion.getByRole('button', { name: 'Sign out' }).click();
+    await accountRegion.getByRole('button', { name: 'Sign out', exact: true }).click();
     await expect(alice.getByRole('heading', { name: 'Make room for shared plans.' })).toBeVisible();
-    await expect(alice.getByRole('heading', { name: 'Alice', exact: true })).toHaveCount(0);
+    await expect(alice.getByRole('heading', { name: 'Alice Updated', exact: true })).toHaveCount(0);
     await alice.goto('/account');
     await expect(alice.getByRole('heading', { name: 'Make room for shared plans.' })).toBeVisible();
-    await expect(alice.getByRole('heading', { name: 'Alice', exact: true })).toHaveCount(0);
+    await expect(alice.getByRole('heading', { name: 'Alice Updated', exact: true })).toHaveCount(0);
     await expect(alice.getByRole('navigation', { name: 'Workspace navigation' })).toHaveCount(0);
   } finally {
     await Promise.all([aliceReg.context.close(), bobReg.context.close()]);

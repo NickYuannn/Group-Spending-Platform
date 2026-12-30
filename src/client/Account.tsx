@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { createLatestOnly } from './latest.js';
+import { AccountSettingsPanel } from './AccountSettingsPanel.js';
 import { formatDollars } from './OfferSummary.js';
 import { PayoutMethodsPanel } from './PayoutMethodsPanel.js';
 import { PersonalHistory } from './PersonalHistory.js';
@@ -46,6 +47,7 @@ export function Account({
   busy,
   onSignOut,
   onNavigate,
+  onUserUpdated,
 }: {
   user: AccountUser;
   groups: readonly { id: string; name: string }[];
@@ -53,6 +55,7 @@ export function Account({
   busy: boolean;
   onSignOut: () => void;
   onNavigate: (event: MouseEvent<HTMLAnchorElement>, page: AccountDestination) => void;
+  onUserUpdated?: (updated: AccountUser) => void;
 }) {
   const initial = Array.from(user.name.trim())[0]?.toLocaleUpperCase() ?? '';
   const [convertedItems, setConvertedItems] = useState<ConvertedActivityItem[]>([]);
@@ -175,18 +178,7 @@ export function Account({
         )}
       </div>
 
-      <div className="account-section account-section-muted space-y-2">
-        <p className="prompt-label">Settings</p>
-        <ul className="account-settings">
-          <li className="account-setting">
-            <div>
-              <p className="account-setting-title">Account settings</p>
-              <p className="prompt-muted">Profile details and notification preferences.</p>
-            </div>
-            <span className="account-setting-soon">Coming soon</span>
-          </li>
-        </ul>
-      </div>
+      <AccountSettingsPanel user={user} onUserUpdated={onUserUpdated} />
     </section>
   );
 }
