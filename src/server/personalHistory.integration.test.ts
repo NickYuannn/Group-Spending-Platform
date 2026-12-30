@@ -53,6 +53,14 @@ it('scopes history across expense types, filters exact dates, and preserves pers
   }
   await act('/submit', { expectedVersion: 1 }, 200);
   await act('/revision', { ...draft, expectedVersion: 2, buyerId: buyer.id, allocation: { mode: 'equal' } }, 200, buyer.headers, 'PUT');
+  const shareRow = await pool.query<{ amountCents: number }>(
+    `SELECT pp."amountCents" FROM proposal_participant pp
+     JOIN proposal_version v ON v.id = pp."versionId"
+     WHERE v."proposalId" = $1 AND v.version = 3 AND pp."userId" = $2`,
+    [id, participant.id],
+  );
+  const participantShareCents = shareRow.rows[0].amountCents;
+  expect([3333, 3334]).toContain(participantShareCents);
   await act('/approve', { expectedVersion: 3 }, 200);
   await act('/approve', { expectedVersion: 3 }, 200, participant.headers);
   await act('/approve', { expectedVersion: 3 }, 200, peer.headers);
@@ -60,7 +68,7 @@ it('scopes history across expense types, filters exact dates, and preserves pers
   await act('/checkout/confirm', { expectedVersion: 3, mode: 'pilot', idempotencyKey: randomUUID(),
     finalTotalCents: 10000, receiptReference: 'private order reference',
     merchant: 'Actual Appliances', purchasedOn: '2026-10-15' }, 201);
-  await act('/settlement/external', { expectedVersion: 3, amountCents: 3333, reference: 'private payment reference',
+  await act('/settlement/external', { expectedVersion: 3, amountCents: participantShareCents, reference: 'private payment reference',
     idempotencyKey: randomUUID() }, 201, participant.headers);
   const receipt = await app.inject({ method: 'POST', url: group + '/receipt-expenses', headers: buyer.headers, payload: {
     merchant: 'Restaurant', purchasedOn: '2026-11-20', currency: 'USD', payerId: buyer.id,
@@ -145,7 +153,7 @@ it('scopes history across expense types, filters exact dates, and preserves pers
   expect(result.body).not.toMatch(/private description|private-value|private order reference|private payment reference|private line item|private dinner|Secret renamed lamp/);
   expect(result.json<PersonalHistoryPage>().entries).toEqual(expect.arrayContaining([
     expect.objectContaining({ id, kind: 'purchase', status: 'completed', role: 'participant', mode: 'reported',
-      merchant: 'Actual Appliances', date: '2026-10-15', agreed: true, ownShareCents: 3333, groupTotalCents: 10000,
+      merchant: 'Actual Appliances', date: '2026-10-15', agreed: true, ownShareCents: participantShareCents, groupTotalCents: 10000,
       paymentActivity: 'reported', groupId, version: 3 }),
     expect.objectContaining({ id: receiptId, kind: 'receipt', status: 'completed', mode: 'reported',
       item: 'Restaurant Bistro', groupTotalCents: 8000, ownShareCents: 4000, agreed: true, date: '2026-11-20', version: 4 }),

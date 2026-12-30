@@ -5,6 +5,7 @@ import type { Pool } from 'pg';
 import { canonicalPair, directInviteSchema, friendRequestSchema, idParamsSchema, inviteParamsSchema, respondInviteSchema } from '../shared/contracts.js';
 import { recordGroupActivation } from './analytics.js';
 import type { Auth } from './auth.js';
+import { GROUP_ARCHIVED_ERROR, lockGroup } from './deletionGuards.js';
 
 const NEUTRAL_REQUEST_MESSAGE = 'If an account matches that email, a friend request has been sent.';
 const FRIEND_RATE_WINDOW_MS = 10 * 60 * 1000;
@@ -186,12 +187,29 @@ export function registerSocial(app: FastifyInstance, auth: Auth, pool: Pool, bas
       [pairLow, pairHigh],
     );
     if (!friend.rowCount) return reply.code(400).send({ error: 'You can only send direct invites to accepted friends' });
-    const existingMember = await pool.query('SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2', [params.data.id, input.data.inviteeId]);
-    if (existingMember.rowCount) return reply.code(409).send({ error: 'Friend is already in this group' });
     const id = randomUUID();
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      const lockedGroup = await lockGroup(client, params.data.id, 'FOR SHARE');
+      if (!lockedGroup || lockedGroup.ownerId !== userId) {
+        await client.query('ROLLBACK');
+        return reply.code(404).send({ error: 'Not found' });
+      }
+      const ownerMember = await client.query('SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2 FOR SHARE', [lockedGroup.id, userId]);
+      if (ownerMember.rowCount !== 1) {
+        await client.query('ROLLBACK');
+        return reply.code(404).send({ error: 'Not found' });
+      }
+      if (lockedGroup.archivedAt !== null) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
+      }
+      const existingMember = await client.query('SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2', [params.data.id, input.data.inviteeId]);
+      if (existingMember.rowCount) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Friend is already in this group' });
+      }
       // Expire any stale pending row first so the partial unique index permits a fresh invite.
       await client.query(
         'UPDATE "direct_group_invite" SET status = \'CANCELLED\', "respondedAt" = clock_timestamp() WHERE "groupId" = $1 AND "inviteeId" = $2 AND status = \'PENDING\' AND "expiresAt" <= clock_timestamp()',
@@ -223,13 +241,41 @@ export function registerSocial(app: FastifyInstance, auth: Auth, pool: Pool, bas
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const locked = await client.query(
-        'SELECT id, "groupId", "inviteeId", status FROM "direct_group_invite" WHERE id = $1 FOR UPDATE',
+      // Unlocked lookup so canonical lock order is always group -> direct_group_invite.
+      const candidate = await client.query<{ groupId: string; inviteeId: string }>(
+        'SELECT "groupId", "inviteeId" FROM "direct_group_invite" WHERE id = $1',
+        [params.data.id],
+      );
+      if (!candidate.rowCount || candidate.rows[0].inviteeId !== userId) {
+        await client.query('ROLLBACK');
+        return reply.code(404).send({ error: 'Not found' });
+      }
+      let groupName = '';
+      let groupArchived = false;
+      if (input.data.action === 'accept') {
+        const lockedGroup = await lockGroup(client, candidate.rows[0].groupId, 'FOR NO KEY UPDATE');
+        if (!lockedGroup) {
+          await client.query('ROLLBACK');
+          return reply.code(404).send({ error: 'Not found' });
+        }
+        groupName = lockedGroup.name;
+        groupArchived = lockedGroup.archivedAt !== null;
+      }
+      const locked = await client.query<{ id: string; groupId: string; inviteeId: string; status: string; expired: boolean }>(
+        'SELECT id, "groupId", "inviteeId", status, ("expiresAt" <= clock_timestamp()) AS expired FROM "direct_group_invite" WHERE id = $1 FOR UPDATE',
         [params.data.id],
       );
       if (!locked.rowCount || locked.rows[0].inviteeId !== userId) {
         await client.query('ROLLBACK');
         return reply.code(404).send({ error: 'Not found' });
+      }
+      if (locked.rows[0].status !== 'PENDING' || locked.rows[0].expired) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Invitation is no longer available' });
+      }
+      if (input.data.action === 'accept' && groupArchived) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
       }
       const nextStatus = input.data.action === 'accept' ? 'ACCEPTED' : 'DECLINED';
       const updated = await client.query(
@@ -242,13 +288,14 @@ export function registerSocial(app: FastifyInstance, auth: Auth, pool: Pool, bas
       }
       const groupId = updated.rows[0].groupId as string;
       if (input.data.action === 'accept') {
-        await client.query('SELECT 1 FROM "group" WHERE id = $1 FOR NO KEY UPDATE', [groupId]);
         await client.query('INSERT INTO "membership" ("groupId", "userId") VALUES ($1, $2) ON CONFLICT DO NOTHING', [groupId, userId]);
         await recordGroupActivation(client, groupId);
+      } else {
+        const groupRow = await client.query('SELECT name FROM "group" WHERE id = $1', [groupId]);
+        groupName = (groupRow.rows[0]?.name as string) ?? '';
       }
-      const groupRow = await client.query('SELECT name FROM "group" WHERE id = $1', [groupId]);
       await client.query('COMMIT');
-      return { id: params.data.id, groupId, groupName: groupRow.rows[0].name as string, status: nextStatus };
+      return { id: params.data.id, groupId, groupName, status: nextStatus };
     } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
   });
 

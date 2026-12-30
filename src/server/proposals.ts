@@ -8,6 +8,7 @@ import type { z } from 'zod';
 import { recordAnalyticsEvent } from './analytics.js';
 import type { Auth } from './auth.js';
 import { ensureRegisteredParticipant, ensureRegisteredParticipants } from './guests.js';
+import { GROUP_ARCHIVED_ERROR, lockGroup } from './deletionGuards.js';
 import { allocate, allocatePartial, unallocatedCents } from '../shared/allocation.js';
 import { isFundingLockedStatus } from '../shared/sandbox.js';
 import { isProposalLockedStatus } from '../shared/checkout.js';
@@ -315,7 +316,9 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      if (!await members(client, params.data.id, [userId])) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      const lockedGroup = await lockGroup(client, params.data.id, 'FOR SHARE');
+      if (!lockedGroup || !await members(client, params.data.id, [userId])) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      if (lockedGroup.archivedAt !== null) { await client.query('ROLLBACK'); return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR }); }
       if (!await members(client, params.data.id, input.data.participantIds)) { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Participants must be group members' }); }
       const id = randomUUID();
       await client.query('INSERT INTO "proposal" (id, "groupId", "createdBy", "currentVersion") VALUES ($1,$2,$3,1)', [id, params.data.id, userId]);
@@ -327,6 +330,14 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       return reply.code(201).send({ id, version: 1, status: 'DRAFT' });
     } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
   });
+  async function lockProposalInGroup(client: PoolClient, proposalId: string) {
+    // Unlocked lookup so canonical lock order is always group -> proposal.
+    const candidate = await client.query<{ groupId: string }>('SELECT "groupId" FROM "proposal" WHERE id = $1', [proposalId]);
+    if (!candidate.rowCount) return null;
+    const lockedGroup = await lockGroup(client, candidate.rows[0].groupId, 'FOR SHARE');
+    if (!lockedGroup) return null;
+    return { lockedGroup };
+  }
   app.put('/api/proposals/:id/draft', async (request, reply) => {
     const userId = await actor(request);
     if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
@@ -341,8 +352,11 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      const groupLock = await lockProposalInGroup(client, params.data.id);
+      if (!groupLock) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       const result = await client.query('SELECT id, "groupId", status, "currentVersion" FROM "proposal" WHERE id = $1 FOR UPDATE', [params.data.id]);
       if (!result.rowCount || !await members(client, result.rows[0].groupId, [userId])) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      if (groupLock.lockedGroup.archivedAt !== null) { await client.query('ROLLBACK'); return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR }); }
       const proposal = result.rows[0];
       if (proposal.status !== 'DRAFT' || proposal.currentVersion !== input.data.expectedVersion) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Proposal changed or is not a draft' }); }
       if (!await members(client, proposal.groupId, input.data.participantIds)) { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Participants must be group members' }); }
@@ -366,8 +380,11 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      const groupLock = await lockProposalInGroup(client, params.data.id);
+      if (!groupLock) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       const result = await client.query('SELECT id, "groupId", status, "currentVersion" FROM "proposal" WHERE id = $1 FOR UPDATE', [params.data.id]);
       if (!result.rowCount || !await members(client, result.rows[0].groupId, [userId])) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      if (groupLock.lockedGroup.archivedAt !== null) { await client.query('ROLLBACK'); return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR }); }
       const proposal = result.rows[0];
       if (proposal.status !== 'DRAFT' || proposal.currentVersion !== input.data.expectedVersion) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Proposal changed or is not a draft' }); }
       const current = await client.query(
@@ -426,6 +443,8 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      const groupLock = await lockProposalInGroup(client, params.data.id);
+      if (!groupLock) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       const result = await client.query('SELECT id, "groupId", status, "currentVersion" FROM "proposal" WHERE id = $1 FOR UPDATE', [params.data.id]);
       if (!result.rowCount || !await members(client, result.rows[0].groupId, [userId])) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       const proposal = result.rows[0];
@@ -441,6 +460,14 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
         return reply.code(409).send({ error: msg });
       }
       if (!['NEGOTIATING', 'APPROVED'].includes(proposal.status) || proposal.currentVersion !== input.data.expectedVersion) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Proposal changed or cannot be revised' }); }
+      if (groupLock.lockedGroup.archivedAt !== null) {
+        const currentShares = await loadCurrentVersionShares(client, proposal.versionId);
+        const userIds = new Set(currentShares.map(share => share.userId));
+        if (currentShares.length !== input.data.participantIds.length || input.data.participantIds.some(id => !userIds.has(id))) {
+          await client.query('ROLLBACK');
+          return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
+        }
+      }
       const guestPresent = await client.query('SELECT 1 FROM "proposal_participant" WHERE "versionId" = $1 AND "userId" IS NULL LIMIT 1', [proposal.versionId]);
       if (guestPresent.rowCount) {
         await client.query('ROLLBACK');
@@ -468,6 +495,7 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      if (!await lockProposalInGroup(client, params.data.id)) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       const result = await client.query('SELECT id, "groupId", status, "currentVersion" FROM "proposal" WHERE id = $1 FOR UPDATE', [params.data.id]);
       if (!result.rowCount || !await members(client, result.rows[0].groupId, [userId])) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       const proposal = result.rows[0];
@@ -516,6 +544,7 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      if (!await lockProposalInGroup(client, params.data.id)) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       const result = await client.query('SELECT id, "groupId", status, "currentVersion" FROM "proposal" WHERE id = $1 FOR UPDATE', [params.data.id]);
       if (!result.rowCount || !await members(client, result.rows[0].groupId, [userId])) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       const proposal = result.rows[0];
@@ -588,6 +617,7 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      if (!await lockProposalInGroup(client, params.data.id)) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       const result = await client.query(
         'SELECT p.id, p."groupId", g."ownerId" AS "groupOwnerId", p.status, p."currentVersion" FROM "proposal" p JOIN "group" g ON g.id = p."groupId" WHERE p.id = $1 FOR UPDATE OF p',
         [params.data.id],

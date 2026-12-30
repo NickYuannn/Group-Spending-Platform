@@ -8,6 +8,7 @@ import { expectedVersionSchema } from '../shared/sandbox.js';
 import { isProposalLockedStatus } from '../shared/checkout.js';
 import { ensureRegisteredParticipant } from './guests.js';
 import type { Auth } from './auth.js';
+import { GROUP_ARCHIVED_ERROR, lockGroup } from './deletionGuards.js';
 
 const proposalIdParams = z.object({ id: z.uuid() }).strict();
 const joinRequestParams = z.object({ id: z.uuid(), requestId: z.uuid() }).strict();
@@ -53,6 +54,12 @@ export async function respondToProposalJoinRequest(
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    const candidate = await client.query<{ groupId: string }>('SELECT "groupId" FROM "proposal" WHERE id = $1', [input.proposalId]);
+    const group = candidate.rows[0] && await lockGroup(client, candidate.rows[0].groupId, 'FOR SHARE');
+    if (!group) {
+      await client.query('ROLLBACK');
+      return { status: 404, error: 'Proposal not found' };
+    }
     await client.query('SELECT id FROM "proposal" WHERE id = $1 FOR NO KEY UPDATE', [input.proposalId]);
     const proposalRes = await client.query<{
       id: string; groupId: string; createdBy: string; status: string; currentVersion: number;
@@ -142,6 +149,10 @@ export async function respondToProposalJoinRequest(
       return { status: 404, error: 'Join request not found' };
     }
     const joinRequest = requestRes.rows[0];
+    if (input.decision.action === 'accept' && group.archivedAt !== null) {
+      await client.query('ROLLBACK');
+      return { status: 409, error: GROUP_ARCHIVED_ERROR };
+    }
     if (joinRequest.status !== 'pending') {
       await client.query('ROLLBACK');
       return { status: 409, error: 'This join request is no longer pending' };
@@ -383,6 +394,12 @@ export function registerProposalJoinRequests(app: FastifyInstance, auth: Auth, p
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      // Unlocked lookup so canonical lock order is always group -> proposal.
+      const candidate = await client.query<{ groupId: string }>('SELECT "groupId" FROM "proposal" WHERE id = $1', [params.data.id]);
+      const lockedGroup = candidate.rowCount === 1
+        ? await lockGroup(client, candidate.rows[0].groupId, 'FOR SHARE')
+        : null;
+      if (!lockedGroup) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       await client.query('SELECT id FROM "proposal" WHERE id = $1 FOR NO KEY UPDATE', [params.data.id]);
       const proposalRes = await client.query<{ id: string; groupId: string; status: string; currentVersion: number; versionId: string; item: string; }>(
         `SELECT p.id, p."groupId", p.status, p."currentVersion", v.id AS "versionId", v.item
@@ -394,6 +411,10 @@ export function registerProposalJoinRequests(app: FastifyInstance, auth: Auth, p
       const proposal = proposalRes.rows[0];
       const member = await client.query('SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2 FOR SHARE', [proposal.groupId, userId]);
       if (!member.rowCount) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      if (lockedGroup.archivedAt !== null) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
+      }
       if (isProposalLockedStatus(proposal.status) || !['NEGOTIATING', 'APPROVED'].includes(proposal.status)) {
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'This proposal is not open for join requests' });
@@ -454,6 +475,12 @@ export function registerProposalJoinRequests(app: FastifyInstance, auth: Auth, p
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      // Unlocked lookup so canonical lock order is always group -> proposal.
+      const candidate = await client.query<{ groupId: string }>('SELECT "groupId" FROM "proposal" WHERE id = $1', [params.data.id]);
+      if (candidate.rowCount !== 1 || !await lockGroup(client, candidate.rows[0].groupId, 'FOR SHARE')) {
+        await client.query('ROLLBACK');
+        return reply.code(404).send({ error: 'Not found' });
+      }
       const proposal = await client.query<{ groupId: string }>('SELECT "groupId" FROM "proposal" WHERE id = $1 FOR UPDATE', [params.data.id]);
       if (!proposal.rowCount) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       const member = await client.query('SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2 FOR SHARE', [proposal.rows[0].groupId, userId]);

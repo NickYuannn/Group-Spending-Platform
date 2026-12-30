@@ -7,13 +7,14 @@ import {
   PeopleContextSidebar,
 } from './ContextSidebar.js';
 import { DiscoveryPanel, type SelectedOfferDraft } from './DiscoveryPanel.js';
+import { GroupSettingsPanel } from './GroupSettingsPanel.js';
 import { createLatestOnly } from './latest.js';
 import { useRevalidate } from './revalidate.js';
 import { PROPOSAL_NOTIFICATIONS_ID, Purchases, type PendingOffer, type PurchaseListSnapshot } from './Purchases.js';
 import { SocialPanel, type FriendEntry, type IncomingGroupInvite, type SocialSnapshot } from './SocialPanel.js';
 import { restartToastTimer } from './toast.js';
 
-type Group = { id: string; name: string; ownerId: string };
+type Group = { id: string; name: string; ownerId: string; archivedAt: string | null };
 type Member = { id: string; name: string };
 type Invite = { id: string; expiresAt: string; revokedAt: string | null; acceptedAt: string | null };
 type DirectInvite = { id: string; inviteeId: string; inviteeName: string; expiresAt: string };
@@ -100,6 +101,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   }
 
   const [groups, setGroups] = useState<Group[]>([]);
+  const [showArchived, setShowArchived] = useState(false);
   const [groupVisit, setGroupVisit] = useState(0);
   const [selected, setSelected] = useState<Group | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
@@ -156,7 +158,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   const listGroups = useCallback(async (): Promise<Group[]> => {
     let responseGroups: Group[] = [];
     const loaded = await latestGroups.current(async () => {
-      const response = await fetch('/api/groups');
+      const response = await fetch('/api/groups?includeArchived=true');
       if (!response.ok) throw new Error('Could not load your groups.');
       responseGroups = (await response.json()).groups as Group[];
       return responseGroups;
@@ -268,7 +270,8 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
     }
     if (selectedId.current || !groups.length) return;
     const previous = window.sessionStorage.getItem(`active-group:${userId}`);
-    const initial = groups.find(group => group.id === previous) ?? groups[0];
+    const initial = groups.find(group => group.id === previous) ?? groups.find(group => !group.archivedAt) ?? groups[0];
+    if (initial.archivedAt) setShowArchived(true);
     void select(initial, false);
   }, [groups, historyTarget, select, tab, userId]);
 
@@ -285,11 +288,12 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
       const loaded = await listGroups();
       if (busy || selectedId.current !== id) return;
       const current = loaded.find(group => group.id === id);
-      if (current) await select(current, false);
-      else if (loaded[0]) await select(loaded[0], false);
+      const next = current ?? loaded.find(group => !group.archivedAt) ?? loaded[0];
+      if (next) await select(next, false);
       else {
         latest.current.invalidate();
         selectedId.current = null;
+        window.sessionStorage.removeItem(`active-group:${userId}`);
         setSelected(null);
         setGroupList(null);
         setMembers([]);
@@ -535,12 +539,64 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   const visibleGroupList = groupList?.groupId === selected?.id ? groupList : null;
   const groupActivityError = visibleGroupList?.error || (selected && members.length === 0 ? loadError : '');
 
+  async function handleGroupDeleted(groupId: string, groupName: string) {
+    if (selectedId.current === groupId) {
+      latest.current.invalidate();
+      setInviteOpen(false);
+    }
+    latestGroups.current.invalidate();
+    setGroups(current => current.filter(entry => entry.id !== groupId));
+    const loaded = await listGroups().catch(() => groups.filter(entry => entry.id !== groupId));
+    if (selectedId.current === groupId) {
+      window.sessionStorage.removeItem(`active-group:${userId}`);
+      const next = loaded.find(entry => !entry.archivedAt) ?? loaded[0] ?? null;
+      if (next) {
+        if (next.archivedAt) setShowArchived(true);
+        await select(next, true);
+      } else {
+        selectedId.current = null;
+        setSelected(null);
+        setGroupList(null);
+        setMembers([]);
+        setInvites([]);
+        setDirectInvites([]);
+      }
+    }
+    showToast(`Deleted "${groupName}".`);
+  }
+
+  async function handleGroupArchived(groupId: string, groupName: string, archivedAt: string) {
+    latestGroups.current.invalidate();
+    setShowArchived(true);
+    setGroups(current => current.map(entry => entry.id === groupId ? { ...entry, archivedAt } : entry));
+    if (selectedId.current === groupId) {
+      setInviteOpen(false);
+      setSelected(current => current && current.id === groupId ? { ...current, archivedAt } : current);
+    }
+    await listGroups().catch(() => {});
+    showToast(`Archived "${groupName}".`);
+  }
+
+  async function handleGroupRestored(groupId: string, groupName: string) {
+    latestGroups.current.invalidate();
+    setGroups(current => current.map(entry => entry.id === groupId ? { ...entry, archivedAt: null } : entry));
+    if (selectedId.current === groupId) {
+      setSelected(current => current && current.id === groupId ? { ...current, archivedAt: null } : current);
+    }
+    await listGroups().catch(() => {});
+    showToast(`Restored "${groupName}".`);
+  }
+
+  const activeGroups = groups.filter(group => !group.archivedAt);
+  const archivedGroups = groups.filter(group => group.archivedAt !== null);
+  const archivedExpanded = showArchived || activeGroups.length === 0 || Boolean(selected?.archivedAt);
+
   const groupRail = (
           <aside className="workspace-groups" aria-labelledby="groups-heading">
             <h2 id="groups-heading">Your groups</h2>
-            {groups.length === 0 ? <p className="prompt-muted">No groups yet.</p> : (
+            {activeGroups.length === 0 ? <p className="prompt-muted">No active groups.</p> : (
               <ul className="group-list">
-                {groups.map(group => (
+                {activeGroups.map(group => (
                   <li key={group.id} className="group-list-item">
                     <button
                       className="group-list-button"
@@ -556,6 +612,37 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
                   </li>
                 ))}
               </ul>
+            )}
+            {archivedGroups.length > 0 && (
+              <div className="archived-groups-section">
+                <button
+                  type="button"
+                  className="archived-groups-toggle"
+                  aria-expanded={archivedExpanded}
+                  onClick={() => setShowArchived(current => !current)}
+                >
+                  {archivedExpanded ? 'Hide archived' : `Archived groups (${archivedGroups.length})`}
+                </button>
+                {archivedExpanded && (
+                  <ul className="group-list archived-group-list" aria-label="Archived groups">
+                    {archivedGroups.map(group => (
+                      <li key={group.id} className="group-list-item group-list-item-archived">
+                        <button
+                          className="group-list-button"
+                          aria-current={selected?.id === group.id ? 'true' : undefined}
+                          onClick={() => {
+                            if (tab === 'groups' && selectedId.current === group.id) setGroupVisit(visit => visit + 1);
+                            void select(group);
+                          }}
+                        >
+                          {group.name}
+                        </button>
+                        <span className="group-archived-pill">Archived</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             )}
             <div className="rail-actions">
               <button type="button" className="rail-button" aria-label="New group" aria-haspopup="dialog"
@@ -601,7 +688,7 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
         <aside className="workspace-people" aria-labelledby="people-heading">
           <div className="people-rail-heading">
             <h2 id="people-heading">{selected ? `Members (${members.length})` : 'People'}</h2>
-            {selected?.ownerId === userId && <button type="button" className="rail-button" onClick={() => setInviteOpen(true)}>+ Invite</button>}
+            {selected?.ownerId === userId && !selected.archivedAt && <button type="button" className="rail-button" onClick={() => setInviteOpen(true)}>+ Invite</button>}
           </div>
           {selected ? <ul className="rail-members">{members.map(member => {
                       const isOwner = member.id === selected.ownerId;
@@ -708,7 +795,15 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
 
             {selected && <div className="group-detail space-y-5">
               <header className="group-overview space-y-3">
-                <h3 className="group-title">{selected.name}</h3>
+                <div className="group-title-row">
+                  <h3 className="group-title">{selected.name}</h3>
+                  {selected.archivedAt && <span className="group-archived-pill">Archived</span>}
+                </div>
+                {selected.archivedAt && (
+                  <p className="group-archived-banner" role="status">
+                    This group is archived. New proposals, receipts, and invitations are paused; existing obligations and history remain available.
+                  </p>
+                )}
               </header>
 
               {members.length > 0 && (
@@ -727,6 +822,15 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
                     onHistoryOpened={clearHistoryTarget}
                   />
                 </div>
+              )}
+
+              {selected.ownerId === userId && (
+                <GroupSettingsPanel
+                  group={selected}
+                  onDeleted={handleGroupDeleted}
+                  onArchived={handleGroupArchived}
+                  onRestored={handleGroupRestored}
+                />
               )}
 
             </div>}

@@ -79,6 +79,7 @@ type GuestsManageResponse = {
     isLocked: boolean;
   };
   canInvite: boolean;
+  groupArchived?: boolean;
   canManage: boolean;
   organizerActionNotice: string;
   guests: GuestSlot[];
@@ -621,7 +622,8 @@ export function GuestInvitesPanel({
                       Revoke session
                     </button>
                   )}
-                  {data.canInvite && isActiveGuest && (
+                  {isActiveGuest && (data.canInvite ||
+                    (data.groupArchived && g.status === 'active' && g.currentVersionAllocation.included && g.sessionStats.total > 0)) && (
                     <button
                       type="button"
                       className="text-button"
