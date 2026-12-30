@@ -531,10 +531,14 @@ export async function evaluateGroupDeletionStatus(
   const recurringRes = await db.query<{
     pendingRecurringTemplates: number;
     protectedRecurringTemplates: number;
+    recurringInstances: number;
   }>(
     `SELECT
       count(*) FILTER (WHERE "firstActivatedAt" IS NULL AND state = 'pending')::int AS "pendingRecurringTemplates",
-      count(*) FILTER (WHERE "firstActivatedAt" IS NOT NULL OR state <> 'pending')::int AS "protectedRecurringTemplates"
+      count(*) FILTER (WHERE "firstActivatedAt" IS NOT NULL OR state <> 'pending')::int AS "protectedRecurringTemplates",
+      (SELECT count(*)::int FROM "recurring_instance" ri
+       JOIN "recurring_template" rt ON rt.id = ri."templateId"
+       WHERE rt."groupId" = $1) AS "recurringInstances"
      FROM "recurring_template"
      WHERE "groupId" = $1`,
     [groupId],
@@ -561,7 +565,7 @@ export async function evaluateGroupDeletionStatus(
     else protectedReceipts += 1;
   }
 
-  const { pendingRecurringTemplates, protectedRecurringTemplates } = recurringRes.rows[0];
+  const { pendingRecurringTemplates, protectedRecurringTemplates, recurringInstances } = recurringRes.rows[0];
   const baseCounts = countsRes.rows[0];
   const counts: GroupDeletionCounts = {
     members: baseCounts.members,
@@ -608,6 +612,13 @@ export async function evaluateGroupDeletionStatus(
         : `${protectedRecurringTemplates} approved or historical recurring agreements must be preserved.`,
     );
   }
+  if (recurringInstances > 0) {
+    reasons.push(
+      recurringInstances === 1
+        ? '1 generated or reviewed recurring expense must be preserved.'
+        : `${recurringInstances} generated or reviewed recurring expenses must be preserved.`,
+    );
+  }
   if (outstandingBalances.outstandingCents > 0) {
     reasons.push(`${formatCents(outstandingBalances.outstandingCents)} in outstanding obligations remain and cannot be erased.`);
   }
@@ -619,7 +630,7 @@ export async function evaluateGroupDeletionStatus(
   return {
     groupId: groupRow.id,
     groupName: groupRow.name,
-    canDelete: protectedProposals === 0 && protectedReceipts === 0 && protectedRecurringTemplates === 0,
+    canDelete: protectedProposals === 0 && protectedReceipts === 0 && protectedRecurringTemplates === 0 && recurringInstances === 0,
     archived: archivedAt !== null,
     archivedAt,
     reasons,

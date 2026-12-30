@@ -855,6 +855,46 @@ export const recurringConsent = pgTable('recurring_consent', {
   check('recurring_consent_action_chk', sql`${table.action} IN ('accept', 'decline', 'withdraw')`),
 ]);
 
+export const recurringInstance = pgTable('recurring_instance', {
+  id: text('id').primaryKey(),
+  templateId: text('templateId').notNull().references(() => recurringTemplate.id, { onDelete: 'cascade' }),
+  templateVersion: integer('templateVersion').notNull(),
+  billingPeriod: text('billingPeriod').notNull(),
+  scheduledDate: date('scheduledDate').notNull(),
+  status: text('status').notNull(),
+  expenseId: text('expenseId').references(() => receiptExpense.id, { onDelete: 'restrict' }),
+  recordedTotalCents: integer('recordedTotalCents'),
+  billReference: text('billReference'),
+  alreadyPaid: boolean('alreadyPaid').notNull().default(false),
+  payoutSnapshot: jsonb('payoutSnapshot'),
+  createdBy: text('createdBy').references(() => user.id),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+  updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+}, table => [
+  uniqueIndex('recurring_instance_template_period_uidx').on(table.templateId, table.billingPeriod),
+  uniqueIndex('recurring_instance_expense_uidx').on(table.expenseId).where(sql`${table.expenseId} IS NOT NULL`),
+  foreignKey({
+    name: 'recurring_instance_revision_fk',
+    columns: [table.templateId, table.templateVersion],
+    foreignColumns: [recurringRevision.templateId, recurringRevision.version],
+  }).onDelete('cascade'),
+  check('recurring_instance_period_chk', sql`${table.billingPeriod} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`),
+  check('recurring_instance_status_chk', sql`${table.status} IN ('GENERATED', 'NEEDS_AMOUNT', 'NEEDS_APPROVAL', 'LOCKED', 'MISSED_REVIEW', 'SKIPPED')`),
+  check('recurring_instance_amount_chk', sql`${table.recordedTotalCents} IS NULL OR ${table.recordedTotalCents} > 0`),
+  check('recurring_instance_expense_chk', sql`${table.expenseId} IS NOT NULL OR ${table.status} IN ('NEEDS_AMOUNT', 'MISSED_REVIEW', 'SKIPPED')`),
+  check('recurring_instance_payout_chk', sql`${table.payoutSnapshot} IS NULL OR jsonb_typeof(${table.payoutSnapshot}) = 'object'`),
+]);
+
+export const recurringInstanceApproval = pgTable('recurring_instance_approval', {
+  instanceId: text('instanceId').notNull().references(() => recurringInstance.id, { onDelete: 'cascade' }),
+  participantKey: text('participantKey').notNull(),
+  decision: text('decision').notNull(),
+  decidedAt: timestamp('decidedAt', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+}, table => [
+  primaryKey({ columns: [table.instanceId, table.participantKey] }),
+  check('recurring_instance_approval_decision_chk', sql`${table.decision} IN ('approve', 'decline')`),
+]);
+
 export const notificationPreference = pgTable('notification_preference', {
   userId: text('userId').primaryKey().references(() => user.id, { onDelete: 'cascade' }),
   paymentActivityEnabled: boolean('paymentActivityEnabled').notNull().default(true),

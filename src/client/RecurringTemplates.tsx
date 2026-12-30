@@ -1,8 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { PAYOUT_METHOD_LABELS, formatPayoutHandle, type UserPayoutMethodView } from '../shared/payout.js';
-import { recurringLocalDate, type RecurringTemplateView, type RecurringTerms } from '../shared/recurring.js';
+import {
+  recurringLocalDate,
+  type RecurringInstanceStatus,
+  type RecurringInstanceView,
+  type RecurringTemplateView,
+  type RecurringTerms,
+} from '../shared/recurring.js';
+import { REIMBURSEMENT_METHOD_LABELS, REIMBURSEMENT_METHODS } from '../shared/settlement.js';
 import { formatDollars, parseDollarCents } from './DiscoveryPanel.js';
+import { fileToBase64 } from './fileToBase64.js';
 import { createLatestOnly } from './latest.js';
+import { PaymentLinksPanel } from './PaymentLinksPanel.js';
 
 type Member = { id: string; name: string };
 type GuestMember = { id: string; displayName: string; status: string };
@@ -13,6 +22,15 @@ const stateLabels: Record<RecurringTemplateView['state'], string> = {
   active: 'Active',
   paused: 'Paused',
   ended: 'Ended',
+};
+
+const instanceStatusLabels: Record<RecurringInstanceStatus, string> = {
+  GENERATED: 'Generated',
+  NEEDS_AMOUNT: 'Needs bill amount',
+  NEEDS_APPROVAL: 'Needs approval',
+  LOCKED: 'Locked',
+  MISSED_REVIEW: 'Missed period — review',
+  SKIPPED: 'Skipped',
 };
 
 const usd = (cents: number) => '$' + formatDollars(cents);
@@ -177,9 +195,265 @@ function RecurringForm({
   </form>;
 }
 
+export function RecurringInstanceCard({
+  instance,
+  busy,
+  userId,
+  onRecordAmount,
+  onDecision,
+  onTriggerMissed,
+  onSkipMissed,
+  onReimburse,
+}: {
+  instance: RecurringInstanceView;
+  busy: boolean;
+  userId?: string;
+  onRecordAmount?: (payload: { totalCents: number; billReference?: string; alreadyPaid?: boolean; pngBase64?: string }) => void;
+  onDecision?: (decision: 'approve' | 'decline') => void;
+  onTriggerMissed?: () => void;
+  onSkipMissed?: () => void;
+  onReimburse?: (expenseId: string, body: object) => void;
+}) {
+  const [amountError, setAmountError] = useState('');
+  const [reportError, setReportError] = useState('');
+
+  async function handleAmountSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!onRecordAmount) return;
+    const fields = new FormData(event.currentTarget);
+    const rawAmount = String(fields.get('total') ?? '').trim();
+    let totalCents: number | null;
+    try {
+      totalCents = parseDollarCents(rawAmount, false);
+    } catch (cause) {
+      setAmountError(cause instanceof Error ? cause.message : 'Enter a valid dollar amount.');
+      return;
+    }
+    if (totalCents === null || totalCents <= 0) {
+      setAmountError('Enter a positive dollar amount.');
+      return;
+    }
+    const file = fields.get('billPng');
+    let pngBase64: string | undefined;
+    if (file instanceof File && file.size > 0) {
+      try {
+        pngBase64 = await fileToBase64(file);
+      } catch (cause) {
+        setAmountError(cause instanceof Error ? cause.message : 'Could not read PNG.');
+        return;
+      }
+    }
+    setAmountError('');
+    const billReference = String(fields.get('billReference') ?? '').trim() || undefined;
+    const alreadyPaid = fields.get('alreadyPaid') === 'on';
+    onRecordAmount({ totalCents, billReference, alreadyPaid, pngBase64 });
+  }
+
+  return (
+    <section className="proposal-section min-w-0 max-w-full" aria-label={`${instance.title} ${instance.billingPeriod}`}>
+      <div className="flex flex-wrap items-center gap-2 min-w-0">
+        <h5 className="discovery-heading">{instance.title} · {instance.billingPeriod}</h5>
+        <span className="cp-status-pill">{instanceStatusLabels[instance.status]}</span>
+      </div>
+      <p className="prompt-muted">
+        Scheduled {instance.scheduledDate} · Payer: {instance.payerName}
+        {instance.recordedTotalCents !== null ? ` · Total ${usd(instance.recordedTotalCents)}` : ''}
+        {instance.alreadyPaid ? ' · Already paid by payer' : ''}
+      </p>
+      {instance.billReference && <p className="prompt-muted break-words">Reference: {instance.billReference}</p>}
+
+      {instance.status === 'NEEDS_AMOUNT' && (
+        <p className="prompt-muted">No obligations or payment links exist until the actual bill amount is recorded.</p>
+      )}
+      {instance.status === 'NEEDS_APPROVAL' && (
+        <p className="prompt-muted">No obligations or payment links exist until all participants approve this amount.</p>
+      )}
+
+      {instance.canReviewMissed && onTriggerMissed && onSkipMissed && (
+        <div className="cp-actions">
+          <button className="ink-button-small" type="button" disabled={busy} onClick={onTriggerMissed}>
+            Generate missed period
+          </button>
+          <button className="ghost-button" type="button" disabled={busy} onClick={onSkipMissed}>
+            Skip period
+          </button>
+        </div>
+      )}
+
+      {instance.canRecordAmount && onRecordAmount && (
+        <form className="cp-form" aria-label={`Record bill amount for ${instance.billingPeriod}`} onSubmit={event => void handleAmountSubmit(event)}>
+          <label>
+            Actual bill amount ($)
+            <input name="total" inputMode="decimal" required />
+          </label>
+          <label>
+            Bill reference (optional)
+            <input name="billReference" maxLength={300} />
+          </label>
+          <label>
+            <input type="checkbox" name="alreadyPaid" /> Already paid by payer
+          </label>
+          <label>
+            Redacted PNG bill (optional)
+            <input type="file" name="billPng" accept="image/png" />
+          </label>
+          {amountError && <p className="error-text" role="alert">{amountError}</p>}
+          <button className="ink-button-small" disabled={busy}>Record amount</button>
+        </form>
+      )}
+
+      {instance.shares && (
+        <ul className="cp-list" aria-label={`Monthly shares for ${instance.billingPeriod}`}>
+          {instance.shares.map(share => (
+            <li className="cp-list-item" key={share.key}>
+              <span>{share.name}</span>
+              <span>{usd(share.amountCents)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {instance.status === 'NEEDS_APPROVAL' && (
+        <>
+          <ul className="cp-list" aria-label={`Approvals for ${instance.billingPeriod}`}>
+            {instance.approvals.map(item => (
+              <li className="cp-list-item" key={item.key}>
+                <span>{item.name}</span>
+                <span>{item.decision === 'approve' ? 'Approved' : item.decision === 'decline' ? 'Declined' : 'Pending'}</span>
+              </li>
+            ))}
+          </ul>
+          {instance.canApprove && onDecision && (
+            <div className="cp-actions">
+              <button className="ink-button-small" type="button" disabled={busy} onClick={() => onDecision('approve')}>
+                Approve expense
+              </button>
+              <button className="ghost-button" type="button" disabled={busy} onClick={() => onDecision('decline')}>
+                Decline
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {instance.status === 'LOCKED' && instance.expenseId && (
+        <div className="space-y-2 min-w-0 max-w-full">
+          {instance.hasAttachment && (
+            <a className="ghost-button" href={`/api/receipt-expenses/${instance.expenseId}/attachment`} download>
+              Download bill image
+            </a>
+          )}
+          {instance.obligations.map(obligation => {
+            const isOwer = userId === obligation.userId;
+            const isPayer = userId === obligation.recipientUserId;
+            const remaining = Math.max(0, obligation.outstandingCents - obligation.pendingReportCents);
+            return (
+              <div key={obligation.userId} className="cp-form min-w-0 max-w-full">
+                <p>
+                  {obligation.userName} owes {instance.payerName} {usd(obligation.owedCents)} ·{' '}
+                  Outstanding {usd(obligation.outstandingCents)}
+                  {obligation.pendingReportCents > 0 ? ` · Pending confirmation ${usd(obligation.pendingReportCents)}` : ''}
+                </p>
+                {isOwer && obligation.outstandingCents > 0 && instance.payoutMethod && (
+                  <PaymentLinksPanel
+                    proposalStatus="PURCHASE_REPORTED"
+                    obligationStatus={obligation.status}
+                    outstandingCents={obligation.outstandingCents}
+                    snapshot={{ recipientDisplayName: instance.payerName, methods: [instance.payoutMethod] }}
+                    memo={`${instance.title} ${instance.billingPeriod}`}
+                  />
+                )}
+                {isOwer && remaining > 0 && onReimburse && (
+                  <form className="cp-form" onSubmit={event => {
+                    event.preventDefault();
+                    const fields = new FormData(event.currentTarget);
+                    let amountCents: number | null;
+                    try {
+                      amountCents = parseDollarCents(String(fields.get('amount') ?? '').trim(), false);
+                    } catch (cause) {
+                      setReportError(cause instanceof Error ? cause.message : 'Enter a valid amount.');
+                      return;
+                    }
+                    if (!amountCents || amountCents <= 0) {
+                      setReportError('Enter a positive amount.');
+                      return;
+                    }
+                    setReportError('');
+                    onReimburse(instance.expenseId!, {
+                      action: 'report',
+                      expectedVersion: 1,
+                      amountCents,
+                      method: String(fields.get('method') ?? 'venmo'),
+                      note: String(fields.get('note') ?? '').trim() || undefined,
+                      idempotencyKey: crypto.randomUUID(),
+                    });
+                  }}>
+                    <label>
+                      Amount sent ($)
+                      <input name="amount" inputMode="decimal" defaultValue={formatDollars(remaining)} required />
+                    </label>
+                    <label>
+                      Method
+                      <select name="method" defaultValue="venmo">
+                        {REIMBURSEMENT_METHODS.map(m => (
+                          <option key={m} value={m}>{REIMBURSEMENT_METHOD_LABELS[m]}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Note (optional)
+                      <input name="note" maxLength={200} />
+                    </label>
+                    {reportError && <p className="error-text" role="alert">{reportError}</p>}
+                    <button className="ink-button-small" disabled={busy}>Report reimbursement</button>
+                  </form>
+                )}
+                {isPayer && obligation.pendingReportCents > 0 && onReimburse && (
+                  <div className="cp-actions">
+                    <button
+                      className="ink-button-small"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onReimburse(instance.expenseId!, {
+                        action: 'confirm',
+                        expectedVersion: 1,
+                        payerId: obligation.userId,
+                        confirmedAmountCents: Math.min(obligation.outstandingCents, obligation.pendingReportCents),
+                        idempotencyKey: crypto.randomUUID(),
+                      })}
+                    >
+                      Confirm {usd(Math.min(obligation.outstandingCents, obligation.pendingReportCents))}
+                    </button>
+                    <button
+                      className="ghost-button"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onReimburse(instance.expenseId!, {
+                        action: 'dispute',
+                        expectedVersion: 1,
+                        payerId: obligation.userId,
+                        note: 'Not received',
+                        idempotencyKey: crypto.randomUUID(),
+                      })}
+                    >
+                      Dispute
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function RecurringTemplates({ groupId, members, userId }: { groupId: string; members: Member[]; userId: string }) {
   const endpoint = `/api/groups/${groupId}/recurring-templates`;
+  const instancesEndpoint = `/api/groups/${groupId}/recurring-instances`;
   const [templates, setTemplates] = useState<RecurringTemplateView[]>([]);
+  const [instances, setInstances] = useState<RecurringInstanceView[]>([]);
   const [guests, setGuests] = useState<GuestMember[]>([]);
   const [payoutMethods, setPayoutMethods] = useState<UserPayoutMethodView[]>([]);
   const [form, setForm] = useState<null | true | RecurringTemplateView>(null);
@@ -192,8 +466,14 @@ export function RecurringTemplates({ groupId, members, userId }: { groupId: stri
   }, []);
 
   async function load() {
-    const result = await latest.current(() => request<{ templates: RecurringTemplateView[] }>(endpoint));
-    if (result) setTemplates(result.templates);
+    const result = await latest.current(() => Promise.all([
+      request<{ templates: RecurringTemplateView[] }>(endpoint),
+      request<{ instances: RecurringInstanceView[] }>(instancesEndpoint),
+    ]));
+    if (result) {
+      setTemplates(result[0].templates);
+      setInstances(result[1].instances);
+    }
   }
 
   async function open() {
@@ -211,11 +491,11 @@ export function RecurringTemplates({ groupId, members, userId }: { groupId: stri
     }
   }
 
-  async function act(path: string, method: 'POST' | 'PUT', body: object, after?: () => void) {
+  async function runAction(url: string, method: 'POST' | 'PUT', body: object, after?: () => void) {
     setBusy(true);
     setError('');
     try {
-      await request(endpoint + path, method, body);
+      await request(url, method, body);
       after?.();
       await load();
     } catch (cause) {
@@ -223,6 +503,10 @@ export function RecurringTemplates({ groupId, members, userId }: { groupId: stri
     } finally {
       setBusy(false);
     }
+  }
+
+  async function act(path: string, method: 'POST' | 'PUT', body: object, after?: () => void) {
+    return runAction(endpoint + path, method, body, after);
   }
 
   const candidates = [
@@ -269,5 +553,21 @@ export function RecurringTemplates({ groupId, members, userId }: { groupId: stri
           void act('/' + template.id + '/status', 'POST', { expectedVersion: template.version, action: 'end' })}>End agreement</button>
       </div>}
     </section>)}
+    {instances.length > 0 && <div className="proposal-section space-y-2 min-w-0 max-w-full">
+      <h4 className="discovery-heading">Monthly expenses</h4>
+      {instances.map(instance => (
+        <RecurringInstanceCard
+          key={instance.id}
+          instance={instance}
+          busy={busy}
+          userId={userId}
+          onRecordAmount={payload => void runAction(`${instancesEndpoint}/${instance.id}/amount`, 'POST', payload)}
+          onDecision={decision => void runAction(`${instancesEndpoint}/${instance.id}/decision`, 'POST', { decision })}
+          onTriggerMissed={() => void runAction(`${instancesEndpoint}/${instance.id}/trigger`, 'POST', {})}
+          onSkipMissed={() => void runAction(`${instancesEndpoint}/${instance.id}/skip`, 'POST', {})}
+          onReimburse={(expenseId, body) => void runAction(`/api/receipt-expenses/${expenseId}/reimbursements`, 'POST', body)}
+        />
+      ))}
+    </div>}
   </details>;
 }

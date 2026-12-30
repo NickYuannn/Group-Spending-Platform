@@ -3,6 +3,7 @@ import { allocate, allocationSchema, centsSchema } from './allocation.js';
 import type { SnapshotPayoutMethod } from './payout.js';
 import { isDatabaseText, receiptDraftSchema } from './receiptExpenses.js';
 import { expectedVersionSchema } from './sandbox.js';
+import type { ReimbursementEventView, ObligationStatus } from './settlement.js';
 
 const participantKey = z.string().min(3).max(134).refine(isDatabaseText).regex(/^[ug]:[^:]+$/);
 const registeredKey = participantKey.refine(value => value.startsWith('u:'), 'Select a registered payer');
@@ -87,3 +88,76 @@ export function recurringLocalDate(date: Date, timeZone: string) {
   const values = new Map(parts.map(part => [part.type, part.value]));
   return values.get('year') + '-' + values.get('month') + '-' + values.get('day');
 }
+
+export type RecurringInstanceStatus =
+  | 'GENERATED'
+  | 'NEEDS_AMOUNT'
+  | 'NEEDS_APPROVAL'
+  | 'LOCKED'
+  | 'MISSED_REVIEW'
+  | 'SKIPPED';
+
+export const recordRecurringAmountSchema = z.strictObject({
+  totalCents: centsSchema.min(1),
+  billReference: z.string().trim().max(300).refine(isDatabaseText, 'Invalid bill reference').optional(),
+  alreadyPaid: z.boolean().optional(),
+  pngBase64: z.string().min(1).max(1_500_000).optional(),
+});
+
+export const recurringInstanceDecisionSchema = z.strictObject({
+  decision: z.enum(['approve', 'decline']),
+});
+
+export type RecurringInstanceShare = {
+  key: string;
+  name: string;
+  amountCents: number;
+};
+
+export type RecurringInstanceApproval = {
+  key: string;
+  name: string;
+  decision: 'approve' | 'decline' | null;
+};
+
+export type RecurringInstanceObligation = {
+  userId: string;
+  userName: string;
+  recipientUserId: string;
+  owedCents: number;
+  confirmedCents: number;
+  refundedCents: number;
+  netConfirmedCents: number;
+  outstandingCents: number;
+  overpaidCents: number;
+  pendingReportCents: number;
+  status: ObligationStatus;
+  events: ReimbursementEventView[];
+};
+
+export type RecurringInstanceView = {
+  id: string;
+  templateId: string;
+  templateVersion: number;
+  billingPeriod: string;
+  scheduledDate: string;
+  status: RecurringInstanceStatus;
+  title: string;
+  amountKind: 'fixed' | 'variable';
+  fixedCents: number | null;
+  capCents: number | null;
+  payerKey: string;
+  payerName: string;
+  recordedTotalCents: number | null;
+  billReference: string | null;
+  alreadyPaid: boolean;
+  expenseId: string | null;
+  hasAttachment: boolean;
+  canRecordAmount: boolean;
+  canApprove: boolean;
+  canReviewMissed: boolean;
+  shares: RecurringInstanceShare[] | null;
+  approvals: RecurringInstanceApproval[];
+  payoutMethod: SnapshotPayoutMethod | null;
+  obligations: RecurringInstanceObligation[];
+};
