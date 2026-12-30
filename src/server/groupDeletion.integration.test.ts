@@ -363,6 +363,9 @@ describe('group deletion and archiving (#53)', () => {
     const settlement = await app.inject({ url: proposalPath + '/settlement', headers: buyerHeaders });
     const payerParticipantId = settlement.json().obligations[0].participantId as string;
     expect((await postAsBuyer('/settlement/record', { payerParticipantId, amountCents: 5000, method: 'cash' })).statusCode).toBe(201);
+    expect((await postAsBuyer('/settlement/refund-request', { payerParticipantId, amountCents: 500, note: 'Refund requested' })).statusCode).toBe(201);
+    const pendingRefund = await app.inject({ url: `/api/groups/${propGroup.id}/deletion-status`, headers: buyerHeaders });
+    expect(pendingRefund.json()).toMatchObject({ counts: { outstandingCents: 0, externalPendingRefundCents: 500 } });
     expect((await postAsBuyer('/settlement/refund', { payerParticipantId, amountCents: 500, method: 'cash', note: 'Test refund' })).statusCode).toBe(201);
     const afterRefund = await app.inject({ url: `/api/groups/${propGroup.id}/deletion-status`, headers: buyerHeaders });
     expect(afterRefund.json()).toMatchObject({ canDelete: false, counts: { outstandingCents: 500 } });
@@ -494,6 +497,10 @@ describe('group deletion and archiving (#53)', () => {
       headers: { cookie: member.cookie, origin: baseURL }, payload: { expectedVersion: 2 } });
     expect(join.statusCode).toBe(201);
 
+    const draftReceipt = await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/receipt-expenses`,
+      headers: { cookie: owner.cookie, origin: baseURL }, payload: makeDraftReceipt(owner.id, [owner.id]) });
+    expect(draftReceipt.statusCode).toBe(201);
+
     // Archive is idempotent
     const arch1 = await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/archive`, headers: { cookie: owner.cookie, origin: baseURL } });
     expect(arch1.statusCode).toBe(200);
@@ -505,6 +512,17 @@ describe('group deletion and archiving (#53)', () => {
       headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 2, action: 'accept' } });
     expect(decision.json()).toMatchObject({ error: GROUP_ARCHIVED_ERROR });
     expect(decision.statusCode).toBe(409);
+    const proposalRevision = await app.inject({ method: 'PUT', url: proposalPath + '/revision',
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { expectedVersion: 2, item: 'Private item', budgetCents: 1000, requirements: '', productUrl: 'https://example.test/item',
+        totalCents: 1000, participantIds: [owner.id, member.id], buyerId: owner.id, allocation: { mode: 'equal' } } });
+    expect(proposalRevision.statusCode).toBe(409);
+    expect(proposalRevision.json()).toMatchObject({ error: GROUP_ARCHIVED_ERROR });
+    const receiptRevision = await app.inject({ method: 'PUT', url: `/api/receipt-expenses/${draftReceipt.json().id}/revision`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { expectedVersion: 1, receipt: makeDraftReceipt(owner.id, [owner.id, member.id]) } });
+    expect(receiptRevision.statusCode).toBe(409);
+    expect(receiptRevision.json()).toMatchObject({ error: GROUP_ARCHIVED_ERROR });
 
     // Default listing hides archived; includeArchived=true shows it
     expect((await app.inject({ method: 'GET', url: '/api/groups', headers: { cookie: member.cookie } })).json().groups).toHaveLength(0);

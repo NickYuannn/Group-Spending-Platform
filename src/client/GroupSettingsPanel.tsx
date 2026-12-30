@@ -17,6 +17,7 @@ export type GroupDeletionCounts = {
   protectedProposals: number;
   protectedReceipts: number;
   outstandingCents: number;
+  externalPendingRefundCents: number;
   sandboxAvailableCents: number;
   sandboxRemainingCents: number;
   sandboxPendingRefundCents: number;
@@ -261,6 +262,7 @@ export function GroupSettingsPanel({
             <li>{plural(status.counts.auditEvents, 'audit event')} retained</li>
             <li>{plural(status.counts.settlementEvents, 'settlement event')} retained</li>
             <li>Outstanding balance retained: {formatUsd(status.counts.outstandingCents)}</li>
+            {status.counts.externalPendingRefundCents > 0 && <li>Pending reported refund requests: {formatUsd(status.counts.externalPendingRefundCents)}</li>}
             {status.counts.sandboxAvailableCents > 0 && <li>Available simulated contributions: {formatUsd(status.counts.sandboxAvailableCents)}</li>}
             {status.counts.sandboxRemainingCents > 0 && <li>Remaining simulated contributions: {formatUsd(status.counts.sandboxRemainingCents)}</li>}
             {status.counts.sandboxPendingRefundCents > 0 && <li>Pending simulated refunds: {formatUsd(status.counts.sandboxPendingRefundCents)}</li>}

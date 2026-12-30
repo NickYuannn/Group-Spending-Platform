@@ -188,7 +188,7 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
     reply: FastifyReply,
     id: string,
     userId: string,
-    action: (client: PoolClient, expense: Expense) => Promise<unknown>,
+    action: (client: PoolClient, expense: Expense, groupArchived: boolean) => Promise<unknown>,
     access: 'creator' | 'member' = 'creator',
   ) {
     return transaction(pool, async client => {
@@ -197,9 +197,8 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
         'SELECT "groupId" FROM receipt_expense WHERE id = $1',
         [id],
       );
-      if (!candidate.rowCount || !await lockGroup(client, candidate.rows[0].groupId, 'FOR SHARE')) {
-        return error(reply, 404, 'Not found');
-      }
+      const group = candidate.rows[0] && await lockGroup(client, candidate.rows[0].groupId, 'FOR SHARE');
+      if (!group) return error(reply, 404, 'Not found');
       const locked = await client.query<Expense>(
         `SELECT e.* FROM receipt_expense e JOIN membership m ON m."groupId" = e."groupId"
          WHERE e.id = $1 AND m."userId" = $2 FOR UPDATE OF e`, [id, userId],
@@ -209,7 +208,7 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
         return error(reply, 404, 'Not found');
       }
       if (access === 'creator' && expense.createdBy !== userId) return error(reply, 403, 'Only the receipt creator may edit it');
-      return action(client, expense);
+      return action(client, expense, group.archivedAt !== null);
     });
   }
 
@@ -513,17 +512,22 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
   app.put('/api/receipt-expenses/:id/revision', { onRequest: authorize }, async (request, reply) => {
     const params = idParamsSchema.safeParse(request.params);
     if (!params.success) return error(reply, 404, 'Not found');
-    return mutate(reply, params.data.id, actor(request), async (client, expense) => {
+    return mutate(reply, params.data.id, actor(request), async (client, expense, groupArchived) => {
       if (expense.cancelledAt) return error(reply, 409, 'Receipt was cancelled');
       const edit = receiptEditSchema.safeParse(request.body);
       if (!edit.success) {
         reply.code(400).send({ error: 'Invalid receipt', issues: edit.error.issues });
         return;
       }
-      const current = await client.query<{ version: number }>(
-        'SELECT version FROM receipt_revision WHERE "expenseId" = $1 ORDER BY version DESC LIMIT 1', [expense.id],
+      const current = await client.query<{ version: number; participantIds: string[] }>(
+        'SELECT version, "participantIds" FROM receipt_revision WHERE "expenseId" = $1 ORDER BY version DESC LIMIT 1', [expense.id],
       );
-      if (current.rows[0].version !== edit.data.expectedVersion) return error(reply, 409, 'Receipt version changed');
+      const revision = current.rows[0];
+      if (revision.version !== edit.data.expectedVersion) return error(reply, 409, 'Receipt version changed');
+      if (groupArchived && (revision.participantIds.length !== edit.data.receipt.participantIds.length ||
+          edit.data.receipt.participantIds.some(id => !revision.participantIds.includes(id)))) {
+        return error(reply, 409, GROUP_ARCHIVED_ERROR);
+      }
       if ((await readReceiptReimbursementEvents(client, expense.id, edit.data.expectedVersion)).length) {
         return error(reply, 409, 'Resolve reimbursement activity before correcting this receipt');
       }

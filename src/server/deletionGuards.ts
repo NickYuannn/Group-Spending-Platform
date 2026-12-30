@@ -34,6 +34,7 @@ export interface GroupDeletionCounts {
   protectedProposals: number;
   protectedReceipts: number;
   outstandingCents: number;
+  externalPendingRefundCents: number;
   sandboxAvailableCents: number;
   sandboxRemainingCents: number;
   sandboxPendingRefundCents: number;
@@ -305,8 +306,9 @@ async function computeSandboxBalances(db: Queryable, groupId: string) {
   return { sandboxAvailableCents, sandboxRemainingCents, sandboxPendingRefundCents };
 }
 
-async function computeOutstandingCents(db: Queryable, groupId: string): Promise<number> {
-  let totalOutstanding = 0;
+async function computeOutstandingBalances(db: Queryable, groupId: string) {
+  let outstandingCents = 0;
+  let externalPendingRefundCents = 0;
 
   // Protected proposals: sum unpaid non-buyer shares minus confirmed reimbursement events.
   // Do NOT filter on settledAt IS NULL because settlement.ts sets settledAt on the first
@@ -369,7 +371,8 @@ async function computeOutstandingCents(db: Queryable, groupId: string): Promise<
     for (const share of proposalShares.rows) {
       const events = eventsByKey.get(`${share.proposalId}:${share.versionId}:${share.participantId}`) ?? [];
       const derived = deriveObligationState(share.amountCents, events);
-      totalOutstanding += Math.max(0, derived.outstandingCents);
+      outstandingCents += derived.outstandingCents;
+      externalPendingRefundCents += derived.pendingRefundRequestedCents;
     }
   }
 
@@ -453,12 +456,13 @@ async function computeOutstandingCents(db: Queryable, groupId: string): Promise<
         const pid = participantMap.get(`${receipt.expenseId}:${allocation.userId}`);
         const events = pid ? (eventsByKey.get(`${receipt.expenseId}:${receipt.version}:${pid}`) ?? []) : [];
         const derived = deriveObligationState(allocation.totalCents, events);
-        totalOutstanding += Math.max(0, derived.outstandingCents);
+        outstandingCents += derived.outstandingCents;
+        externalPendingRefundCents += derived.pendingRefundRequestedCents;
       }
     }
   }
 
-  return totalOutstanding;
+  return { outstandingCents, externalPendingRefundCents };
 }
 
 /**
@@ -522,7 +526,7 @@ export async function evaluateGroupDeletionStatus(
     `${RECEIPT_PROTECTION_SELECT} WHERE r."groupId" = $1`,
     [groupId],
   );
-  const outstandingCents = await computeOutstandingCents(db, groupId);
+  const outstandingBalances = await computeOutstandingBalances(db, groupId);
   const sandboxBalances = await computeSandboxBalances(db, groupId);
 
   let draftProposals = 0;
@@ -560,7 +564,7 @@ export async function evaluateGroupDeletionStatus(
     draftReceipts,
     protectedProposals,
     protectedReceipts,
-    outstandingCents,
+    ...outstandingBalances,
     ...sandboxBalances,
     auditEvents,
     settlementEvents,
@@ -581,8 +585,8 @@ export async function evaluateGroupDeletionStatus(
         : `${protectedReceipts} confirmed or reimbursed receipts must be preserved.`,
     );
   }
-  if (outstandingCents > 0) {
-    reasons.push(`${formatCents(outstandingCents)} in outstanding obligations remain and cannot be erased.`);
+  if (outstandingBalances.outstandingCents > 0) {
+    reasons.push(`${formatCents(outstandingBalances.outstandingCents)} in outstanding obligations remain and cannot be erased.`);
   }
   if (auditEvents > 0 || settlementEvents > 0) {
     reasons.push('Immutable audit or settlement history exists for this group.');
