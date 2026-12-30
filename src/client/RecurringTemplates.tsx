@@ -25,10 +25,10 @@ const stateLabels: Record<RecurringTemplateView['state'], string> = {
 };
 
 const instanceStatusLabels: Record<RecurringInstanceStatus, string> = {
-  GENERATED: 'Generated',
   NEEDS_AMOUNT: 'Needs bill amount',
   NEEDS_APPROVAL: 'Needs approval',
   LOCKED: 'Locked',
+  DECLINED: 'Declined',
   MISSED_REVIEW: 'Missed period — review',
   SKIPPED: 'Skipped',
 };
@@ -208,14 +208,14 @@ export function RecurringInstanceCard({
   instance: RecurringInstanceView;
   busy: boolean;
   userId?: string;
-  onRecordAmount?: (payload: { totalCents: number; billReference?: string; alreadyPaid?: boolean; pngBase64?: string }) => void;
+  onRecordAmount?: (payload: { totalCents: number; billReference?: string; alreadyPaid?: boolean; pngBase64?: string; redacted?: true }) => void;
   onDecision?: (decision: 'approve' | 'decline') => void;
   onTriggerMissed?: () => void;
   onSkipMissed?: () => void;
   onReimburse?: (expenseId: string, body: object) => void;
 }) {
   const [amountError, setAmountError] = useState('');
-  const [reportError, setReportError] = useState('');
+  const [reportErrors, setReportErrors] = useState<Record<string, string>>({});
 
   async function handleAmountSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -235,9 +235,15 @@ export function RecurringInstanceCard({
     }
     const file = fields.get('billPng');
     let pngBase64: string | undefined;
+    let redacted: true | undefined;
     if (file instanceof File && file.size > 0) {
+      if (fields.get('redacted') !== 'on') {
+        setAmountError('Confirm that sensitive personal data has been redacted from the PNG.');
+        return;
+      }
       try {
         pngBase64 = await fileToBase64(file);
+        redacted = true;
       } catch (cause) {
         setAmountError(cause instanceof Error ? cause.message : 'Could not read PNG.');
         return;
@@ -246,7 +252,7 @@ export function RecurringInstanceCard({
     setAmountError('');
     const billReference = String(fields.get('billReference') ?? '').trim() || undefined;
     const alreadyPaid = fields.get('alreadyPaid') === 'on';
-    onRecordAmount({ totalCents, billReference, alreadyPaid, pngBase64 });
+    onRecordAmount({ totalCents, billReference, alreadyPaid, pngBase64, redacted });
   }
 
   return (
@@ -297,6 +303,9 @@ export function RecurringInstanceCard({
             Redacted PNG bill (optional)
             <input type="file" name="billPng" accept="image/png" />
           </label>
+          <label>
+            <input type="checkbox" name="redacted" /> Sensitive personal data is redacted from the PNG
+          </label>
           {amountError && <p className="error-text" role="alert">{amountError}</p>}
           <button className="ink-button-small" disabled={busy}>Record amount</button>
         </form>
@@ -338,7 +347,7 @@ export function RecurringInstanceCard({
 
       {instance.status === 'LOCKED' && instance.expenseId && (
         <div className="space-y-2 min-w-0 max-w-full">
-          {instance.hasAttachment && (
+          {userId && instance.hasAttachment && (
             <a className="ghost-button" href={`/api/receipt-expenses/${instance.expenseId}/attachment`} download>
               Download bill image
             </a>
@@ -347,6 +356,9 @@ export function RecurringInstanceCard({
             const isOwer = userId === obligation.userId;
             const isPayer = userId === obligation.recipientUserId;
             const remaining = Math.max(0, obligation.outstandingCents - obligation.pendingReportCents);
+            const obligationKey = `${instance.id}:${obligation.userId}`;
+            const obligationError = reportErrors[obligationKey] ?? '';
+            const lastEventId = obligation.events.at(-1)?.id;
             return (
               <div key={obligation.userId} className="cp-form min-w-0 max-w-full">
                 <p>
@@ -371,14 +383,17 @@ export function RecurringInstanceCard({
                     try {
                       amountCents = parseDollarCents(String(fields.get('amount') ?? '').trim(), false);
                     } catch (cause) {
-                      setReportError(cause instanceof Error ? cause.message : 'Enter a valid amount.');
+                      setReportErrors(prev => ({
+                        ...prev,
+                        [obligationKey]: cause instanceof Error ? cause.message : 'Enter a valid amount.',
+                      }));
                       return;
                     }
                     if (!amountCents || amountCents <= 0) {
-                      setReportError('Enter a positive amount.');
+                      setReportErrors(prev => ({ ...prev, [obligationKey]: 'Enter a positive amount.' }));
                       return;
                     }
-                    setReportError('');
+                    setReportErrors(prev => ({ ...prev, [obligationKey]: '' }));
                     onReimburse(instance.expenseId!, {
                       action: 'report',
                       expectedVersion: 1,
@@ -404,7 +419,7 @@ export function RecurringInstanceCard({
                       Note (optional)
                       <input name="note" maxLength={200} />
                     </label>
-                    {reportError && <p className="error-text" role="alert">{reportError}</p>}
+                    {obligationError && <p className="error-text" role="alert">{obligationError}</p>}
                     <button className="ink-button-small" disabled={busy}>Report reimbursement</button>
                   </form>
                 )}
@@ -419,6 +434,7 @@ export function RecurringInstanceCard({
                         expectedVersion: 1,
                         payerId: obligation.userId,
                         confirmedAmountCents: Math.min(obligation.outstandingCents, obligation.pendingReportCents),
+                        expectedLastEventId: lastEventId,
                         idempotencyKey: crypto.randomUUID(),
                       })}
                     >
@@ -433,6 +449,7 @@ export function RecurringInstanceCard({
                         expectedVersion: 1,
                         payerId: obligation.userId,
                         note: 'Not received',
+                        expectedLastEventId: lastEventId,
                         idempotencyKey: crypto.randomUUID(),
                       })}
                     >
@@ -460,9 +477,14 @@ export function RecurringTemplates({ groupId, members, userId }: { groupId: stri
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const latest = useRef(createLatestOnly());
+  const latestMeta = useRef(createLatestOnly());
   useEffect(() => {
     const requests = latest.current;
-    return () => requests.invalidate();
+    const metaRequests = latestMeta.current;
+    return () => {
+      requests.invalidate();
+      metaRequests.invalidate();
+    };
   }, []);
 
   async function load() {
@@ -480,12 +502,14 @@ export function RecurringTemplates({ groupId, members, userId }: { groupId: stri
     setError('');
     try {
       await load();
-      const [groupGuests, account] = await Promise.all([
+      const meta = await latestMeta.current(() => Promise.all([
         request<{ guestMembers: GuestMember[] }>(`/api/groups/${groupId}/guest-members`).catch(() => ({ guestMembers: [] })),
         request<{ methods: UserPayoutMethodView[] }>('/api/account/payout-methods').catch(() => ({ methods: [] })),
-      ]);
-      setGuests(groupGuests.guestMembers);
-      setPayoutMethods(account.methods);
+      ]));
+      if (meta) {
+        setGuests(meta[0].guestMembers);
+        setPayoutMethods(meta[1].methods);
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not load recurring expenses.');
     }

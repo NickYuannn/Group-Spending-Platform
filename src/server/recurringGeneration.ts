@@ -20,7 +20,7 @@ import { deriveObligationState } from '../shared/settlement.js';
 import type { Auth } from './auth.js';
 import { GROUP_ARCHIVED_ERROR, lockGroup } from './deletionGuards.js';
 import { getAuthenticatedGroupGuest } from './groupInvites.js';
-import { sanitizeReceiptPng } from './receiptAttachment.js';
+import { receiptImageBodyLimit, sanitizeReceiptPng } from './receiptAttachment.js';
 import {
   lockIdentities,
   managesRecurring,
@@ -59,8 +59,13 @@ type InstanceRow = {
 };
 
 const MAX_LOOKBACK_MONTHS = 36;
+const GUEST_UNSUPPORTED_ERROR = 'Recurring expense generation is currently supported only for registered group members.';
 const memberInstanceParams = idParamsSchema.extend({ instanceId: z.uuid() });
 const guestInstanceParams = z.strictObject({ instanceId: z.uuid() });
+
+function hasGuestParticipant(terms: Pick<RecurringTerms, 'participantKeys'>): boolean {
+  return terms.participantKeys.some(key => key.startsWith('g:'));
+}
 
 function nextBillingPeriod(period: string): string {
   const year = Number(period.slice(0, 4));
@@ -100,16 +105,18 @@ function registeredParticipantIds(terms: RecurringTerms): string[] {
     .map(key => key.slice(2));
 }
 
-async function createReceiptForInstance(
+async function createLockedReceiptForInstance(
   client: PoolClient,
   groupId: string,
   createdBy: string,
   terms: RecurringTerms,
   scheduledDate: string,
   totalCents: number,
-  finalizeConfirmations: boolean,
   pngImage?: Buffer | null,
 ): Promise<string> {
+  if (hasGuestParticipant(terms)) {
+    throw new RecurringGenerationError(409, GUEST_UNSUPPORTED_ERROR);
+  }
   const expenseId = randomUUID();
   const payerId = terms.payerKey.slice(2);
   const participantIds = registeredParticipantIds(terms);
@@ -136,7 +143,7 @@ async function createReceiptForInstance(
 
   const shares = allocate(totalCents, terms.participantKeys, terms.allocation);
   const allocations = shares.map(share => ({
-    userId: share.userId.startsWith('u:') ? share.userId.slice(2) : share.userId,
+    userId: share.userId.slice(2),
     itemCents: share.amountCents,
     discountCents: 0,
     taxCents: 0,
@@ -161,19 +168,6 @@ async function createReceiptForInstance(
     );
   }
 
-  if (finalizeConfirmations) {
-    await finalizeReceiptConfirmations(client, expenseId, payerId, participantIds);
-  }
-
-  return expenseId;
-}
-
-async function finalizeReceiptConfirmations(
-  client: PoolClient,
-  expenseId: string,
-  payerId: string,
-  participantIds: string[],
-): Promise<void> {
   for (const userId of participantIds) {
     await client.query(
       `INSERT INTO receipt_split_confirmation ("expenseId", version, "userId", "acceptedPayerRole")
@@ -182,6 +176,8 @@ async function finalizeReceiptConfirmations(
       [expenseId, userId, userId === payerId],
     );
   }
+
+  return expenseId;
 }
 
 /**
@@ -207,14 +203,17 @@ export async function catchUpGroupRecurringInstances(
   let missed = 0;
 
   for (const template of templates.rows) {
-    const { authorized } = await recurringEnrollmentStatus(client, template);
-    if (!authorized || !template.firstActivatedAt) continue;
-
     const terms = template.terms;
+    if (hasGuestParticipant(terms)) continue;
+
+    const { authorized } = await recurringEnrollmentStatus(client, template);
+    const activationAnchor = template.lastActivatedAt ?? template.firstActivatedAt;
+    if (!authorized || !activationAnchor) continue;
+
     const localToday = recurringLocalDate(now, terms.timeZone);
     if (terms.endsOn !== null && terms.endsOn < localToday) continue;
 
-    const activatedDate = recurringLocalDate(new Date(template.firstActivatedAt), terms.timeZone);
+    const activatedDate = recurringLocalDate(new Date(activationAnchor), terms.timeZone);
     const currentPeriod = localToday.slice(0, 7);
     const startMonth = terms.startsOn.slice(0, 7) > activatedDate.slice(0, 7)
       ? terms.startsOn.slice(0, 7)
@@ -223,16 +222,9 @@ export async function catchUpGroupRecurringInstances(
     const periods = listCandidatePeriods(startMonth, currentPeriod);
     for (const period of periods) {
       const scheduledDate = scheduledDateForPeriod(period, terms.dayOfMonth);
-      if (scheduledDate < terms.startsOn) continue;
-      if (period < currentPeriod && scheduledDate < activatedDate) continue;
+      if (scheduledDate < terms.startsOn || scheduledDate < activatedDate) continue;
       if (terms.endsOn !== null && scheduledDate > terms.endsOn) continue;
       if (scheduledDate > localToday) continue;
-
-      const existing = await client.query(
-        'SELECT 1 FROM recurring_instance WHERE "templateId" = $1 AND "billingPeriod" = $2',
-        [template.id, period],
-      );
-      if (existing.rowCount && existing.rowCount > 0) continue;
 
       const instanceId = randomUUID();
       if (period < currentPeriod) {
@@ -253,42 +245,15 @@ export async function catchUpGroupRecurringInstances(
           ],
         );
         if (res.rowCount === 1) missed += 1;
-      } else if (terms.amount.kind === 'fixed') {
-        const expenseId = await createReceiptForInstance(
-          client,
-          groupId,
-          template.createdBy,
-          terms,
-          scheduledDate,
-          terms.amount.cents,
-          true,
-        );
-        const res = await client.query(
-          `INSERT INTO recurring_instance (
-            id, "templateId", "templateVersion", "billingPeriod", "scheduledDate",
-            status, "expenseId", "recordedTotalCents", "payoutSnapshot", "createdBy"
-          ) VALUES ($1, $2, $3, $4, $5, 'LOCKED', $6, $7, $8::jsonb, $9)
-          ON CONFLICT ("templateId", "billingPeriod") DO NOTHING`,
-          [
-            instanceId,
-            template.id,
-            template.version,
-            period,
-            scheduledDate,
-            expenseId,
-            terms.amount.cents,
-            template.payoutSnapshot ? JSON.stringify(template.payoutSnapshot) : null,
-            actorUserId,
-          ],
-        );
-        if (res.rowCount === 1) generated += 1;
       } else {
-        const res = await client.query(
+        // Claim the unique (templateId, billingPeriod) slot BEFORE creating any receipt_expense.
+        const claimed = await client.query<{ id: string }>(
           `INSERT INTO recurring_instance (
             id, "templateId", "templateVersion", "billingPeriod", "scheduledDate",
             status, "expenseId", "recordedTotalCents", "payoutSnapshot", "createdBy"
           ) VALUES ($1, $2, $3, $4, $5, 'NEEDS_AMOUNT', NULL, NULL, $6::jsonb, $7)
-          ON CONFLICT ("templateId", "billingPeriod") DO NOTHING`,
+          ON CONFLICT ("templateId", "billingPeriod") DO NOTHING
+          RETURNING id`,
           [
             instanceId,
             template.id,
@@ -299,7 +264,25 @@ export async function catchUpGroupRecurringInstances(
             actorUserId,
           ],
         );
-        if (res.rowCount === 1) generated += 1;
+        if (claimed.rowCount !== 1) continue;
+
+        if (terms.amount.kind === 'fixed') {
+          const expenseId = await createLockedReceiptForInstance(
+            client,
+            groupId,
+            template.createdBy,
+            terms,
+            scheduledDate,
+            terms.amount.cents,
+          );
+          await client.query(
+            `UPDATE recurring_instance
+             SET status = 'LOCKED', "expenseId" = $2, "recordedTotalCents" = $3, "updatedAt" = clock_timestamp()
+             WHERE id = $1`,
+            [instanceId, expenseId, terms.amount.cents],
+          );
+        }
+        generated += 1;
       }
     }
   }
@@ -356,9 +339,15 @@ const instanceSelect = `SELECT ri.id, ri."templateId", ri."templateVersion", ri.
        ri."scheduledDate"::text AS "scheduledDate", ri.status, ri."expenseId",
        ri."recordedTotalCents", ri."billReference", ri."alreadyPaid", ri."payoutSnapshot",
        ri."createdBy", t."createdBy" AS "templateCreatedBy", r.terms,
-       EXISTS (
-         SELECT 1 FROM receipt_attachment a
-         WHERE a."expenseId" = ri."expenseId" AND a."expiresAt" > clock_timestamp()
+       (
+         EXISTS (
+           SELECT 1 FROM receipt_attachment a
+           WHERE a."expenseId" = ri."expenseId" AND a."expiresAt" > clock_timestamp()
+         )
+         OR EXISTS (
+           SELECT 1 FROM recurring_instance_attachment ria
+           WHERE ria."instanceId" = ri.id AND ria."expiresAt" > clock_timestamp()
+         )
        ) AS "hasAttachment"
 FROM recurring_instance ri
 JOIN recurring_template t ON t.id = ri."templateId"
@@ -389,7 +378,7 @@ async function buildInstanceView(
     }))
     : null;
 
-  const approvals: RecurringInstanceApproval[] = row.status === 'NEEDS_APPROVAL' || row.status === 'LOCKED'
+  const approvals: RecurringInstanceApproval[] = row.status === 'NEEDS_APPROVAL' || row.status === 'LOCKED' || row.status === 'DECLINED'
     ? terms.participantKeys.map(key => ({
       key,
       name: identities.get(key)?.name ?? 'Participant',
@@ -451,7 +440,7 @@ async function buildInstanceView(
     hasAttachment: row.hasAttachment,
     canRecordAmount: row.status === 'NEEDS_AMOUNT' && actor.key === terms.payerKey,
     canApprove: row.status === 'NEEDS_APPROVAL' && inScope,
-    canReviewMissed: row.status === 'MISSED_REVIEW' && (canManage || inScope),
+    canReviewMissed: Boolean(actor.userId) && row.status === 'MISSED_REVIEW' && (canManage || inScope),
     shares,
     approvals,
     // Never expose payment links/payout destination until the instance is LOCKED.
@@ -460,19 +449,37 @@ async function buildInstanceView(
   };
 }
 
-async function lockInstanceForGroup(client: PoolClient, groupId: string, instanceId: string): Promise<InstanceRow> {
-  const lock = await client.query(
-    `SELECT ri.id
-     FROM recurring_instance ri
-     JOIN recurring_template t ON t.id = ri."templateId"
-     WHERE ri.id = $1 AND t."groupId" = $2
-     FOR UPDATE OF ri`,
-    [instanceId, groupId],
+/**
+ * Canonical lock order helper: caller already holds `group` lock (`FOR SHARE`),
+ * then acquires `FOR UPDATE OF t` on `recurring_template` followed by `FOR UPDATE OF ri`
+ * on `recurring_instance`.
+ */
+async function lockTemplateAndInstance(
+  client: PoolClient,
+  groupId: string,
+  templateId: string,
+  instanceId: string,
+): Promise<{ template: TemplateRow; instance: InstanceRow }> {
+  const templateLock = await client.query(
+    'SELECT id FROM recurring_template WHERE id = $1 AND "groupId" = $2 FOR UPDATE',
+    [templateId, groupId],
   );
-  if (!lock.rowCount) throw new RecurringGenerationError(404, 'Recurring expense instance not found');
-  const row = (await client.query<InstanceRow>(`${instanceSelect} WHERE ri.id = $1`, [instanceId])).rows[0];
-  if (!row) throw new RecurringGenerationError(404, 'Recurring expense instance not found');
-  return row;
+  if (!templateLock.rowCount) throw new RecurringGenerationError(404, 'Recurring expense instance not found');
+
+  const instanceLock = await client.query(
+    'SELECT id FROM recurring_instance WHERE id = $1 AND "templateId" = $2 FOR UPDATE',
+    [instanceId, templateId],
+  );
+  if (!instanceLock.rowCount) throw new RecurringGenerationError(404, 'Recurring expense instance not found');
+
+  const [templateRes, instanceRes] = await Promise.all([
+    client.query<TemplateRow>(`${templateSelect} WHERE t.id = $1`, [templateId]),
+    client.query<InstanceRow>(`${instanceSelect} WHERE ri.id = $1`, [instanceId]),
+  ]);
+  const template = templateRes.rows[0];
+  const instance = instanceRes.rows[0];
+  if (!template || !instance) throw new RecurringGenerationError(404, 'Recurring expense instance not found');
+  return { template, instance };
 }
 
 export function registerRecurringGeneration(app: FastifyInstance, auth: Auth, pool: Pool, baseURL: string) {
@@ -518,9 +525,20 @@ export function registerRecurringGeneration(app: FastifyInstance, auth: Auth, po
     }
   }
 
+  async function lookupInstanceTemplateId(groupId: string, instanceId: string): Promise<string | null> {
+    const res = await pool.query<{ templateId: string }>(
+      `SELECT ri."templateId"
+       FROM recurring_instance ri
+       JOIN recurring_template t ON t.id = ri."templateId"
+       WHERE ri.id = $1 AND t."groupId" = $2`,
+      [instanceId, groupId],
+    );
+    return res.rows[0]?.templateId ?? null;
+  }
+
   const listInstances: Action = async (client, group, actor) => {
     if (group.archivedAt === null) {
-      await catchUpGroupRecurringInstances(client, group.id, new Date(), actor.userId ?? null);
+      await catchUpGroupRecurringInstances(client, group.id, new Date(), null);
     }
     const rows = await client.query<InstanceRow>(
       `${instanceSelect}
@@ -551,27 +569,34 @@ export function registerRecurringGeneration(app: FastifyInstance, auth: Auth, po
     return scoped(request, reply, params.data.id, listInstances);
   });
 
-  app.post(`${groupBase}/recurring-instances/:instanceId/amount`, (request, reply) => {
+  app.post(`${groupBase}/recurring-instances/:instanceId/amount`, {
+    bodyLimit: receiptImageBodyLimit,
+  }, async (request, reply) => {
     const params = memberInstanceParams.safeParse(request.params);
     if (!params.success) return reply.code(404).send({ error: 'Recurring expense instance not found' });
+    const templateId = await lookupInstanceTemplateId(params.data.id, params.data.instanceId);
     return scoped(request, reply, params.data.id, async (client, group, actor) => {
+      if (!templateId) throw new RecurringGenerationError(404, 'Recurring expense instance not found');
+      if (group.archivedAt !== null) throw new RecurringGenerationError(409, GROUP_ARCHIVED_ERROR);
+
       const parsed = recordRecurringAmountSchema.safeParse(request.body);
       if (!parsed.success) {
         throw new RecurringGenerationError(400, parsed.error.issues[0]?.message ?? 'Invalid variable bill amount');
       }
-      const instance = await lockInstanceForGroup(client, group.id, params.data.instanceId);
+
+      const { template, instance } = await lockTemplateAndInstance(client, group.id, templateId, params.data.instanceId);
+      if (!instance.terms.participantKeys.includes(actor.key)) {
+        throw new RecurringGenerationError(404, 'Recurring expense instance not found');
+      }
       if (actor.key !== instance.terms.payerKey) {
         throw new RecurringGenerationError(403, 'Only the designated payer may record the variable bill amount');
+      }
+      if (hasGuestParticipant(instance.terms)) {
+        throw new RecurringGenerationError(409, GUEST_UNSUPPORTED_ERROR);
       }
       if (instance.status !== 'NEEDS_AMOUNT') {
         throw new RecurringGenerationError(409, 'This recurring instance is not awaiting an amount');
       }
-      const templateRows = await client.query<TemplateRow>(
-        `${templateSelect} WHERE t.id = $1 FOR UPDATE OF t`,
-        [instance.templateId],
-      );
-      const template = templateRows.rows[0];
-      if (!template) throw new RecurringGenerationError(404, 'Recurring template not found');
 
       let pngImage: Buffer | null = null;
       if (parsed.data.pngBase64) {
@@ -586,62 +611,120 @@ export function registerRecurringGeneration(app: FastifyInstance, auth: Auth, po
       const autoLock = withinCap
         && authorized
         && template.state === 'active'
-        && template.version === instance.templateVersion
-        && group.archivedAt === null;
+        && template.version === instance.templateVersion;
 
-      const expenseId = await createReceiptForInstance(
-        client,
-        group.id,
-        actor.userId!,
-        instance.terms,
-        instance.scheduledDate,
-        parsed.data.totalCents,
-        autoLock,
-        pngImage,
-      );
-
-      const nextStatus: RecurringInstanceStatus = autoLock ? 'LOCKED' : 'NEEDS_APPROVAL';
-      await client.query(
-        `UPDATE recurring_instance
-         SET status = $2,
-             "expenseId" = $3,
-             "recordedTotalCents" = $4,
-             "billReference" = $5,
-             "alreadyPaid" = $6,
-             "updatedAt" = clock_timestamp()
-         WHERE id = $1`,
-        [
-          instance.id,
-          nextStatus,
-          expenseId,
+      if (autoLock) {
+        const expenseId = await createLockedReceiptForInstance(
+          client,
+          group.id,
+          actor.userId!,
+          instance.terms,
+          instance.scheduledDate,
           parsed.data.totalCents,
-          parsed.data.billReference ?? null,
-          parsed.data.alreadyPaid ?? false,
-        ],
-      );
+          pngImage,
+        );
+        await client.query(
+          `UPDATE recurring_instance
+           SET status = 'LOCKED',
+               "expenseId" = $2,
+               "recordedTotalCents" = $3,
+               "billReference" = $4,
+               "alreadyPaid" = $5,
+               "updatedAt" = clock_timestamp()
+           WHERE id = $1`,
+          [
+            instance.id,
+            expenseId,
+            parsed.data.totalCents,
+            parsed.data.billReference ?? null,
+            parsed.data.alreadyPaid ?? false,
+          ],
+        );
+      } else {
+        if (pngImage) {
+          await client.query(
+            `INSERT INTO recurring_instance_attachment ("instanceId", image, "expiresAt")
+             VALUES ($1, $2, clock_timestamp() + interval '30 days')
+             ON CONFLICT ("instanceId") DO UPDATE SET image = EXCLUDED.image, "expiresAt" = EXCLUDED."expiresAt"`,
+            [instance.id, pngImage],
+          );
+        }
+        await client.query(
+          `UPDATE recurring_instance
+           SET status = 'NEEDS_APPROVAL',
+               "recordedTotalCents" = $2,
+               "billReference" = $3,
+               "alreadyPaid" = $4,
+               "updatedAt" = clock_timestamp()
+           WHERE id = $1`,
+          [
+            instance.id,
+            parsed.data.totalCents,
+            parsed.data.billReference ?? null,
+            parsed.data.alreadyPaid ?? false,
+          ],
+        );
+      }
 
-      const updated = await lockInstanceForGroup(client, group.id, instance.id);
-      return buildInstanceView(client, group, actor, updated);
+      const updated = await lockTemplateAndInstance(client, group.id, templateId, instance.id);
+      return buildInstanceView(client, group, actor, updated.instance);
     });
   });
 
   const decideInstance = (instanceId: string, request: FastifyRequest): Action => async (client, group, actor) => {
+    if (group.archivedAt !== null) throw new RecurringGenerationError(409, GROUP_ARCHIVED_ERROR);
     const parsed = recurringInstanceDecisionSchema.safeParse(request.body);
     if (!parsed.success) throw new RecurringGenerationError(400, 'Invalid decision');
-    const instance = await lockInstanceForGroup(client, group.id, instanceId);
+
+    const tplLookup = await client.query<{ templateId: string }>(
+      `SELECT ri."templateId"
+       FROM recurring_instance ri
+       JOIN recurring_template t ON t.id = ri."templateId"
+       WHERE ri.id = $1 AND t."groupId" = $2`,
+      [instanceId, group.id],
+    );
+    const templateId = tplLookup.rows[0]?.templateId;
+    if (!templateId) throw new RecurringGenerationError(404, 'Recurring expense instance not found');
+
+    const { template, instance } = await lockTemplateAndInstance(client, group.id, templateId, instanceId);
     if (!instance.terms.participantKeys.includes(actor.key)) {
       throw new RecurringGenerationError(404, 'Recurring expense instance not found');
     }
     if (instance.status !== 'NEEDS_APPROVAL') {
       throw new RecurringGenerationError(409, 'This recurring instance is not awaiting approval');
     }
+    if (hasGuestParticipant(instance.terms)) {
+      throw new RecurringGenerationError(409, GUEST_UNSUPPORTED_ERROR);
+    }
+
+    if (parsed.data.decision === 'decline') {
+      await client.query(
+        `INSERT INTO recurring_instance_approval ("instanceId", "participantKey", decision, "decidedAt")
+         VALUES ($1, $2, 'decline', clock_timestamp())
+         ON CONFLICT ("instanceId", "participantKey")
+         DO UPDATE SET decision = 'decline', "decidedAt" = clock_timestamp()`,
+        [instance.id, actor.key],
+      );
+      await client.query(
+        'UPDATE recurring_instance SET status = \'DECLINED\', "updatedAt" = clock_timestamp() WHERE id = $1',
+        [instance.id],
+      );
+      await client.query('DELETE FROM recurring_instance_attachment WHERE "instanceId" = $1', [instance.id]);
+      const updated = await lockTemplateAndInstance(client, group.id, templateId, instance.id);
+      return buildInstanceView(client, group, actor, updated.instance);
+    }
+
+    const { authorized } = await recurringEnrollmentStatus(client, template);
+    if (!authorized || template.state !== 'active' || template.version !== instance.templateVersion) {
+      throw new RecurringGenerationError(409, 'Recurring agreement terms or enrollment changed; revise the agreement before approving.');
+    }
 
     await client.query(
       `INSERT INTO recurring_instance_approval ("instanceId", "participantKey", decision, "decidedAt")
-       VALUES ($1, $2, $3, clock_timestamp())
+       VALUES ($1, $2, 'approve', clock_timestamp())
        ON CONFLICT ("instanceId", "participantKey")
-       DO UPDATE SET decision = EXCLUDED.decision, "decidedAt" = clock_timestamp()`,
-      [instance.id, actor.key, parsed.data.decision],
+       DO UPDATE SET decision = 'approve', "decidedAt" = clock_timestamp()`,
+      [instance.id, actor.key],
     );
 
     const approvals = await client.query<{ participantKey: string; decision: string }>(
@@ -651,21 +734,29 @@ export function registerRecurringGeneration(app: FastifyInstance, auth: Auth, po
     const approvalMap = new Map(approvals.rows.map(a => [a.participantKey, a.decision]));
     const allApproved = instance.terms.participantKeys.every(key => approvalMap.get(key) === 'approve');
 
-    if (allApproved && instance.expenseId) {
-      await finalizeReceiptConfirmations(
-        client,
-        instance.expenseId,
-        instance.terms.payerKey.slice(2),
-        registeredParticipantIds(instance.terms),
-      );
-      await client.query(
-        'UPDATE recurring_instance SET status = \'LOCKED\', "updatedAt" = clock_timestamp() WHERE id = $1',
+    if (allApproved && instance.recordedTotalCents !== null) {
+      const pendingAttachment = await client.query<{ image: Buffer }>(
+        'SELECT image FROM recurring_instance_attachment WHERE "instanceId" = $1 AND "expiresAt" > clock_timestamp()',
         [instance.id],
       );
+      const expenseId = await createLockedReceiptForInstance(
+        client,
+        group.id,
+        instance.terms.payerKey.slice(2),
+        instance.terms,
+        instance.scheduledDate,
+        instance.recordedTotalCents,
+        pendingAttachment.rows[0]?.image ?? null,
+      );
+      await client.query(
+        'UPDATE recurring_instance SET status = \'LOCKED\', "expenseId" = $2, "updatedAt" = clock_timestamp() WHERE id = $1',
+        [instance.id, expenseId],
+      );
+      await client.query('DELETE FROM recurring_instance_attachment WHERE "instanceId" = $1', [instance.id]);
     }
 
-    const updated = await lockInstanceForGroup(client, group.id, instance.id);
-    return buildInstanceView(client, group, actor, updated);
+    const updated = await lockTemplateAndInstance(client, group.id, templateId, instance.id);
+    return buildInstanceView(client, group, actor, updated.instance);
   };
 
   app.post(`${groupBase}/recurring-instances/:instanceId/decision`, (request, reply) => {
@@ -680,20 +771,19 @@ export function registerRecurringGeneration(app: FastifyInstance, auth: Auth, po
     return scoped(request, reply, null, decideInstance(params.data.instanceId, request));
   });
 
-  app.post(`${groupBase}/recurring-instances/:instanceId/trigger`, (request, reply) => {
+  app.post(`${groupBase}/recurring-instances/:instanceId/trigger`, async (request, reply) => {
     const params = memberInstanceParams.safeParse(request.params);
     if (!params.success) return reply.code(404).send({ error: 'Recurring expense instance not found' });
+    const templateId = await lookupInstanceTemplateId(params.data.id, params.data.instanceId);
     return scoped(request, reply, params.data.id, async (client, group, actor) => {
+      if (!templateId) throw new RecurringGenerationError(404, 'Recurring expense instance not found');
       if (group.archivedAt !== null) throw new RecurringGenerationError(409, GROUP_ARCHIVED_ERROR);
-      const instance = await lockInstanceForGroup(client, group.id, params.data.instanceId);
-      const templateRows = await client.query<TemplateRow>(
-        `${templateSelect} WHERE t.id = $1 FOR UPDATE OF t`,
-        [instance.templateId],
-      );
-      const template = templateRows.rows[0];
-      if (!template) throw new RecurringGenerationError(404, 'Recurring template not found');
+      const { template, instance } = await lockTemplateAndInstance(client, group.id, templateId, params.data.instanceId);
       if (!managesRecurring(group, actor, template) && !template.terms.participantKeys.includes(actor.key)) {
         throw new RecurringGenerationError(404, 'Recurring expense instance not found');
+      }
+      if (hasGuestParticipant(instance.terms)) {
+        throw new RecurringGenerationError(409, GUEST_UNSUPPORTED_ERROR);
       }
       if (instance.status !== 'MISSED_REVIEW') {
         throw new RecurringGenerationError(409, 'Only missed periods can be triggered');
@@ -704,14 +794,13 @@ export function registerRecurringGeneration(app: FastifyInstance, auth: Auth, po
       }
 
       if (instance.terms.amount.kind === 'fixed') {
-        const expenseId = await createReceiptForInstance(
+        const expenseId = await createLockedReceiptForInstance(
           client,
           group.id,
           actor.userId ?? template.createdBy,
           instance.terms,
           instance.scheduledDate,
           instance.terms.amount.cents,
-          true,
         );
         await client.query(
           `UPDATE recurring_instance
@@ -728,22 +817,19 @@ export function registerRecurringGeneration(app: FastifyInstance, auth: Auth, po
         );
       }
 
-      const updated = await lockInstanceForGroup(client, group.id, instance.id);
-      return buildInstanceView(client, group, actor, updated);
+      const updated = await lockTemplateAndInstance(client, group.id, templateId, instance.id);
+      return buildInstanceView(client, group, actor, updated.instance);
     });
   });
 
-  app.post(`${groupBase}/recurring-instances/:instanceId/skip`, (request, reply) => {
+  app.post(`${groupBase}/recurring-instances/:instanceId/skip`, async (request, reply) => {
     const params = memberInstanceParams.safeParse(request.params);
     if (!params.success) return reply.code(404).send({ error: 'Recurring expense instance not found' });
+    const templateId = await lookupInstanceTemplateId(params.data.id, params.data.instanceId);
     return scoped(request, reply, params.data.id, async (client, group, actor) => {
-      const instance = await lockInstanceForGroup(client, group.id, params.data.instanceId);
-      const templateRows = await client.query<TemplateRow>(
-        `${templateSelect} WHERE t.id = $1 FOR UPDATE OF t`,
-        [instance.templateId],
-      );
-      const template = templateRows.rows[0];
-      if (!template) throw new RecurringGenerationError(404, 'Recurring template not found');
+      if (!templateId) throw new RecurringGenerationError(404, 'Recurring expense instance not found');
+      if (group.archivedAt !== null) throw new RecurringGenerationError(409, GROUP_ARCHIVED_ERROR);
+      const { template, instance } = await lockTemplateAndInstance(client, group.id, templateId, params.data.instanceId);
       if (!managesRecurring(group, actor, template) && !template.terms.participantKeys.includes(actor.key)) {
         throw new RecurringGenerationError(404, 'Recurring expense instance not found');
       }
@@ -756,14 +842,16 @@ export function registerRecurringGeneration(app: FastifyInstance, auth: Auth, po
         [instance.id],
       );
 
-      const updated = await lockInstanceForGroup(client, group.id, instance.id);
-      return buildInstanceView(client, group, actor, updated);
+      const updated = await lockTemplateAndInstance(client, group.id, templateId, instance.id);
+      return buildInstanceView(client, group, actor, updated.instance);
     });
   });
 
   let timer: NodeJS.Timeout | undefined;
   app.addHook('onReady', async () => {
     timer = setInterval(() => {
+      void pool.query('DELETE FROM recurring_instance_attachment WHERE "expiresAt" <= clock_timestamp()')
+        .catch(() => app.log.error('Expired recurring instance attachment cleanup failed'));
       void generateDueRecurringInstances(pool).catch(() => app.log.error('Periodic recurring generation failed'));
     }, 6 * 60 * 60 * 1000).unref();
   });

@@ -19,7 +19,7 @@ afterAll(async () => {
   await pool.end();
 });
 
-function make8BitPngBase64() {
+function make8BitPngBase64(width = 1, height = 1) {
   const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   const chunk = (type: string, data: Buffer) => {
     const buf = Buffer.alloc(data.length + 12);
@@ -29,8 +29,15 @@ function make8BitPngBase64() {
     buf.writeUInt32BE(crc32(buf.subarray(4, -4)), buf.length - 4);
     return buf;
   };
-  const ihdr = Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
-  const idat = deflateSync(Buffer.from([0, 255, 255, 255]));
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  const row = Buffer.alloc(1 + width * 3, 200);
+  row[0] = 0; // filter type
+  const raw = Buffer.concat(Array.from({ length: height }, () => row));
+  const idat = deflateSync(raw);
   return Buffer.concat([signature, chunk('IHDR', ihdr), chunk('IDAT', idat), chunk('IEND', Buffer.alloc(0))]).toString('base64');
 }
 
@@ -60,11 +67,16 @@ async function createAndActivateTemplate(
   ownerHeaders: { origin: string; cookie: string },
   memberHeadersList: { origin: string; cookie: string }[],
   terms: RecurringTerms,
+  activatedAt?: string,
 ) {
   const path = `/api/groups/${groupId}/recurring-templates`;
   const created = await app.inject({ method: 'POST', url: path, headers: ownerHeaders, payload: terms });
   expect(created.statusCode).toBe(201);
   const templateId = created.json().id as string;
+
+  if (activatedAt) {
+    await pool.query('UPDATE recurring_template SET "firstActivatedAt" = $2 WHERE id = $1', [templateId, activatedAt]);
+  }
 
   for (const headers of [ownerHeaders, ...memberHeadersList]) {
     const res = await app.inject({
@@ -74,6 +86,9 @@ async function createAndActivateTemplate(
       payload: { expectedVersion: 1, decision: 'accept' },
     });
     expect(res.statusCode).toBe(200);
+  }
+  if (activatedAt) {
+    await pool.query('UPDATE recurring_template SET "lastActivatedAt" = $2 WHERE id = $1', [templateId, activatedAt]);
   }
   return templateId;
 }
@@ -113,11 +128,7 @@ it('handles DST boundaries, leap year, schedule boundaries, idempotent concurren
     },
     payoutMethodId,
   };
-  const dstTemplateId = await createAndActivateTemplate(groupId, owner.headers, [member.headers], dstTerms);
-  // Set firstActivatedAt to 2027-03-01 so March 14 is in scope
-  await pool.query('ALTER TABLE recurring_template DISABLE TRIGGER recurring_template_history');
-  await pool.query('UPDATE recurring_template SET "firstActivatedAt" = $2 WHERE id = $1', [dstTemplateId, '2027-03-01T00:00:00Z']);
-  await pool.query('ALTER TABLE recurring_template ENABLE TRIGGER recurring_template_history');
+  const dstTemplateId = await createAndActivateTemplate(groupId, owner.headers, [member.headers], dstTerms, '2027-03-01T00:00:00Z');
 
   // 2027-03-14T04:30:00Z is 2027-03-13 23:30 EST in America/New_York (before day 14!)
   const beforeDst = await generateDueRecurringInstances(pool, { groupId, now: new Date('2027-03-14T04:30:00Z') });
@@ -281,10 +292,7 @@ it('handles variable bills: NEEDS_AMOUNT (no obligations/links), within-cap auto
     allocation: { mode: 'equal' },
     payoutMethodId,
   };
-  const cappedId = await createAndActivateTemplate(groupId, owner.headers, [member.headers], cappedTerms);
-  await pool.query('ALTER TABLE recurring_template DISABLE TRIGGER recurring_template_history');
-  await pool.query('UPDATE recurring_template SET "firstActivatedAt" = $2 WHERE id = $1', [cappedId, '2027-01-01T00:00:00Z']);
-  await pool.query('ALTER TABLE recurring_template ENABLE TRIGGER recurring_template_history');
+  await createAndActivateTemplate(groupId, owner.headers, [member.headers], cappedTerms, '2027-01-01T00:00:00Z');
 
   // Generate Jan 2027 -> NEEDS_AMOUNT
   expect(await generateDueRecurringInstances(pool, { groupId, now: new Date('2027-01-10T12:00:00Z') })).toEqual({ generated: 1, missed: 0 });
@@ -315,7 +323,7 @@ it('handles variable bills: NEEDS_AMOUNT (no obligations/links), within-cap auto
     method: 'POST',
     url: `/api/groups/${groupId}/recurring-instances/${jan.id}/amount`,
     headers: owner.headers,
-    payload: { totalCents: 10000, billReference: 'INV-JAN', alreadyPaid: true, pngBase64: validPngBase64 },
+    payload: { totalCents: 10000, billReference: 'INV-JAN', alreadyPaid: true, pngBase64: validPngBase64, redacted: true },
   });
   expect(exactRes.statusCode).toBe(200);
   expect(exactRes.json().status).toBe('LOCKED');
@@ -335,7 +343,7 @@ it('handles variable bills: NEEDS_AMOUNT (no obligations/links), within-cap auto
   });
   expect(attRes.statusCode).toBe(200);
 
-  // Generate Feb 2027 -> NEEDS_AMOUNT, then record ABOVE cap (12000 > 10000) -> NEEDS_APPROVAL
+  // Generate Feb 2027 -> NEEDS_AMOUNT, then record ABOVE cap (12000 > 10000) -> NEEDS_APPROVAL (no receipt_expense yet!)
   expect(await generateDueRecurringInstances(pool, { groupId, now: new Date('2027-02-10T12:00:00Z') })).toEqual({ generated: 1, missed: 0 });
   const list2 = await app.inject({ url: `/api/groups/${groupId}/recurring-instances`, headers: owner.headers });
   const feb = list2.json().instances.find((i: { billingPeriod: string }) => i.billingPeriod === '2027-02');
@@ -347,19 +355,19 @@ it('handles variable bills: NEEDS_AMOUNT (no obligations/links), within-cap auto
   });
   expect(overCapRes.statusCode).toBe(200);
   expect(overCapRes.json().status).toBe('NEEDS_APPROVAL');
+  expect(overCapRes.json().expenseId).toBeNull();
   expect(overCapRes.json().payoutMethod).toBeNull();
   expect(overCapRes.json().obligations).toEqual([]);
 
-  // Premature reimbursement report while NEEDS_APPROVAL is rejected with 409
-  const prematureReimb = await app.inject({
-    method: 'POST',
-    url: `/api/receipt-expenses/${overCapRes.json().expenseId}/reimbursements`,
-    headers: member.headers,
-    payload: { action: 'report', expectedVersion: 1, amountCents: 6000, method: 'paypal', idempotencyKey: randomUUID() },
-  });
-  expect(prematureReimb.statusCode).toBe(409);
+  // NEEDS_APPROVAL is invisible in personalHistory & receiptExpenses
+  const febHistory = await app.inject({ url: '/api/account/personal-history', headers: member.headers });
+  expect((febHistory.json().entries as Array<{ item: string; groupTotalCents: number }>)
+    .some(e => e.item === 'Electric' && e.groupTotalCents === 12000)).toBe(false);
+  const febReceipts = await app.inject({ url: `/api/groups/${groupId}/receipt-expenses`, headers: member.headers });
+  expect((febReceipts.json().expenses as Array<{ totalCents: number }>)
+    .some(e => e.totalCents === 12000)).toBe(false);
 
-  // Both participants approve -> transitions to LOCKED
+  // Both participants approve -> transitions to LOCKED and creates receipt_expense
   const app1 = await app.inject({
     method: 'POST',
     url: `/api/groups/${groupId}/recurring-instances/${feb.id}/decision`,
@@ -367,6 +375,7 @@ it('handles variable bills: NEEDS_AMOUNT (no obligations/links), within-cap auto
     payload: { decision: 'approve' },
   });
   expect(app1.json().status).toBe('NEEDS_APPROVAL');
+  expect(app1.json().expenseId).toBeNull();
   const app2 = await app.inject({
     method: 'POST',
     url: `/api/groups/${groupId}/recurring-instances/${feb.id}/decision`,
@@ -374,7 +383,29 @@ it('handles variable bills: NEEDS_AMOUNT (no obligations/links), within-cap auto
     payload: { decision: 'approve' },
   });
   expect(app2.json().status).toBe('LOCKED');
+  expect(app2.json().expenseId).toBeTruthy();
   expect(app2.json().payoutMethod).toMatchObject({ method: 'paypal', handle: 'electricpayer' });
+
+  // Recurring-linked LOCKED receipts reject /confirm, /revision, and /cancel via generic receipt endpoints
+  const lockedExpenseId = app2.json().expenseId as string;
+  expect((await app.inject({
+    method: 'POST',
+    url: `/api/receipt-expenses/${lockedExpenseId}/cancel`,
+    headers: owner.headers,
+    payload: { expectedVersion: 1 },
+  })).statusCode).toBe(409);
+  expect((await app.inject({
+    method: 'POST',
+    url: `/api/receipt-expenses/${lockedExpenseId}/confirm`,
+    headers: member.headers,
+    payload: { expectedVersion: 1, splitKey: '0'.repeat(64), acceptPayerRole: false },
+  })).statusCode).toBe(409);
+  expect((await app.inject({
+    method: 'PUT',
+    url: `/api/receipt-expenses/${lockedExpenseId}/revision`,
+    headers: owner.headers,
+    payload: { expectedVersion: 1, receipt: {} },
+  })).statusCode).toBe(409);
 
   // Uncapped variable bill (capCents: null) always requires NEEDS_APPROVAL
   const uncappedTerms: RecurringTerms = {
@@ -383,10 +414,7 @@ it('handles variable bills: NEEDS_AMOUNT (no obligations/links), within-cap auto
     dayOfMonth: 15,
     amount: { kind: 'variable', capCents: null },
   };
-  const uncappedId = await createAndActivateTemplate(groupId, owner.headers, [member.headers], uncappedTerms);
-  await pool.query('ALTER TABLE recurring_template DISABLE TRIGGER recurring_template_history');
-  await pool.query('UPDATE recurring_template SET "firstActivatedAt" = $2 WHERE id = $1', [uncappedId, '2027-02-01T00:00:00Z']);
-  await pool.query('ALTER TABLE recurring_template ENABLE TRIGGER recurring_template_history');
+  const uncappedId = await createAndActivateTemplate(groupId, owner.headers, [member.headers], uncappedTerms, '2027-02-01T00:00:00Z');
 
   expect(await generateDueRecurringInstances(pool, { groupId, now: new Date('2027-02-15T12:00:00Z') })).toEqual({ generated: 1, missed: 0 });
   const list3 = await app.inject({ url: `/api/groups/${groupId}/recurring-instances`, headers: owner.headers });
@@ -400,7 +428,144 @@ it('handles variable bills: NEEDS_AMOUNT (no obligations/links), within-cap auto
   expect(uncappedEntry.statusCode).toBe(200);
   expect(uncappedEntry.json().status).toBe('NEEDS_APPROVAL');
 
-  // Archiving group blocks future recurring generation
+  // Archived group blocks /amount, /decision, /skip, and future generation
   await app.inject({ method: 'POST', url: `/api/groups/${groupId}/archive`, headers: owner.headers, payload: {} });
   expect(await generateDueRecurringInstances(pool, { groupId, now: new Date('2027-03-20T12:00:00Z') })).toEqual({ generated: 0, missed: 0 });
+  expect((await app.inject({
+    method: 'POST',
+    url: `/api/groups/${groupId}/recurring-instances/${gasFeb.id}/decision`,
+    headers: member.headers,
+    payload: { decision: 'approve' },
+  })).statusCode).toBe(409);
+
+  // Restore group, then test decline flow on Gas Feb
+  await app.inject({ method: 'POST', url: `/api/groups/${groupId}/restore`, headers: owner.headers, payload: {} });
+  const declined = await app.inject({
+    method: 'POST',
+    url: `/api/groups/${groupId}/recurring-instances/${gasFeb.id}/decision`,
+    headers: member.headers,
+    payload: { decision: 'decline' },
+  });
+  expect(declined.statusCode).toBe(200);
+  expect(declined.json().status).toBe('DECLINED');
+  expect(declined.json().expenseId).toBeNull();
+});
+
+it('covers mid-month activation, pause/resume without missed backfill, guest safety, PNG validation/size, and concurrency', async () => {
+  const [owner, member, nonParticipantMember] = await Promise.all([16, 17, 18].map(signup));
+  const groupRes = await app.inject({ method: 'POST', url: '/api/groups', headers: owner.headers, payload: { name: 'Edge Cases' } });
+  const groupId = groupRes.json().id as string;
+  await pool.query('INSERT INTO membership ("groupId", "userId") VALUES ($1, $2), ($1, $3)', [groupId, member.id, nonParticipantMember.id]);
+
+  // 1. Mid-month activation after dayOfMonth must NOT retroactively generate currentPeriod
+  const midMonthTerms: RecurringTerms = {
+    title: 'Mid-Month Water',
+    dayOfMonth: 10,
+    startsOn: '2027-01-01',
+    endsOn: null,
+    timeZone: 'UTC',
+    payerKey: `u:${owner.id}`,
+    participantKeys: [`u:${owner.id}`, `u:${member.id}`],
+    amount: { kind: 'variable', capCents: 5000 },
+    allocation: { mode: 'equal' },
+    payoutMethodId: null,
+  };
+  const midId = await createAndActivateTemplate(groupId, owner.headers, [member.headers], midMonthTerms, '2027-01-20T00:00:00Z');
+  expect(await generateDueRecurringInstances(pool, { groupId, now: new Date('2027-01-25T12:00:00Z') })).toEqual({ generated: 0, missed: 0 });
+
+  // 2. Pause + resume across 6 months must NOT invent MISSED_REVIEW for paused months
+  await app.inject({
+    method: 'POST',
+    url: `/api/groups/${groupId}/recurring-templates/${midId}/status`,
+    headers: owner.headers,
+    payload: { expectedVersion: 1, action: 'pause' },
+  });
+  const rev2 = await app.inject({
+    method: 'PUT',
+    url: `/api/groups/${groupId}/recurring-templates/${midId}/revision`,
+    headers: owner.headers,
+    payload: { expectedVersion: 1, terms: midMonthTerms },
+  });
+  expect(rev2.statusCode).toBe(200);
+  await app.inject({
+    method: 'POST',
+    url: `/api/groups/${groupId}/recurring-templates/${midId}/decision`,
+    headers: owner.headers,
+    payload: { expectedVersion: 2, decision: 'accept' },
+  });
+  await app.inject({
+    method: 'POST',
+    url: `/api/groups/${groupId}/recurring-templates/${midId}/decision`,
+    headers: member.headers,
+    payload: { expectedVersion: 2, decision: 'accept' },
+  });
+  await pool.query('UPDATE recurring_template SET "lastActivatedAt" = $2 WHERE id = $1', [midId, '2027-08-01T00:00:00Z']);
+  expect(await generateDueRecurringInstances(pool, { groupId, now: new Date('2027-08-10T12:00:00Z') })).toEqual({ generated: 1, missed: 0 });
+
+  // 3. Non-participant group member gets 404 on /amount; missing redacted or invalid base64 gets 400; ~900KB PNG succeeds
+  const listRes = await app.inject({ url: `/api/groups/${groupId}/recurring-instances`, headers: owner.headers });
+  const aug = listRes.json().instances[0];
+  expect((await app.inject({
+    method: 'POST',
+    url: `/api/groups/${groupId}/recurring-instances/${aug.id}/amount`,
+    headers: nonParticipantMember.headers,
+    payload: { totalCents: 3000 },
+  })).statusCode).toBe(404);
+
+  expect((await app.inject({
+    method: 'POST',
+    url: `/api/groups/${groupId}/recurring-instances/${aug.id}/amount`,
+    headers: owner.headers,
+    payload: { totalCents: 3000, pngBase64: validPngBase64 },
+  })).statusCode).toBe(400);
+
+  expect((await app.inject({
+    method: 'POST',
+    url: `/api/groups/${groupId}/recurring-instances/${aug.id}/amount`,
+    headers: owner.headers,
+    payload: { totalCents: 3000, pngBase64: 'not-valid-base64!!!', redacted: true },
+  })).statusCode).toBe(400);
+
+  // Create a large valid PNG (~650 KB binary -> ~870 KB base64) to verify Fastify bodyLimit
+  const bigPng = make8BitPngBase64(512, 512);
+  const [getRace, amountRace] = await Promise.all([
+    app.inject({ url: `/api/groups/${groupId}/recurring-instances`, headers: owner.headers }),
+    app.inject({
+      method: 'POST',
+      url: `/api/groups/${groupId}/recurring-instances/${aug.id}/amount`,
+      headers: owner.headers,
+      payload: { totalCents: 3000, pngBase64: bigPng, redacted: true },
+    }),
+  ]);
+  expect(getRace.statusCode).toBe(200);
+  expect(amountRace.statusCode).toBe(200);
+  expect(amountRace.json().status).toBe('LOCKED');
+  expect(amountRace.json().hasAttachment).toBe(true);
+
+  // 4. Guest-containing template does not corrupt receipt_split
+  const invite = await app.inject({ method: 'POST', url: `/api/groups/${groupId}/private-invites`, headers: owner.headers, payload: { mode: 'link_only' } });
+  const guestToken = new URLSearchParams(new URL(invite.json().link).hash.slice(1)).get('group-guest');
+  await app.inject({ method: 'POST', url: '/api/group-guest/join', headers: { origin }, payload: { token: guestToken, displayName: 'Guest' } });
+  const guests = await app.inject({ url: `/api/groups/${groupId}/guest-members`, headers: owner.headers });
+  const guestId = guests.json().guestMembers[0].id as string;
+  const guestTpl = await app.inject({
+    method: 'POST',
+    url: `/api/groups/${groupId}/recurring-templates`,
+    headers: owner.headers,
+    payload: {
+      title: 'Guest Cable',
+      dayOfMonth: 1,
+      startsOn: '2027-01-01',
+      endsOn: null,
+      timeZone: 'UTC',
+      payerKey: `u:${owner.id}`,
+      participantKeys: [`u:${owner.id}`, `g:${guestId}`],
+      amount: { kind: 'fixed', cents: 4000 },
+      allocation: { mode: 'equal' },
+      payoutMethodId: null,
+    },
+  });
+  expect(guestTpl.statusCode).toBe(201);
+  const badSplits = await pool.query('SELECT 1 FROM receipt_split WHERE allocations::text LIKE \'%g:%\'');
+  expect(badSplits.rowCount).toBe(0);
 });

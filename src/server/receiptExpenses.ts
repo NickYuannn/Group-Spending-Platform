@@ -212,6 +212,11 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
     });
   }
 
+  async function isRecurringManagedReceipt(client: PoolClient, expenseId: string): Promise<boolean> {
+    const res = await client.query('SELECT 1 FROM recurring_instance WHERE "expenseId" = $1', [expenseId]);
+    return (res.rowCount ?? 0) > 0;
+  }
+
   app.get('/api/groups/:id/receipt-expenses', { onRequest: authorize }, async (request, reply) => {
     const params = idParamsSchema.safeParse(request.params);
     if (!params.success) return error(reply, 404, 'Not found');
@@ -363,6 +368,9 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
     const userId = actor(request);
     return mutate(reply, params.data.id, userId, async (client, expense) => {
       if (expense.cancelledAt) return error(reply, 409, 'Receipt was cancelled');
+      if (await isRecurringManagedReceipt(client, expense.id)) {
+        return error(reply, 409, 'This expense is managed by a recurring agreement. Use the recurring expenses section instead.');
+      }
       const { rows: [revision] } = await client.query<Revision>(
         'SELECT *, "purchasedOn"::text FROM receipt_revision WHERE "expenseId" = $1 ORDER BY version DESC LIMIT 1',
         [expense.id],
@@ -514,6 +522,9 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
     if (!params.success) return error(reply, 404, 'Not found');
     return mutate(reply, params.data.id, actor(request), async (client, expense, groupArchived) => {
       if (expense.cancelledAt) return error(reply, 409, 'Receipt was cancelled');
+      if (await isRecurringManagedReceipt(client, expense.id)) {
+        return error(reply, 409, 'This expense is managed by a recurring agreement. Use the recurring expenses section instead.');
+      }
       const edit = receiptEditSchema.safeParse(request.body);
       if (!edit.success) {
         reply.code(400).send({ error: 'Invalid receipt', issues: edit.error.issues });
@@ -546,6 +557,9 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
     const userId = actor(request);
     return mutate(reply, params.data.id, userId, async (client, expense) => {
       if (expense.cancelledAt) return error(reply, 409, 'Receipt was cancelled');
+      if (await isRecurringManagedReceipt(client, expense.id)) {
+        return error(reply, 409, 'This expense is managed by a recurring agreement. Use the recurring expenses section instead.');
+      }
       const { rows: [current] } = await client.query<Revision>(
         'SELECT *, "purchasedOn"::text FROM receipt_revision WHERE "expenseId" = $1 ORDER BY version DESC LIMIT 1',
         [expense.id],
@@ -623,6 +637,9 @@ export function registerReceiptExpenses(app: FastifyInstance, auth: Auth, pool: 
     if (!input.success) return error(reply, 400, 'Invalid cancellation');
     const userId = actor(request);
     return mutate(reply, params.data.id, userId, async (client, expense) => {
+      if (await isRecurringManagedReceipt(client, expense.id)) {
+        return error(reply, 409, 'This expense is managed by a recurring agreement. Use the recurring expenses section instead.');
+      }
       const { rows: [current] } = await client.query<{ version: number; payerId: string }>(
         'SELECT version, "payerId" FROM receipt_revision WHERE "expenseId" = $1 ORDER BY version DESC LIMIT 1',
         [expense.id],

@@ -90,18 +90,26 @@ export function recurringLocalDate(date: Date, timeZone: string) {
 }
 
 export type RecurringInstanceStatus =
-  | 'GENERATED'
   | 'NEEDS_AMOUNT'
   | 'NEEDS_APPROVAL'
   | 'LOCKED'
+  | 'DECLINED'
   | 'MISSED_REVIEW'
   | 'SKIPPED';
+
+const MAX_RECURRING_IMAGE_BYTES = 1024 * 1024;
+const MAX_RECURRING_IMAGE_BASE64_LEN = 4 * Math.ceil(MAX_RECURRING_IMAGE_BYTES / 3);
 
 export const recordRecurringAmountSchema = z.strictObject({
   totalCents: centsSchema.min(1),
   billReference: z.string().trim().max(300).refine(isDatabaseText, 'Invalid bill reference').optional(),
   alreadyPaid: z.boolean().optional(),
-  pngBase64: z.string().min(1).max(1_500_000).optional(),
+  pngBase64: z.base64().min(1).max(MAX_RECURRING_IMAGE_BASE64_LEN).optional(),
+  redacted: z.literal(true).optional(),
+}).superRefine((data, ctx) => {
+  if (data.pngBase64 !== undefined && data.redacted !== true) {
+    ctx.addIssue({ code: 'custom', path: ['redacted'], message: 'Confirm that sensitive personal data has been redacted from the PNG' });
+  }
 });
 
 export const recurringInstanceDecisionSchema = z.strictObject({

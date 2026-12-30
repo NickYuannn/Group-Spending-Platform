@@ -1,5 +1,6 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { RecurringInstanceView, RecurringTemplateView } from '../shared/recurring.js';
+import { createLatestOnly } from './latest.js';
 import { RecurringAgreement, RecurringInstanceCard } from './RecurringTemplates.js';
 
 type GuestSession = { groupName: string; displayName: string; status: 'pending_approval' | 'active' };
@@ -27,14 +28,22 @@ export function GroupGuestRecurringPage({ token, onJoined, onExit }: {
   const [instances, setInstances] = useState<RecurringInstanceView[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const latest = useRef(createLatestOnly());
+
+  useEffect(() => {
+    const req = latest.current;
+    return () => req.invalidate();
+  }, []);
 
   async function loadTemplates() {
-    const [tpl, inst] = await Promise.all([
+    const result = await latest.current(() => Promise.all([
       guestRequest<{ templates: RecurringTemplateView[] }>('/recurring-templates'),
       guestRequest<{ instances: RecurringInstanceView[] }>('/recurring-instances'),
-    ]);
-    setTemplates(tpl.templates);
-    setInstances(inst.instances);
+    ]));
+    if (result) {
+      setTemplates(result[0].templates);
+      setInstances(result[1].instances);
+    }
   }
 
   async function act(action: () => Promise<void>) {

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
+import pg from 'pg';
 
 test('generates fixed and variable recurring expenses on schedule, records variable amount within cap, and reports reimbursement on mobile', async ({ browser }) => {
   await new Promise(resolve => setTimeout(resolve, 11_000));
@@ -65,6 +66,11 @@ test('generates fixed and variable recurring expenses on schedule, records varia
     });
     expect(fixedTpl.status()).toBe(201);
     const fixedId = (await fixedTpl.json()).id as string;
+    if (process.env.DATABASE_URL) {
+      const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+      await pool.query('UPDATE recurring_template SET "firstActivatedAt" = $2 WHERE id = $1', [fixedId, `${currentPeriod}-01T00:00:00Z`]);
+      await pool.end();
+    }
     await owner.request.post(`/api/groups/${groupId}/recurring-templates/${fixedId}/decision`, {
       data: { expectedVersion: 1, decision: 'accept' },
     });
@@ -89,12 +95,28 @@ test('generates fixed and variable recurring expenses on schedule, records varia
     });
     expect(varTpl.status()).toBe(201);
     const varId = (await varTpl.json()).id as string;
+    if (process.env.DATABASE_URL) {
+      const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+      await pool.query(
+        'UPDATE recurring_template SET "firstActivatedAt" = $2 WHERE id = $1',
+        [varId, `${currentPeriod}-01T00:00:00Z`],
+      );
+      await pool.end();
+    }
     await owner.request.post(`/api/groups/${groupId}/recurring-templates/${varId}/decision`, {
       data: { expectedVersion: 1, decision: 'accept' },
     });
     await member.request.post(`/api/groups/${groupId}/recurring-templates/${varId}/decision`, {
       data: { expectedVersion: 1, decision: 'accept' },
     });
+    if (process.env.DATABASE_URL) {
+      const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+      await pool.query(
+        'UPDATE recurring_template SET "lastActivatedAt" = $2 WHERE id = ANY($1::text[])',
+        [[fixedId, varId], `${currentPeriod}-01T00:00:00Z`],
+      );
+      await pool.end();
+    }
 
     // Owner opens Recurring expenses -> on-demand catch-up generates both instances
     await ownerPage.goto('/groups');

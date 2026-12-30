@@ -23,6 +23,7 @@ export type TemplateRow = {
   version: number;
   state: RecurringTemplateState;
   firstActivatedAt?: Date | string | null;
+  lastActivatedAt?: Date | string | null;
   terms: RecurringTerms;
   enrollment: Record<string, string>;
   payoutSnapshot: SnapshotPayoutMethod | null;
@@ -36,7 +37,7 @@ class RecurringError extends Error {
 const memberParams = idParamsSchema.extend({ templateId: z.uuid() });
 const guestParams = z.strictObject({ templateId: z.uuid() });
 export const templateSelect = `SELECT t.id, t."groupId", t."createdBy", t."currentVersion" AS version, t.state,
-       t."firstActivatedAt", r.terms, r.enrollment, r."payoutSnapshot"
+       t."firstActivatedAt", t."lastActivatedAt", r.terms, r.enrollment, r."payoutSnapshot"
        FROM recurring_template t JOIN recurring_revision r ON r."templateId" = t.id AND r.version = t."currentVersion"`;
 
 export async function lockIdentities(client: PoolClient, groupId: string, keys: string[]) {
@@ -177,7 +178,12 @@ async function decide(
   } else if (template.terms.participantKeys.every(key => decisions.get(key) === 'accept')) {
     template.state = 'active';
     await client.query(
-      `UPDATE recurring_template SET state = 'active', "firstActivatedAt" = COALESCE("firstActivatedAt", clock_timestamp()) WHERE id = $1`, [id],
+      `UPDATE recurring_template
+       SET state = 'active',
+           "firstActivatedAt" = COALESCE("firstActivatedAt", clock_timestamp()),
+           "lastActivatedAt" = clock_timestamp()
+       WHERE id = $1`,
+      [id],
     );
   }
   return view(client, group, actor, template);
