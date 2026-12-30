@@ -233,10 +233,12 @@ export function DiscoverContextSidebar({
   recentOffers,
   proposals = [],
   proposalsLoading = false,
+  proposalsError = '',
   onSelectRecent,
   onClearSelection,
   onProposeOffer,
   onOpenGroup,
+  onRetry,
 }: {
   demoDiscovery?: boolean;
   selectedGroup: { id: string; name: string } | null;
@@ -247,10 +249,12 @@ export function DiscoverContextSidebar({
   recentOffers: readonly SelectedOfferDraft[];
   proposals?: readonly PurchaseDashboardItem[];
   proposalsLoading?: boolean;
+  proposalsError?: string;
   onSelectRecent: (offer: SelectedOfferDraft) => void;
   onClearSelection: () => void;
   onProposeOffer: (offer: SelectedOfferDraft) => void;
   onOpenGroup?: () => void;
+  onRetry?: () => void;
 }) {
   const offer = selectedOffer?.preview ?? null;
   const demo = offer ? isDemoOffer(offer) : false;
@@ -310,7 +314,16 @@ export function DiscoverContextSidebar({
 
       {!demoDiscovery && !offer && selectedGroup && (
         <section className="context-section" aria-label="Group snapshot">
-          {proposalsLoading ? (
+          {proposalsError ? (
+            <div className="context-error" role="alert">
+              <p>{proposalsError}</p>
+              {onRetry && (
+                <button type="button" className="ghost-button context-compact-button" onClick={onRetry}>
+                  Try again
+                </button>
+              )}
+            </div>
+          ) : proposalsLoading ? (
             <p className="context-empty" role="status">Loading snapshot…</p>
           ) : (
             <>

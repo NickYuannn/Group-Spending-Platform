@@ -984,13 +984,13 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
 .rail-button, .rail-link { display: inline-flex; align-items: center; gap: 5px; width: max-content; max-width: 100%; min-height: 36px; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; text-decoration: none; }
 .rail-button:hover, .rail-link:hover { background: var(--blue-soft); color: var(--ink); }
 .people-rail-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.workspace-people .people-rail-heading { flex-wrap: nowrap; min-width: 0; }
+.workspace-people .people-rail-heading { flex-wrap: nowrap; min-width: 0; gap: 4px; }
 .workspace-people #people-heading { white-space: nowrap; flex-shrink: 0; }
 .workspace-people .people-rail-heading .rail-button {
   white-space: nowrap;
   flex-shrink: 0;
   min-height: 32px;
-  padding: 4px 6px;
+  padding: 3px 5px;
   font-size: 12.5px;
 }
 .rail-members { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
@@ -2839,10 +2839,8 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
 }
 .launchpad-categories-label {
   color: var(--muted);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: .04em;
-  text-transform: uppercase;
+  font-size: 12px;
+  font-weight: 600;
 }
 .launchpad-category-row {
   display: flex;

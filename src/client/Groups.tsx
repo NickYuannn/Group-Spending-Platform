@@ -940,10 +940,12 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
         recentOffers={recentOffers}
         proposals={visibleGroupList?.items ?? []}
         proposalsLoading={!!selected && !groupActivityError && (visibleGroupList?.loading ?? true)}
+        proposalsError={groupActivityError}
         onSelectRecent={setSelectedOffer}
         onClearSelection={() => setSelectedOffer(null)}
         onProposeOffer={handleSendOffer}
         onOpenGroup={() => navigate('groups')}
+        onRetry={() => visibleGroupList ? setListRetry(nonce => nonce + 1) : void reloadGroups()}
       />
     )}
     {tab === 'groups' && (

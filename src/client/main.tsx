@@ -102,7 +102,7 @@ function App() {
           </button>
         </div>
         <div id="header-account-menu" className="header-account-menu" popover="auto" role="menu" aria-label="Account menu">
-          <p className="header-account-email">{user.email}</p>
+          <p className="header-account-email" role="presentation">{user.email}</p>
           <a className="header-menu-item" role="menuitem" href="/account" onClick={event => {
             document.getElementById('header-account-menu')?.hidePopover?.();
             onAccount?.(event);
