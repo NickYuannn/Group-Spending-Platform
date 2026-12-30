@@ -25,6 +25,14 @@ def main():
         assert text.startswith("---\n") and f"name: {name}" in text and "description:" in text, name
         assert "Trigger:" in text and "Inputs:" in text and "Exit:" in text and "Example:" in text, name
 
+    # Verify external vendored frontend-design skill keeps frontmatter, license, and provenance.
+    fd_dir = ROOT / ".agents" / "skills" / "frontend-design"
+    fd_skill = (fd_dir / "SKILL.md").read_text(encoding="utf-8")
+    assert fd_skill.startswith("---\n") and "name: frontend-design" in fd_skill and "description:" in fd_skill
+    assert (fd_dir / "LICENSE.txt").is_file() and (fd_dir / "LICENSE.txt").stat().st_size > 0
+    fd_upstream = (fd_dir / "UPSTREAM.md").read_text(encoding="utf-8")
+    assert "41bbe19d1a1a7eaab5e7bb9050a417e5c6cffc8f" in fd_upstream
+
     # Demonstrate regression testing fail-before / pass-after loop.
     broken = lambda total: [total // 2, total // 2]
     fixed = lambda total: [total // 2, total - total // 2]

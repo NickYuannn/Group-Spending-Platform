@@ -18,10 +18,12 @@ Read the issue and use `python scripts/route_review.py --paths <files>` (or `--d
 ### Observed discovery status
 - **Gemini / Antigravity CLI (verified 2026-12-23):** Automatically discovered `.agents/skills/*/SKILL.md` metadata (`name`, `description`, absolute path) in `<skills>` without preloading full bodies; bodies are read on demand when invoked.
 - **Codex CLI (unverified in this session):** Automatic discovery was not verified during bootstrap or this session. Keep explicit file reads (`read_file` / shell read) as the verified fallback until Codex progressive disclosure is directly observed.
+- **Kiro (unverified in this session):** Keep `.agents/skills/<name>/SKILL.md` as the single canonical source (no duplicated copies) and read the router-selected skill files explicitly via `AGENTS.md` and `scripts/route_review.py` until native progressive disclosure is directly verified.
 
 ### Skill catalog
 - **Core skills:** `development`, `independent-review`, `regression-testing`, `continuous-improvement`, `merge-reviewed`
 - **Focused domain skills:** `database-migrations`, `auth-security`, `frontend-concurrency`, `financial-invariants`, `environment-troubleshooting`
+- **Selective external design skill:** `frontend-design` (vendored verbatim from `anthropics/skills` at commit `41bbe19d1a1a7eaab5e7bb9050a417e5c6cffc8f`, Apache-2.0; see `.agents/skills/frontend-design/UPSTREAM.md` and `LICENSE.txt`). Loaded selectively for significant visual, layout, or UX changes (`src/client/**/*.css`, `index.html`, `docs/visual-direction.md`, 3+ non-test `src/client/**/*.tsx` files changed together, or explicit `--design`). Existing `docs/visual-direction.md`, accessibility, security, and financial invariants take precedence; do not load it for backend tasks, tests, or minor functional UI fixes.
 
 Skills are instructions, not executable enforcement. Human approval is required to relax policy; skill and workflow changes are reviewed against the **previously approved policy**. Issue #21 established the initial bootstrap policy; issue #29 records the owner's 2026-12-23 standing conditional automatic-merge authorization.
 

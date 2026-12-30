@@ -21,8 +21,71 @@ class RouteReviewTests(unittest.TestCase):
         result = route_review.route_changes(["src/client/PurchaseList.tsx", "src/client/style.css"])
         self.assertEqual(result.level, 2)
         self.assertFalse(result.policy_change)
-        self.assertEqual(result.skills, ["frontend-concurrency", "independent-review"])
+        self.assertEqual(result.skills, ["frontend-concurrency", "frontend-design", "independent-review"])
         self.assertIn("frontend", result.lesson_tags)
+
+    def test_minor_ui_fix_and_backend_do_not_load_frontend_design(self) -> None:
+        minor = route_review.route_changes(["src/client/PurchaseList.tsx"])
+        self.assertEqual(minor.level, 2)
+        self.assertEqual(minor.skills, ["frontend-concurrency", "independent-review"])
+        self.assertNotIn("frontend-design", minor.skills)
+
+        tests_only = route_review.route_changes(["src/client/PurchaseList.test.ts", "e2e/checkout.e2e.ts"])
+        self.assertNotIn("frontend-design", tests_only.skills)
+
+        backend = route_review.route_changes(["src/server/auth.ts", "drizzle/0008_sandbox_ledger.sql", "src/shared/allocation.ts"])
+        self.assertEqual(backend.level, 3)
+        self.assertNotIn("frontend-design", backend.skills)
+
+    def test_significant_visual_and_ux_changes_select_frontend_design(self) -> None:
+        css = route_review.route_changes(["src/client/style.css"])
+        self.assertEqual(css.level, 2)
+        self.assertIn("frontend-design", css.skills)
+
+        nested_css = route_review.route_changes(["src/client/components/panel.css"])
+        self.assertEqual(nested_css.level, 2)
+        self.assertIn("frontend-design", nested_css.skills)
+
+        checkout_css = route_review.route_changes(["src/client/checkoutPanel.css"])
+        self.assertEqual(checkout_css.level, 3)
+        self.assertIn("financial-invariants", checkout_css.skills)
+        self.assertIn("frontend-design", checkout_css.skills)
+
+        html = route_review.route_changes(["index.html"])
+        self.assertEqual(html.level, 2)
+        self.assertIn("frontend-design", html.skills)
+
+        visual_doc = route_review.route_changes(["docs/visual-direction.md"])
+        self.assertEqual(visual_doc.level, 1)
+        self.assertIn("frontend-design", visual_doc.skills)
+
+        multi = route_review.route_changes([
+            "src/client/Groups.tsx",
+            "src/client/PurchaseList.tsx",
+            "src/client/ContextSidebar.tsx",
+        ])
+        self.assertEqual(multi.level, 2)
+        self.assertIn("frontend-design", multi.skills)
+
+        explicit = route_review.route_changes(["src/client/PurchaseList.tsx"], design=True)
+        self.assertEqual(explicit.level, 2)
+        self.assertIn("frontend-design", explicit.skills)
+
+        mixed = route_review.route_changes(["src/server/auth.ts", "src/client/style.css"])
+        self.assertEqual(mixed.level, 3)
+        self.assertIn("auth-security", mixed.skills)
+        self.assertIn("frontend-design", mixed.skills)
+
+    def test_design_cli_flag(self) -> None:
+        script = Path(__file__).resolve().parent / "route_review.py"
+        completed = subprocess.run(
+            [sys.executable, str(script), "--paths", "src/client/PurchaseList.tsx", "--design"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn("Review Risk: Level 2", completed.stdout)
+        self.assertIn("frontend-design", completed.stdout)
 
     def test_critical_auth_money_migration_and_env_rules(self) -> None:
         auth = route_review.route_changes(["src/server/auth.ts"])
