@@ -116,6 +116,40 @@ SEMANTIC_RISK_SKILLS: dict[str, tuple[str, ...]] = {
     "policy": ("continuous-improvement",),
 }
 
+DESIGN_PATTERNS = (
+    "index.html",
+    "docs/visual-direction.md",
+)
+
+MIN_MULTI_COMPONENT_DESIGN_FILES = 3
+
+
+def _is_client_stylesheet(path: str) -> bool:
+    norm = path.lower()
+    return norm.startswith("src/client/") and norm.endswith(".css")
+
+
+def _is_client_ui_source(path: str) -> bool:
+    norm = path.lower()
+    if not norm.startswith("src/client/"):
+        return False
+    if norm.endswith((".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx")):
+        return False
+    return norm.endswith((".tsx", ".jsx"))
+
+
+def _should_load_frontend_design(paths: Sequence[str], *, explicit_design: bool) -> tuple[bool, str | None]:
+    if explicit_design:
+        return True, "explicit --design flag requested frontend-design"
+    for path in paths:
+        if _is_client_stylesheet(path) or _any_match(path, DESIGN_PATTERNS):
+            return True, f"{path} matches significant visual/layout design rule"
+    ui_files = [path for path in paths if _is_client_ui_source(path)]
+    if len(ui_files) >= MIN_MULTI_COMPONENT_DESIGN_FILES:
+        return True, f"{len(ui_files)} client UI component files changed together (significant UX/layout scope)"
+    return False, None
+
+
 LEVEL_LABELS = {
     1: "Level 1 (low-risk docs/cosmetic)",
     2: "Level 2 (standard feature/API/UI)",
@@ -160,6 +194,8 @@ def _any_match(path: str, patterns: Sequence[str]) -> bool:
 def route_changes(
     paths: Iterable[str],
     semantic_risks: Iterable[str] = (),
+    *,
+    design: bool = False,
 ) -> RoutingResult:
     """Classify changed paths into Level 1, 2, or 3 with minimal required skills.
 
@@ -228,6 +264,11 @@ def route_changes(
         level = 3
         reasons.append(f"semantic escalation '{risk}'")
         skills.update(SEMANTIC_RISK_SKILLS[risk])
+
+    load_design, design_reason = _should_load_frontend_design(normalized_paths, explicit_design=design)
+    if load_design and design_reason:
+        skills.add("frontend-design")
+        reasons.append(design_reason)
 
     if policy_change:
         guidance = (
@@ -307,11 +348,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=[],
         help="Escalate for semantic risk (auth, security, authorization, money, ledger, migration, concurrency, policy).",
     )
+    parser.add_argument(
+        "--design",
+        action="store_true",
+        help="Explicitly include the frontend-design skill for intentional single-file visual/layout/UX redesigns without escalating risk level.",
+    )
     parser.add_argument("--json", action="store_true", help="Emit structured JSON output.")
     args = parser.parse_args(argv)
 
     paths = _git_diff_paths(args.diff_range) if args.diff_range else (args.paths or [])
-    result = route_changes(paths, semantic_risks=args.semantic_risk)
+    result = route_changes(paths, semantic_risks=args.semantic_risk, design=args.design)
     if args.json:
         print(json.dumps(asdict(result), indent=2))
     else:
