@@ -67,6 +67,16 @@ export const updateProfileSchema = z.object({
   name: z.string().trim().min(1, 'Display name is required').max(80, 'Display name must be 80 characters or fewer')
     .refine(isDatabaseText, 'Invalid display name'),
 }).strict();
+export const transferOwnershipSchema = z.object({
+  newOwnerId: z.string().min(1).max(128),
+}).strict();
+export const exportAccountDataSchema = z.object({
+  password: z.string().min(1, 'Current password is required').max(1024),
+}).strict();
+export const deleteAccountSchema = z.object({
+  password: z.string().min(1, 'Current password is required').max(1024),
+  confirm: z.literal('DELETE'),
+}).strict();
 
 /** Canonical ordering for symmetric user pairs so uniqueness holds independent of direction. */
 export function canonicalPair(first: string, second: string): [string, string] {

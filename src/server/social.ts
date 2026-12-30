@@ -75,7 +75,7 @@ export function registerSocial(app: FastifyInstance, auth: Auth, pool: Pool, bas
     const input = friendRequestSchema.safeParse(request.body);
     if (!input.success) return reply.code(400).send({ error: 'Enter a valid email address' });
     if (!checkRateLimit(userId)) return reply.code(429).send({ error: 'Too many friend requests. Try again later.' });
-    const target = await pool.query('SELECT id FROM "user" WHERE lower(email) = $1 LIMIT 1', [input.data.email]);
+    const target = await pool.query('SELECT id FROM "user" WHERE lower(email) = $1 AND "deletedAt" IS NULL LIMIT 1', [input.data.email]);
     if (target.rowCount) {
       const targetId = target.rows[0].id as string;
       if (targetId !== userId) {
