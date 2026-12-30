@@ -257,6 +257,21 @@ function buildPreviewLink(baseURL: string, token: string): string {
   return url.toString();
 }
 
+async function canRecoverArchivedGuest(db: Pool | PoolClient, proposalId: string, participantId: string) {
+  const result = await db.query(
+    `SELECT 1 FROM proposal p
+     JOIN proposal_version v ON v."proposalId" = p.id AND v.version = p."currentVersion"
+     JOIN proposal_participant pp ON pp."versionId" = v.id
+     JOIN transaction_participant tp ON tp.id = pp."participantId"
+     WHERE p.id = $1 AND tp.id = $2 AND tp.kind = 'guest' AND tp.status = 'active'
+       AND tp."subjectType" = 'proposal' AND tp."subjectId" = p.id
+       AND EXISTS (SELECT 1 FROM guest_session s WHERE s."participantId" = tp.id
+                   AND s."subjectType" = 'proposal' AND s."subjectId" = p.id)`,
+    [proposalId, participantId],
+  );
+  return result.rowCount === 1;
+}
+
 export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, baseURL: string) {
   const secureCookie = new URL(baseURL).protocol === 'https:';
 
@@ -375,7 +390,7 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
       await client.query('COMMIT');
       const toIso = (v: Date | string | null) => v === null ? null : (v instanceof Date ? v.toISOString() : new Date(v).toISOString());
       return {
-        canInvite: isProposalOpenForGuestInvites(authz.status),
+        canInvite: !authz.groupArchived && isProposalOpenForGuestInvites(authz.status),
         guests: rows.rows.map(r => ({
           participantId: r.participantId,
           displayName: r.displayName,
@@ -539,8 +554,7 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
       const authz = await loadProposalOrganizer(client, params.data.id, userId);
       if (!authz) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       if (!authz.allowed) { await client.query('ROLLBACK'); return reply.code(403).send({ error: 'Only the proposal organizer can manage guest invitations' }); }
-      if (authz.groupArchived) { await client.query('ROLLBACK'); return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR }); }
-      if (!isProposalOpenForGuestInvites(authz.status)) {
+      if (!authz.groupArchived && !isProposalOpenForGuestInvites(authz.status)) {
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Guest invitations cannot be created for a closed or settled proposal' });
       }
@@ -560,6 +574,10 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
         return reply.code(409).send({ error: 'Guest participant cannot receive a recovery invitation in current status' });
       }
 
+      if (authz.groupArchived && !await canRecoverArchivedGuest(client, params.data.id, params.data.participantId)) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
+      }
       await revokeUnredeemedGuestInvitations(client, params.data.participantId, userId);
       await revokeActiveGuestSessions(client, params.data.participantId, 'superseded_by_recovery_invite');
       const invitation = await issueGuestInvitation(client, {
@@ -671,13 +689,14 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
       subjectId: string;
       displayName: string;
       participantStatus: string;
+      purpose: string;
       redeemedAt: Date | string | null;
       revokedAt: Date | string | null;
       expired: boolean;
       expiresAt: Date | string;
     }>(
       `SELECT gi."tokenHash", gi."participantId", gi."subjectType", gi."subjectId",
-              tp."displayName", tp.status AS "participantStatus",
+              tp."displayName", tp.status AS "participantStatus", gi.purpose,
               gi."redeemedAt", gi."revokedAt",
               (gi."expiresAt" <= clock_timestamp()) AS expired,
               gi."expiresAt"
@@ -737,7 +756,10 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
       [row.subjectId],
     );
     if (tx.rowCount !== 1) return reply.code(409).send({ state: 'invalid', error: 'Transaction unavailable.' });
-    if (tx.rows[0].archivedAt !== null) return reply.code(409).send({ state: 'archived', error: GROUP_ARCHIVED_ERROR });
+    if (tx.rows[0].archivedAt !== null &&
+        (row.purpose !== 'recovery' || !await canRecoverArchivedGuest(pool, row.subjectId, row.participantId))) {
+      return reply.code(409).send({ state: 'archived', error: GROUP_ARCHIVED_ERROR });
+    }
     return {
       state: 'valid',
       subjectType: row.subjectType,
@@ -873,11 +895,12 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
         participantId: string;
         subjectType: SubjectType;
         subjectId: string;
+        purpose: string;
         redeemedAt: Date | string | null;
         revokedAt: Date | string | null;
         expired: boolean;
       }>(
-        `SELECT id, "participantId", "subjectType", "subjectId", "redeemedAt", "revokedAt",
+        `SELECT id, "participantId", "subjectType", "subjectId", purpose, "redeemedAt", "revokedAt",
                 ("expiresAt" <= clock_timestamp()) AS expired
          FROM "guest_invitation"
          WHERE id = $1`,
@@ -924,7 +947,9 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Invitation expired' });
       }
-      if (lockedGroup.archivedAt !== null) {
+      if (lockedGroup.archivedAt !== null &&
+          (inv.purpose !== 'recovery' || inv.subjectType !== 'proposal' ||
+            !await canRecoverArchivedGuest(client, inv.subjectId, inv.participantId))) {
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
       }

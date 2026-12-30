@@ -680,8 +680,28 @@ describe('group deletion and archiving (#53)', () => {
     const directInv = await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/direct-invites`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { inviteeId: friend.id } });
     await app.inject({ method: 'DELETE', url: `/api/groups/${grp.id}/direct-invites/${directInv.json().id}`, headers: { cookie: owner.cookie, origin: baseURL } });
 
+    const existingGuest = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/guests`,
+      headers: { cookie: owner.cookie, origin: baseURL }, payload: { displayName: 'Existing participant' } });
+    expect(existingGuest.statusCode).toBe(201);
+    const existingId = existingGuest.json().participant.id as string;
+    const redeemGuest = (token: string) => app.inject({ method: 'POST', url: '/api/guest/redeem', headers: { origin: baseURL }, payload: { token } });
+    expect((await redeemGuest(tokenFrom(existingGuest.json().invitation.link, 'guest'))).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/guests/${existingId}/assign`,
+      headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 1 } })).statusCode).toBe(200);
+
     // Archive the group
     expect((await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/archive`, headers: { cookie: owner.cookie, origin: baseURL } })).statusCode).toBe(200);
+    const recover = (participantId: string) => app.inject({ method: 'POST',
+      url: `/api/proposals/${proposalId}/guests/${participantId}/invitations`, headers: { cookie: owner.cookie, origin: baseURL } });
+    expect((await recover(validGuestInv.json().participant.id)).statusCode).toBe(409);
+    const recovery = await recover(existingId);
+    expect(recovery.statusCode).toBe(201);
+    const recoveryToken = tokenFrom(recovery.json().link, 'guest');
+    expect((await app.inject({ method: 'POST', url: '/api/guest/invite-preview', headers: { origin: baseURL },
+      payload: { token: recoveryToken } })).statusCode).toBe(200);
+    const restoredGuest = await redeemGuest(recoveryToken);
+    expect(restoredGuest.statusCode).toBe(200);
+    expect(restoredGuest.json()).toMatchObject({ participantId: existingId, subjectId: proposalId });
 
     // Non-owner / stranger MUST receive 404 (never 409) on archived group endpoints
     expect((await app.inject({ method: 'POST', url: `/api/groups/${grp.id}/invitations`, headers: { cookie: member.cookie, origin: baseURL } })).statusCode).toBe(404);

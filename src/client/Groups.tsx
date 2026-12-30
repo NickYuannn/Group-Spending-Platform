@@ -568,9 +568,9 @@ export function Groups({ user, onSignOut, signingOut, renderHeader }: {
   async function handleGroupArchived(groupId: string, groupName: string, archivedAt: string) {
     latestGroups.current.invalidate();
     setShowArchived(true);
-    setInviteOpen(false);
     setGroups(current => current.map(entry => entry.id === groupId ? { ...entry, archivedAt } : entry));
     if (selectedId.current === groupId) {
+      setInviteOpen(false);
       setSelected(current => current && current.id === groupId ? { ...current, archivedAt } : current);
     }
     await listGroups().catch(() => {});

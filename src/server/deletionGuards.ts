@@ -1,6 +1,9 @@
 import type { Pool, PoolClient } from 'pg';
 import { deriveObligationState, type ReimbursementEventType } from '../shared/settlement.js';
 
+import { deriveFundingSummary } from '../shared/sandbox.js';
+import { readProposalLedger } from './ledger.js';
+
 type Queryable = Pool | PoolClient;
 
 export const GROUP_ARCHIVED_ERROR = 'This group is archived and cannot accept new activity.';
@@ -31,6 +34,9 @@ export interface GroupDeletionCounts {
   protectedProposals: number;
   protectedReceipts: number;
   outstandingCents: number;
+  sandboxAvailableCents: number;
+  sandboxRemainingCents: number;
+  sandboxPendingRefundCents: number;
   auditEvents: number;
   settlementEvents: number;
 }
@@ -251,13 +257,53 @@ export async function checkReceiptDeletable(
 
 const OBLIGATION_PROPOSAL_STATUSES = [
   'APPROVED',
-  'AWAITING_FUNDING',
-  'READY_FOR_CHECKOUT',
   'CHECKOUT_OPENED',
   'PURCHASE_RECORDED',
   'PURCHASE_REPORTED',
   'EXTERNAL_SETTLEMENT_REPORTED',
 ];
+
+async function computeSandboxBalances(db: Queryable, groupId: string) {
+  const proposals = await db.query<{
+    proposalId: string; versionId: string; version: number; status: string;
+    buyerId: string; totalCents: number; shares: { userId: string; amountCents: number }[];
+    fundingStartedAt: Date | string | null; fundingExpiresAt: Date | string | null;
+    cancelledAt: Date | string | null; expiredAt: Date | string | null;
+  }>(
+    `SELECT p.id AS "proposalId", v.id AS "versionId", v.version, p.status, v."buyerId", v."totalCents",
+            p."fundingStartedAt", p."fundingExpiresAt", p."cancelledAt", p."expiredAt",
+            (SELECT jsonb_agg(jsonb_build_object('userId', pp."userId", 'amountCents', pp."amountCents"))
+             FROM proposal_participant pp WHERE pp."versionId" = v.id) AS shares
+     FROM proposal p JOIN proposal_version v ON v.id = p."fundingVersionId"
+     WHERE p."groupId" = $1 AND p.status IN ('AWAITING_FUNDING', 'READY_FOR_CHECKOUT',
+       'CHECKOUT_OPENED', 'PURCHASE_RECORDED', 'REFUND_PENDING')`,
+    [groupId],
+  );
+  let sandboxAvailableCents = 0;
+  let sandboxRemainingCents = 0;
+  let sandboxPendingRefundCents = 0;
+  for (const proposal of proposals.rows) {
+    const { events, ledgerEntries } = await readProposalLedger(db, proposal.proposalId, proposal.versionId);
+    if (proposal.status === 'REFUND_PENDING') {
+      const currentEvents = new Map(events.map(event => [event.contributionId, event]));
+      for (const event of currentEvents.values()) {
+        if (event.eventType === 'refund_pending') sandboxPendingRefundCents += event.amountCents;
+      }
+      continue;
+    }
+    const summary = deriveFundingSummary({
+      ...proposal,
+      fundingStartedAt: toIsoOrNull(proposal.fundingStartedAt),
+      fundingExpiresAt: toIsoOrNull(proposal.fundingExpiresAt),
+      cancelledAt: toIsoOrNull(proposal.cancelledAt),
+      expiredAt: toIsoOrNull(proposal.expiredAt),
+      events, ledgerEntries,
+    });
+    sandboxAvailableCents += summary.availableCents;
+    sandboxRemainingCents += summary.remainingCents;
+  }
+  return { sandboxAvailableCents, sandboxRemainingCents, sandboxPendingRefundCents };
+}
 
 async function computeOutstandingCents(db: Queryable, groupId: string): Promise<number> {
   let totalOutstanding = 0;
@@ -270,15 +316,15 @@ async function computeOutstandingCents(db: Queryable, groupId: string): Promise<
     versionId: string;
     participantId: string;
     amountCents: number;
-    mode: string | null;
   }>(
-    `SELECT p.id AS "proposalId", v.id AS "versionId", pp."participantId", pp."amountCents"::int AS "amountCents", p.mode
+    `SELECT p.id AS "proposalId", v.id AS "versionId", pp."participantId", pp."amountCents"::int AS "amountCents"
      FROM "proposal" p
      JOIN "proposal_version" v ON v."proposalId" = p.id AND v.version = p."currentVersion"
      JOIN "proposal_participant" pp ON pp."versionId" = v.id
      WHERE p."groupId" = $1
        AND p.status = ANY($2::text[])
-       AND p.status NOT IN ('SETTLED', 'CANCELLED', 'EXPIRED', 'REFUNDED')
+       AND p.mode IS DISTINCT FROM 'sandbox'
+       AND p."fundingVersionId" IS NULL
        AND p."cancelledAt" IS NULL
        AND p."expiredAt" IS NULL
        AND v."totalCents" IS NOT NULL
@@ -477,6 +523,7 @@ export async function evaluateGroupDeletionStatus(
     [groupId],
   );
   const outstandingCents = await computeOutstandingCents(db, groupId);
+  const sandboxBalances = await computeSandboxBalances(db, groupId);
 
   let draftProposals = 0;
   let protectedProposals = 0;
@@ -514,6 +561,7 @@ export async function evaluateGroupDeletionStatus(
     protectedProposals,
     protectedReceipts,
     outstandingCents,
+    ...sandboxBalances,
     auditEvents,
     settlementEvents,
   };

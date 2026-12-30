@@ -203,15 +203,15 @@ export function registerGuestManagement(
     status: string;
     currentVersion: number;
     mode: string | null;
+    groupArchived: boolean;
   } | null> {
     // Unlocked lookup so canonical lock order is always group -> proposal.
     const candidate = await client.query<{ groupId: string }>(
       'SELECT "groupId" FROM "proposal" WHERE id = $1',
       [proposalId],
     );
-    if (candidate.rowCount !== 1 || !await lockGroup(client, candidate.rows[0].groupId, 'FOR SHARE')) {
-      return null;
-    }
+    const group = candidate.rows[0] && await lockGroup(client, candidate.rows[0].groupId, 'FOR SHARE');
+    if (!group) return null;
     const res = await client.query<{
       id: string;
       groupId: string;
@@ -243,6 +243,7 @@ export function registerGuestManagement(
       status: row.status,
       currentVersion: row.currentVersion,
       mode: row.mode,
+      groupArchived: group.archivedAt !== null,
     };
   }
 
@@ -545,7 +546,8 @@ export function registerGuestManagement(
           currentVersion: authz.currentVersion,
           isLocked,
         },
-        canInvite: isProposalOpenForGuestInvites(authz.status),
+        canInvite: !authz.groupArchived && isProposalOpenForGuestInvites(authz.status),
+        groupArchived: authz.groupArchived,
         canManage: !isLocked,
         organizerActionNotice:
           'Organizers may edit guest display names and remove uncommitted guests. Organizers cannot approve, counteroffer, decline, report payments, or act on behalf of a guest.',

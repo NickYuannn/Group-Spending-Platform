@@ -72,7 +72,7 @@ async function createApprovedProposal(
     const res = await app.inject({ method: 'POST', url: `${base}/approve`, headers: p.headers, payload: { expectedVersion: 3 } });
     expect(res.statusCode).toBe(200);
   }
-  return { proposalId, base, participants, buyer: participants[buyerIndex], nonParticipant: includeExtraNonParticipant ? users[shares.length] : null, outsider, draft };
+  return { proposalId, groupId, base, participants, buyer: participants[buyerIndex], nonParticipant: includeExtraNonParticipant ? users[shares.length] : null, outsider, draft };
 }
 
 describe('funding eligibility, cancellation and expiry', () => {
@@ -179,9 +179,18 @@ describe('funding eligibility, cancellation and expiry', () => {
     const f2 = await createApprovedProposal(4, [2000, 8000], 0);
     expect((await app.inject({ method: 'POST', url: `${f2.base}/funding/start`, headers: f2.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `st4-${randomUUID()}` } })).statusCode).toBe(201);
     expect((await app.inject({ method: 'POST', url: `${f2.base}/funding/contributions`, headers: f2.participants[1].headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: `dep4-${randomUUID()}` } })).statusCode).toBe(201);
+    const readGroupBalances = async () => {
+      const response = await app.inject({ url: `/api/groups/${f2.groupId}/deletion-status`, headers: f2.buyer.headers });
+      expect(response.statusCode).toBe(200);
+      return response.json().counts;
+    };
+    expect(await readGroupBalances()).toMatchObject({ outstandingCents: 0, sandboxAvailableCents: 8000,
+      sandboxRemainingCents: 0, sandboxPendingRefundCents: 0 });
     const cnlDelayed = await app.inject({ method: 'POST', url: `${f2.base}/funding/cancel`, headers: f2.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `cnl4-${randomUUID()}`, simulateDelayedRefund: true } });
     expect(cnlDelayed.statusCode).toBe(200);
     expect(cnlDelayed.json()).toMatchObject({ status: 'REFUND_PENDING', checkoutEligible: false });
+    expect(await readGroupBalances()).toMatchObject({ outstandingCents: 0, sandboxAvailableCents: 0,
+      sandboxRemainingCents: 0, sandboxPendingRefundCents: 8000 });
 
     const done = await app.inject({ method: 'POST', url: `${f2.base}/funding/refunds/complete`, headers: f2.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `rf4-${randomUUID()}` } });
     expect(done.statusCode).toBe(200);

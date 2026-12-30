@@ -17,6 +17,9 @@ export type GroupDeletionCounts = {
   protectedProposals: number;
   protectedReceipts: number;
   outstandingCents: number;
+  sandboxAvailableCents: number;
+  sandboxRemainingCents: number;
+  sandboxPendingRefundCents: number;
   auditEvents: number;
   settlementEvents: number;
 };
@@ -258,6 +261,9 @@ export function GroupSettingsPanel({
             <li>{plural(status.counts.auditEvents, 'audit event')} retained</li>
             <li>{plural(status.counts.settlementEvents, 'settlement event')} retained</li>
             <li>Outstanding balance retained: {formatUsd(status.counts.outstandingCents)}</li>
+            {status.counts.sandboxAvailableCents > 0 && <li>Available simulated contributions: {formatUsd(status.counts.sandboxAvailableCents)}</li>}
+            {status.counts.sandboxRemainingCents > 0 && <li>Remaining simulated contributions: {formatUsd(status.counts.sandboxRemainingCents)}</li>}
+            {status.counts.sandboxPendingRefundCents > 0 && <li>Pending simulated refunds: {formatUsd(status.counts.sandboxPendingRefundCents)}</li>}
           </ul>
           <div className="row-actions">
             <button type="button" className="ink-button-small" disabled={busy} onClick={() => void handleArchive()}>
