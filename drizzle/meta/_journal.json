@@ -197,6 +197,13 @@
       "when": 1798600149245,
       "tag": "0027_recurring_templates",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1798601550358,
+      "tag": "0028_proposal_lifecycle",
+      "breakpoints": true
     }
   ]
 }

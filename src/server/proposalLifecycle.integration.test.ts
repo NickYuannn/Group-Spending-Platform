@@ -330,6 +330,14 @@ describe('Proposal lifecycle (delete draft, cancel, archive/restore)', () => {
     });
     expect(activeGuestRedeem.statusCode).toBe(200);
     const activeGuestCookie = String(activeGuestRedeem.headers['set-cookie']).split(';')[0];
+    const assignRes = await app.inject({
+      method: 'POST',
+      url: `/api/proposals/${draft.id}/guests/${activeGuestInv.json().participant.id}/assign`,
+      headers: { cookie: creator.cookie, origin: baseURL },
+      payload: { expectedVersion: submitted.version },
+    });
+    expect(assignRes.statusCode).toBe(200);
+    const assignedVersion = assignRes.json().version as number;
 
     const unusedGuestInv = await app.inject({
       method: 'POST',
@@ -345,7 +353,7 @@ describe('Proposal lifecycle (delete draft, cancel, archive/restore)', () => {
       method: 'POST',
       url: `/api/proposals/${draft.id}/join-requests`,
       headers: { cookie: member.cookie, origin: baseURL },
-      payload: { expectedVersion: submitted.version },
+      payload: { expectedVersion: assignedVersion },
     });
     expect(joinReq.statusCode).toBe(201);
 
@@ -354,7 +362,7 @@ describe('Proposal lifecycle (delete draft, cancel, archive/restore)', () => {
       method: 'POST',
       url: `/api/proposals/${draft.id}/cancel`,
       headers: { cookie: creator.cookie, origin: baseURL },
-      payload: { expectedVersion: submitted.version, reason: 'Found a better price locally' },
+      payload: { expectedVersion: assignedVersion, reason: 'Found a better price locally' },
     });
     expect(cancelRes.statusCode).toBe(200);
     expect(cancelRes.json().status).toBe('CANCELLED');
@@ -365,7 +373,7 @@ describe('Proposal lifecycle (delete draft, cancel, archive/restore)', () => {
       method: 'POST',
       url: `/api/proposals/${draft.id}/cancel`,
       headers: { cookie: owner.cookie, origin: baseURL },
-      payload: { expectedVersion: submitted.version, reason: 'Different reason ignored' },
+      payload: { expectedVersion: assignedVersion, reason: 'Different reason ignored' },
     });
     expect(retryRes.statusCode).toBe(200);
     expect(retryRes.json().cancellationReason).toBe('Found a better price locally');
@@ -397,9 +405,9 @@ describe('Proposal lifecycle (delete draft, cancel, archive/restore)', () => {
 
     const guestApprove = await app.inject({
       method: 'POST',
-      url: '/api/guest/proposal/approve',
+      url: '/api/guest/approve',
       headers: { cookie: activeGuestCookie, origin: baseURL },
-      payload: { expectedVersion: submitted.version },
+      payload: { expectedVersion: assignedVersion },
     });
     expect(guestApprove.statusCode).toBe(409);
 
@@ -416,7 +424,7 @@ describe('Proposal lifecycle (delete draft, cancel, archive/restore)', () => {
       method: 'POST',
       url: `/api/proposals/${draft.id}/approve`,
       headers: { cookie: owner.cookie, origin: baseURL },
-      payload: { expectedVersion: submitted.version },
+      payload: { expectedVersion: assignedVersion },
     });
     expect(newApprove.statusCode).toBe(409);
 
@@ -424,7 +432,7 @@ describe('Proposal lifecycle (delete draft, cancel, archive/restore)', () => {
       method: 'POST',
       url: `/api/proposals/${draft.id}/join-requests`,
       headers: { cookie: member.cookie, origin: baseURL },
-      payload: { expectedVersion: submitted.version },
+      payload: { expectedVersion: assignedVersion },
     });
     expect(newJoin.statusCode).toBe(409);
 
@@ -479,7 +487,7 @@ describe('Proposal lifecycle (delete draft, cancel, archive/restore)', () => {
       headers: { cookie: owner.cookie, origin: baseURL },
       payload: { expectedVersion: sbVer, idempotencyKey: randomUUID() },
     });
-    expect(startFunding.statusCode).toBe(200);
+    expect(startFunding.statusCode).toBe(201);
 
     const cancelFunded = await app.inject({
       method: 'POST',
@@ -515,7 +523,7 @@ describe('Proposal lifecycle (delete draft, cancel, archive/restore)', () => {
         idempotencyKey: randomUUID(),
       },
     });
-    expect(confirmCo.statusCode).toBe(200);
+    expect(confirmCo.statusCode).toBe(201);
 
     const cancelPurchased = await app.inject({
       method: 'POST',
