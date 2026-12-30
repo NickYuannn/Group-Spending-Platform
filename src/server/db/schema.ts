@@ -799,6 +799,57 @@ export const purchaseEarlyAck = pgTable('purchase_early_ack', {
   check('purchase_early_ack_reason_chk', sql`${table.reason} IS NULL OR char_length(${table.reason}) <= 300`),
 ]);
 
+export const recurringTemplate = pgTable('recurring_template', {
+  id: text('id').primaryKey(),
+  groupId: text('groupId').notNull().references(() => group.id, { onDelete: 'cascade' }),
+  createdBy: text('createdBy').notNull().references(() => user.id),
+  currentVersion: integer('currentVersion').notNull().default(1),
+  state: text('state').notNull().default('pending'),
+  firstActivatedAt: timestamp('firstActivatedAt', { withTimezone: true }),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  index('recurring_template_group_idx').on(table.groupId),
+  check('recurring_template_current_version_chk', sql`${table.currentVersion} > 0`),
+  check('recurring_template_state_chk', sql`${table.state} IN ('pending', 'active', 'paused', 'ended')`),
+  check('recurring_template_activation_chk', sql`${table.state} <> 'active' OR ${table.firstActivatedAt} IS NOT NULL`),
+]);
+
+export const recurringRevision = pgTable('recurring_revision', {
+  templateId: text('templateId').notNull().references(() => recurringTemplate.id, { onDelete: 'cascade' }),
+  version: integer('version').notNull(),
+  payerId: text('payerId').notNull().references(() => user.id),
+  currency: text('currency').notNull().default('USD'),
+  terms: jsonb('terms').notNull(),
+  enrollment: jsonb('enrollment').notNull(),
+  payoutSnapshot: jsonb('payoutSnapshot'),
+  createdBy: text('createdBy').notNull().references(() => user.id),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  primaryKey({ columns: [table.templateId, table.version] }),
+  check('recurring_revision_version_chk', sql`${table.version} > 0`),
+  check('recurring_revision_currency_chk', sql`${table.currency} = 'USD'`),
+  check('recurring_revision_terms_chk', sql`jsonb_typeof(${table.terms}) = 'object'`),
+  check('recurring_revision_enrollment_chk', sql`jsonb_typeof(${table.enrollment}) = 'object'`),
+  check('recurring_revision_payout_chk', sql`${table.payoutSnapshot} IS NULL OR jsonb_typeof(${table.payoutSnapshot}) = 'object'`),
+]);
+
+export const recurringConsent = pgTable('recurring_consent', {
+  seq: bigint('seq', { mode: 'bigint' }).generatedAlwaysAsIdentity().primaryKey(),
+  templateId: text('templateId').notNull(),
+  version: integer('version').notNull(),
+  participantKey: text('participantKey').notNull(),
+  action: text('action').notNull(),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+}, table => [
+  foreignKey({
+    name: 'recurring_consent_revision_fk',
+    columns: [table.templateId, table.version],
+    foreignColumns: [recurringRevision.templateId, recurringRevision.version],
+  }).onDelete('cascade'),
+  index('recurring_consent_lookup_idx').on(table.templateId, table.version, table.participantKey, table.seq),
+  check('recurring_consent_action_chk', sql`${table.action} IN ('accept', 'decline', 'withdraw')`),
+]);
+
 export const notificationPreference = pgTable('notification_preference', {
   userId: text('userId').primaryKey().references(() => user.id, { onDelete: 'cascade' }),
   paymentActivityEnabled: boolean('paymentActivityEnabled').notNull().default(true),

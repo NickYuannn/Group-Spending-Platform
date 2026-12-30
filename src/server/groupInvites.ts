@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { idParamsSchema } from '../shared/contracts.js';
 import {
   GROUP_GUEST_SESSION_COOKIE_NAME,
@@ -85,7 +85,7 @@ function buildGroupGuestLink(baseURL: string, token: string): string {
 }
 
 export async function getAuthenticatedGroupGuest(
-  pool: Pool,
+  pool: Pool | PoolClient,
   request: FastifyRequest,
 ): Promise<GroupGuestSessionContext | null> {
   const cookies = parseCookieHeader(request.headers.cookie);

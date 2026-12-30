@@ -190,6 +190,13 @@
       "when": 1798580033862,
       "tag": "0026_group_archiving",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1798600149245,
+      "tag": "0027_recurring_templates",
+      "breakpoints": true
     }
   ]
 }

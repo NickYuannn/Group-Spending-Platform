@@ -16,6 +16,7 @@ import { SplitChart, type SplitDatum } from './SplitChart.js';
 import { ProductPageLink } from './ProductPageLink.js';
 import { GuestInvitesPanel } from './GuestInvitesPanel.js';
 import { ReceiptExpensesPanel } from './ReceiptExpensesPanel.js';
+import { RecurringTemplates } from './RecurringTemplates.js';
 
 export {
   allocateByBasisPoints,
@@ -356,6 +357,7 @@ export function Purchases({
       </section>
     )}
 
+    {!viewKey && active && <RecurringTemplates key={`recurring-${groupId}`} groupId={groupId} members={members} userId={userId} />}
     {!viewKey && import.meta.env.VITE_RECEIPT_PILOT === 'true' && <ReceiptExpensesPanel key={groupId}
       groupId={groupId} members={members} userId={userId} active={active}
       historyId={historyTarget?.kind === 'receipt' ? historyTarget.id : null} onHistoryOpened={onHistoryOpened} />}

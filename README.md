@@ -110,6 +110,14 @@ In a selected group, use **Purchases** to create and edit a draft, choose partic
 
 For manual verification, create four accounts in separate browser profiles, invite the other three to a group, and create and submit a proposal. Have one person counteroffer, revise the total allocation and select a buyer, then have all four approve the revised version. Refresh each view to see the latest status. This is also exercised by `npm run test:e2e`, which launches local API and Vite servers on ports 3019 and 5179. If DATABASE_URL is unset, it uses Docker to start a disposable PostgreSQL 17 container, applies migrations, and removes the container at exit. If DATABASE_URL is set, it must point to a migrated disposable test database. Install the Playwright Chromium browser with `npx playwright install chromium` before the first run. To run one spec, use `npm run test:e2e -- e2e/checkout.e2e.ts`. The test uses separate browser contexts at a mobile viewport and respects the sign-up rate limit.
 
+## Recurring expense agreements
+
+Open **Recurring expenses** in a group to record a monthly agreement. Choose the billing day from 1 through 28, an IANA time zone, the payer and participants, and a start date. Fixed amounts support equal or custom shares. Variable amounts use equal shares. A cap defines the highest amount approved in advance. A variable agreement without a cap requires approval for each month's amount.
+
+Every participant, including the payer, accepts the same revision. Each person can decline or withdraw. To restart a paused agreement or change its terms, save a new revision and collect fresh consent. A departed member's earlier approval does not carry over when they rejoin. A change to the saved payout destination requires new consent. The designated payer can use a saved payout destination or arrange reimbursement privately. An approved group guest can open their private group invitation and review agreements assigned to their scoped session.
+
+An agreement authorizes generating expenses under its terms. It creates no expense instance, payment link, or transfer by itself. Monthly generation uses the separate recurring expense flow.
+
 ## Personal history
 
 Open **Account** and use **Personal history** to find your purchases and receipt expenses. Filter by group, activity type, status or inclusive dates, or search for an item, merchant or current group name. Your share is displayed separately from the full group total. A proposed share becomes agreed after your approval or receipt confirmation. The latest visible reimbursement action is displayed as recorded by the participants. Demo offers, sandbox activity and user-reported activity are labeled separately.
