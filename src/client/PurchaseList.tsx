@@ -217,6 +217,7 @@ export function PurchaseList({
                           <h6 id={titleId} className="proposal-card-title">{title}</h6>
                           <div className="proposal-card-badges">
                             <ProposalStatus status={p.status} />
+                            {p.archivedAt && <span className="pill pill-draft">Archived</span>}
                             {entry.contextLabel && (
                               <span
                                 className={

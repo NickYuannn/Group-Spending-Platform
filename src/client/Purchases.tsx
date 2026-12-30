@@ -39,7 +39,17 @@ type JoinRequest = {
   current: boolean;
 };
 type JoinNotice = { id: string; proposalId: string; title: string; body: string };
-type Detail = { proposal: PurchaseListItem & { groupOwnerId?: string; createdBy?: string }; versions: Version[]; joinRequests: JoinRequest[]; alreadyLinkedAsGuest?: boolean };
+type Detail = {
+  proposal: PurchaseListItem & {
+    groupOwnerId?: string;
+    createdBy?: string;
+    fundingVersionId?: string | null;
+    mode?: 'sandbox' | 'pilot' | null;
+  };
+  versions: Version[];
+  joinRequests: JoinRequest[];
+  alreadyLinkedAsGuest?: boolean;
+};
 export const PROPOSAL_NOTIFICATIONS_ID = 'proposal-notifications';
 export type PurchaseListSnapshot = { groupId: string; items: PurchaseListItem[]; loading: boolean; error: string; joinNoticeCount: number };
 export type PendingOffer = {
@@ -102,6 +112,8 @@ export function Purchases({
   const [stagedOffer, setStagedOffer] = useState<PendingOffer | null>(null);
   const [formKey, setFormKey] = useState('new');
   const [showHistory, setShowHistory] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<'delete' | 'cancel' | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
   const indexRef = useRef<HTMLDivElement>(null);
   const viewHeading = useRef<HTMLHeadingElement>(null);
   const returnCard = useRef<string | null>(null);
@@ -113,6 +125,8 @@ export function Purchases({
   function clearDetail() {
     selection.current = null;
     setDetail(null);
+    setConfirmAction(null);
+    setCancelReason('');
     setError('');
   }
 
@@ -239,9 +253,43 @@ export function Purchases({
     setEditBase(null);
     setStagedOffer(null);
     setShowHistory(false);
+    setConfirmAction(null);
+    setCancelReason('');
     selection.current = id;
     returnCard.current = id;
     await loadDetail(id);
+  }
+  async function deleteDraft() {
+    if (!detail || !version) return;
+    await action(async () => {
+      await request(`/api/proposals/${detail.proposal.id}`, json('DELETE', { expectedVersion: version.version }));
+      returnToList.current = true;
+      clearDetail();
+      await refresh();
+    });
+  }
+  async function cancelProposal() {
+    if (!detail || !version) return;
+    const trimmed = cancelReason.trim();
+    await action(async () => {
+      await request(
+        `/api/proposals/${detail.proposal.id}/cancel`,
+        json('POST', { expectedVersion: version.version, ...(trimmed ? { reason: trimmed } : {}) }),
+      );
+      setConfirmAction(null);
+      setCancelReason('');
+      await refresh(detail.proposal.id);
+    });
+  }
+  async function toggleArchiveProposal(archive: boolean) {
+    if (!detail || !version) return;
+    await action(async () => {
+      await request(
+        `/api/proposals/${detail.proposal.id}/${archive ? 'archive' : 'unarchive'}`,
+        json('POST', { expectedVersion: version.version }),
+      );
+      await refresh(detail.proposal.id);
+    });
   }
 
   const openHistoryPurchase = useEffectEvent((id: string) => {
@@ -394,6 +442,7 @@ export function Purchases({
         <header className="proposal-overview space-y-3">
           <div className="proposal-card-badges proposal-status-eyebrow">
             <ProposalStatus status={detail.proposal.status} />
+            {detail.proposal.archivedAt && <span className="pill pill-draft">Archived</span>}
             {list.find(proposal => proposal.id === detail.proposal.id)?.isSimulated && <span className="sandbox-badge">Simulation</span>}
           </div>
           <div className="proposal-product-heading">
@@ -407,6 +456,9 @@ export function Purchases({
           <p className="split-stats">{'Budget: $' + dollars(version.budgetCents)}</p>
           {version.requirements && <p className="split-requirements">{version.requirements}</p>}
           <p className="split-buyer">Buyer: {members.find(m => m.id === version.buyerId)?.name ?? 'Not selected'}</p>
+          {detail.proposal.status === 'CANCELLED' && detail.proposal.cancellationReason && (
+            <p className="prompt-muted">Cancellation reason: {detail.proposal.cancellationReason}</p>
+          )}
         </header>
 
         {!proposalLocked && !detail.alreadyLinkedAsGuest && ['NEGOTIATING', 'APPROVED'].includes(detail.proposal.status) && (
@@ -594,7 +646,9 @@ export function Purchases({
           {proposalLocked ? (
             <p className="prompt-muted">
               {['CANCELLED', 'EXPIRED', 'REFUNDED'].includes(detail.proposal.status)
-                ? 'This proposal is closed after simulated funding.'
+                ? (detail.proposal.fundingVersionId
+                  ? 'This proposal is closed after simulated funding.'
+                  : 'This proposal is closed and no longer accepts approvals or edits.')
                 : isFundingLockedStatus(detail.proposal.status)
                   ? 'Cancel or refund simulated funding before changing this proposal.'
                   : 'Checkout and settlement use this approved version.'}
@@ -648,6 +702,93 @@ export function Purchases({
                     </li>
                   ))}
                 </ul>
+              )}
+            </div>
+          )}
+
+          {(detail.proposal.groupOwnerId === userId || detail.proposal.createdBy === userId) && (
+            <div className="proposal-lifecycle-controls space-y-3 pt-2">
+              {detail.proposal.status === 'DRAFT' && (
+                confirmAction === 'delete' ? (
+                  <div className="space-y-2" role="region" aria-label="Confirm draft deletion">
+                    <p className="prompt-muted">
+                      Permanently delete this draft? All draft versions, guest invitations, and preview links will be removed. This cannot be undone.
+                    </p>
+                    <div className="row-actions">
+                      <button type="button" className="danger-button" disabled={busy} onClick={() => void deleteDraft()}>
+                        Confirm delete draft
+                      </button>
+                      <button type="button" className="ghost-button" disabled={busy} onClick={() => setConfirmAction(null)}>
+                        Keep draft
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="row-actions">
+                    <button type="button" className="danger-button" disabled={busy} onClick={() => setConfirmAction('delete')}>
+                      Delete draft
+                    </button>
+                  </div>
+                )
+              )}
+
+              {['NEGOTIATING', 'APPROVED'].includes(detail.proposal.status) && !detail.proposal.fundingVersionId && (
+                confirmAction === 'cancel' ? (
+                  <form
+                    className="space-y-3"
+                    aria-label="Confirm proposal cancellation"
+                    onSubmit={event => { event.preventDefault(); void cancelProposal(); }}
+                  >
+                    <p className="prompt-muted">
+                      Cancel this proposal? Pending join requests and unused guest invitations will be closed, while existing history remains preserved.
+                    </p>
+                    <label className="block space-y-1">
+                      <span className="prompt-label">Cancellation reason (optional)</span>
+                      <input
+                        name="cancellationReason"
+                        maxLength={500}
+                        value={cancelReason}
+                        onChange={event => setCancelReason(event.target.value)}
+                        placeholder="Why is this proposal being cancelled?"
+                      />
+                    </label>
+                    <div className="row-actions">
+                      <button type="submit" className="danger-button" disabled={busy}>
+                        Confirm cancel proposal
+                      </button>
+                      <button type="button" className="ghost-button" disabled={busy} onClick={() => { setConfirmAction(null); setCancelReason(''); }}>
+                        Keep proposal
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="row-actions">
+                    <button type="button" className="danger-button" disabled={busy} onClick={() => setConfirmAction('cancel')}>
+                      Cancel proposal
+                    </button>
+                  </div>
+                )
+              )}
+
+              {['SETTLED', 'CANCELLED', 'EXPIRED', 'REFUNDED', 'PURCHASE_RECORDED', 'PURCHASE_REPORTED', 'EXTERNAL_SETTLEMENT_REPORTED'].includes(detail.proposal.status) && (
+                <div className="space-y-2">
+                  <div className="row-actions">
+                    {detail.proposal.archivedAt ? (
+                      <button type="button" className="ghost-button" disabled={busy} onClick={() => void toggleArchiveProposal(false)}>
+                        Restore proposal
+                      </button>
+                    ) : (
+                      <button type="button" className="ghost-button" disabled={busy} onClick={() => void toggleArchiveProposal(true)}>
+                        Archive proposal
+                      </button>
+                    )}
+                  </div>
+                  <p className="prompt-muted">
+                    {detail.proposal.archivedAt
+                      ? 'This proposal is archived. Restore it to show it in the active dashboard again.'
+                      : 'Archiving hides settled or closed proposals from the active list without changing financial history. Outstanding obligations stay visible.'}
+                  </p>
+                </div>
               )}
             </div>
           )}

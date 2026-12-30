@@ -15,7 +15,8 @@ export type DashboardFilter =
   | 'ready_to_purchase'
   | 'purchased_unsettled'
   | 'completed'
-  | 'cancelled';
+  | 'cancelled'
+  | 'archived';
 
 export type DashboardSort =
   | 'action_recent'
@@ -55,6 +56,11 @@ export type PurchaseDashboardItem = {
   externalReportedCents?: number;
   yourExternalReportedCents?: number;
   sandboxSettledCents?: number;
+  archivedAt?: string | null;
+  archivedBy?: string | null;
+  cancelledAt?: string | null;
+  cancelledBy?: string | null;
+  cancellationReason?: string | null;
 };
 
 export type DashboardSectionDef = {
@@ -113,6 +119,7 @@ export const DASHBOARD_FILTERS: readonly { id: DashboardFilter; label: string }[
   { id: 'purchased_unsettled', label: 'Unsettled' },
   { id: 'completed', label: 'Completed' },
   { id: 'cancelled', label: 'Cancelled' },
+  { id: 'archived', label: 'Archived' },
 ];
 
 export const DASHBOARD_SORTS: readonly { id: DashboardSort; label: string }[] = [
@@ -141,6 +148,7 @@ export type ClassifiedDashboardItem<T extends PurchaseDashboardItem = PurchaseDa
   outstandingCents: number | null;
   yourRemainingToReportCents: number | null;
   awaitingPayment: boolean;
+  hasOutstandingObligation: boolean;
 };
 
 export type DashboardSectionGroup<T extends PurchaseDashboardItem = PurchaseDashboardItem> = {
@@ -362,6 +370,11 @@ export function classifyDashboardItem<T extends PurchaseDashboardItem>(
       && (outstandingCents === null || outstandingCents > 0)
     );
 
+  const hasOutstandingObligation =
+    awaitingPayment
+    || section === 'purchased_unsettled'
+    || section === 'needs_attention';
+
   return {
     item,
     kind,
@@ -374,6 +387,7 @@ export function classifyDashboardItem<T extends PurchaseDashboardItem>(
     outstandingCents,
     yourRemainingToReportCents,
     awaitingPayment,
+    hasOutstandingObligation,
   };
 }
 
@@ -381,6 +395,12 @@ export function matchesDashboardFilter<T extends PurchaseDashboardItem>(
   entry: ClassifiedDashboardItem<T>,
   filter: DashboardFilter,
 ): boolean {
+  if (filter === 'archived') {
+    return Boolean(entry.item.archivedAt);
+  }
+  if (entry.item.archivedAt && !entry.hasOutstandingObligation) {
+    return false;
+  }
   switch (filter) {
     case 'all':
       return true;
@@ -395,15 +415,21 @@ export function countDashboardFilters<T extends PurchaseDashboardItem>(
   entries: readonly ClassifiedDashboardItem<T>[],
 ): Record<DashboardFilter, number> {
   const counts: Record<DashboardFilter, number> = {
-    all: entries.length,
+    all: 0,
     needs_attention: 0,
     awaiting_payment: 0,
     ready_to_purchase: 0,
     purchased_unsettled: 0,
     completed: 0,
     cancelled: 0,
+    archived: 0,
   };
   for (const entry of entries) {
+    if (entry.item.archivedAt) {
+      counts.archived += 1;
+      if (!entry.hasOutstandingObligation) continue;
+    }
+    counts.all += 1;
     if (entry.section !== 'in_progress') {
       counts[entry.section] += 1;
     }

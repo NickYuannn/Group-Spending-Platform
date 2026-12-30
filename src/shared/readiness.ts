@@ -21,6 +21,7 @@ export const NOTIFICATION_TYPES = [
   'proposal_join_accepted',
   'proposal_join_rejected',
   'proposal_join_stale',
+  'proposal_cancelled',
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 export const notificationTypeSchema = z.enum(NOTIFICATION_TYPES);
