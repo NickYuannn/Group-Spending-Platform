@@ -46,11 +46,12 @@ function readHistoryTarget(): { groupId: string; id: string; kind: 'purchase' | 
     : null;
 }
 
-export function Groups({ user, onSignOut, signingOut, onUserUpdated, renderHeader }: {
+export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDeleted, renderHeader }: {
   user: AccountUser;
   onSignOut: () => void;
   signingOut: boolean;
   onUserUpdated?: (updated: AccountUser) => void;
+  onAccountDeleted?: () => void;
   renderHeader: (
     navigation: ReactNode,
     demoCatalog: boolean,
@@ -834,6 +835,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, renderHeade
             onUserUpdated?.(updated);
             if (selected) void select(selected, false);
           }}
+          onAccountDeleted={onAccountDeleted}
         />
       </section>
 

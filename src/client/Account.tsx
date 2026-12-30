@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { createLatestOnly } from './latest.js';
 import { AccountSettingsPanel } from './AccountSettingsPanel.js';
+import { AccountDataPanel } from './AccountDataPanel.js';
 import { formatDollars } from './OfferSummary.js';
 import { PayoutMethodsPanel } from './PayoutMethodsPanel.js';
 import { PersonalHistory } from './PersonalHistory.js';
@@ -48,6 +49,7 @@ export function Account({
   onSignOut,
   onNavigate,
   onUserUpdated,
+  onAccountDeleted,
 }: {
   user: AccountUser;
   groups: readonly { id: string; name: string }[];
@@ -56,6 +58,7 @@ export function Account({
   onSignOut: () => void;
   onNavigate: (event: MouseEvent<HTMLAnchorElement>, page: AccountDestination) => void;
   onUserUpdated?: (updated: AccountUser) => void;
+  onAccountDeleted?: () => void;
 }) {
   const initial = Array.from(user.name.trim())[0]?.toLocaleUpperCase() ?? '';
   const [convertedItems, setConvertedItems] = useState<ConvertedActivityItem[]>([]);
@@ -179,6 +182,8 @@ export function Account({
       </div>
 
       <AccountSettingsPanel user={user} onUserUpdated={onUserUpdated} />
+
+      <AccountDataPanel userId={user.id} active={active} onAccountDeleted={onAccountDeleted} />
     </section>
   );
 }

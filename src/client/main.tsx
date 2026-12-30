@@ -156,7 +156,7 @@ function App() {
   }
 
   return <div className="app-shell">
-    {user ? <Groups key={user.id} user={user} onSignOut={signOut} signingOut={busy} onUserUpdated={setUser} renderHeader={renderHeader} /> : <>
+    {user ? <Groups key={user.id} user={user} onSignOut={signOut} signingOut={busy} onUserUpdated={setUser} onAccountDeleted={() => { setUser(null); window.history.replaceState(null, '', '/'); }} renderHeader={renderHeader} /> : <>
       {renderHeader()}
       <main className="welcome">
         {loading ? <p className="loading-message">Checking your session...</p> : <>
