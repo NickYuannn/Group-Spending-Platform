@@ -2515,3 +2515,145 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+/* Group-wide read-only net balances (#113) */
+.net-balances-panel {
+  min-width: 0;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.net-balances-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+.net-balances-caption {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+}
+.net-balances-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+}
+.net-balances-refresh {
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+}
+.net-balances-notice {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.net-member-list,
+.net-suggestion-list,
+.net-obligation-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.net-member-card,
+.net-suggestion-card,
+.net-obligation-row {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  display: grid;
+  gap: 8px;
+}
+.net-member-top,
+.net-suggestion-head,
+.net-obligation-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.net-obligation-top {
+  justify-content: flex-start;
+}
+.net-obligation-date {
+  margin-left: auto;
+  font-size: 12px;
+}
+.net-member-net {
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.net-amount-positive { color: var(--approved); }
+.net-amount-negative { color: var(--danger); }
+.net-amount-zero { color: var(--muted); }
+.net-member-metrics,
+.net-suggestion-breakdown {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 6px 12px;
+  min-width: 0;
+}
+.net-member-metrics div,
+.net-suggestion-breakdown div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.net-member-metrics dt,
+.net-suggestion-breakdown dt {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.net-member-metrics dd,
+.net-suggestion-breakdown dd {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.net-suggestion-residual {
+  grid-column: 1 / -1;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+.net-suggestion-meta,
+.net-obligation-flow {
+  margin: 0;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.net-obligations-details {
+  min-width: 0;
+}
+.net-obligations-summary {
+  cursor: pointer;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.net-obligations-details[open] .net-obligations-summary {
+  margin-bottom: 10px;
+}
