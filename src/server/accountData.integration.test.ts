@@ -213,4 +213,35 @@ describe('account deletion and personal data export (#82)', () => {
     await app.inject({ method: 'POST', url: '/api/friends/request', headers: { cookie: carol.cookie, origin: baseURL }, payload: { email: alice.email } });
     expect((await pool.query('SELECT 1 FROM "friendship" WHERE "addresseeId" = $1', [alice.id])).rowCount).toBe(0);
   });
+
+  it('prevents concurrent ownership transfer to a user being deleted', async () => {
+    const [bob, target] = await Promise.all([48, 49].map(signup));
+    const grpRes = await app.inject({ method: 'POST', url: '/api/groups', headers: { cookie: bob.cookie, origin: baseURL }, payload: { name: 'Race Group' } });
+    const groupId = grpRes.json().id as string;
+    await pool.query('INSERT INTO "membership" ("groupId", "userId") VALUES ($1, $2)', [groupId, target.id]);
+
+    // Simulate concurrent account deletion holding FOR UPDATE on target user.
+    const blocker = await pool.connect();
+    try {
+      await blocker.query('BEGIN');
+      await blocker.query('SELECT id FROM "user" WHERE id = $1 FOR UPDATE', [target.id]);
+      const transferPromise = app.inject({
+        method: 'POST',
+        url: `/api/groups/${groupId}/transfer-ownership`,
+        headers: { cookie: bob.cookie, origin: baseURL },
+        payload: { newOwnerId: target.id },
+      });
+      await new Promise(resolve => setTimeout(resolve, 150));
+      await blocker.query('DELETE FROM "membership" WHERE "userId" = $1', [target.id]);
+      await blocker.query('UPDATE "user" SET name = \'Deleted user\', email = $2, "deletedAt" = clock_timestamp() WHERE id = $1', [target.id, `deleted+${target.id}@deleted.invalid`]);
+      await blocker.query('COMMIT');
+
+      const transferRes = await transferPromise;
+      expect(transferRes.statusCode).toBe(400);
+      const ownerRow = await pool.query<{ ownerId: string }>('SELECT "ownerId" FROM "group" WHERE id = $1', [groupId]);
+      expect(ownerRow.rows[0]?.ownerId).toBe(bob.id);
+    } finally {
+      blocker.release();
+    }
+  });
 });

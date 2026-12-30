@@ -70,7 +70,8 @@ export function AccountDataPanel({
       setTransferTargets(prev => {
         const next = { ...prev };
         for (const blocker of result.data.blockers) {
-          if (!next[blocker.groupId] && blocker.members[0]) {
+          const validCurrent = blocker.members.some(member => member.id === next[blocker.groupId]);
+          if (!validCurrent && blocker.members[0]) {
             next[blocker.groupId] = blocker.members[0].id;
           }
         }

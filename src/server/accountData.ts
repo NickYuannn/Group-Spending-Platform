@@ -85,11 +85,16 @@ export function registerAccountData(app: FastifyInstance, auth: Auth, pool: Pool
         await client.query('ROLLBACK');
         return reply.code(400).send({ error: 'Choose a different group member as the new owner' });
       }
+      const targetUser = await client.query(
+        'SELECT id FROM "user" WHERE id = $1 AND "deletedAt" IS NULL FOR SHARE',
+        [input.data.newOwnerId],
+      );
+      if (!targetUser.rowCount) {
+        await client.query('ROLLBACK');
+        return reply.code(400).send({ error: 'New owner must be an active member of this group' });
+      }
       const targetMember = await client.query(
-        `SELECT m."userId"
-         FROM "membership" m
-         JOIN "user" u ON u.id = m."userId"
-         WHERE m."groupId" = $1 AND m."userId" = $2 AND u."deletedAt" IS NULL`,
+        'SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2 FOR SHARE',
         [params.data.id, input.data.newOwnerId],
       );
       if (!targetMember.rowCount) {
@@ -480,12 +485,19 @@ export function registerAccountData(app: FastifyInstance, auth: Auth, pool: Pool
             'UPDATE "private_group_invite" SET "revokedAt" = COALESCE("revokedAt", clock_timestamp()) WHERE "groupId" = $1 AND "createdBy" = $2',
             [grp.id, userId],
           );
+          await client.query(
+            `UPDATE "transaction_preview_link" tpl
+             SET "revokedAt" = COALESCE(tpl."revokedAt", clock_timestamp())
+             WHERE tpl."createdBy" = $2
+               AND tpl."subjectType" = 'proposal'
+               AND EXISTS (SELECT 1 FROM "proposal" p WHERE p.id = tpl."subjectId" AND p."groupId" = $1)`,
+            [grp.id, userId],
+          );
           continue;
         }
         const status = await evaluateGroupDeletionStatus(client, grp.id);
         if (status?.canDelete) {
           await deleteEligibleGroupContents(client, grp.id);
-          await client.query('DELETE FROM "group" WHERE id = $1', [grp.id]);
         } else {
           await client.query(
             'UPDATE "group" SET "archivedAt" = COALESCE("archivedAt", clock_timestamp()) WHERE id = $1',
