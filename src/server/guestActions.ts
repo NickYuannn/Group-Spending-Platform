@@ -295,7 +295,7 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
         approved: approvedIds.has(r.participantId),
       })),
       permissions: {
-        canApprove: canDecide && p.buyerId !== null && (remainingUnallocatedCents ?? 0) === 0,
+        canApprove: canDecide && p.buyerId !== null && totalCents !== null && remainingUnallocatedCents === 0,
         canRespond: canDecide,
         canClaimRemaining: canDecide && totalCents !== null && (remainingUnallocatedCents ?? 0) > 0,
         canReportExternal,
@@ -618,9 +618,17 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
           await client.query('ROLLBACK');
           return reply.code(409).send({ error: 'Buyer required' });
         }
-        if (action === 'approve' && remaining > 0) {
+        if (action === 'approve' && totalCents === null) {
           await client.query('ROLLBACK');
-          return reply.code(409).send({ error: 'Assign the remaining unallocated balance before approving' });
+          return reply.code(409).send({ error: 'Total required before approving' });
+        }
+        if (action === 'approve' && remaining !== 0) {
+          await client.query('ROLLBACK');
+          return reply.code(409).send({
+            error: remaining > 0
+              ? 'Assign the remaining unallocated balance before approving'
+              : 'Reduce overallocated shares to match the total before approving',
+          });
         }
 
         const decision = 'type' in input.data ? input.data.type : 'approve';
@@ -639,7 +647,7 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
            WHERE pp."versionId" = $1 AND d."participantId" IS NULL LIMIT 1`,
           [curVer.id],
         );
-        const status = (pending.rowCount || remaining > 0) ? 'NEGOTIATING' : 'APPROVED';
+        const status = (pending.rowCount || totalCents === null || remaining !== 0) ? 'NEGOTIATING' : 'APPROVED';
         await client.query('UPDATE "proposal" SET status = $2 WHERE id = $1', [prop.id, status]);
 
         await recordAuditEvent(client, {

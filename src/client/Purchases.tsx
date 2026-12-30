@@ -223,7 +223,7 @@ export function Purchases({
       const ids = form.getAll('participant').map(String);
       const totalCents = cents(form.get('total'), true);
       const mode = form.get('mode');
-      const allocation = totalCents === null ? undefined : mode === 'custom' ? { mode, shares: ids.map(id => ({ userId: id, amountCents: cents(form.get(`share-${id}`)) })) } : { mode: 'equal' };
+      const allocation = totalCents === null ? undefined : mode === 'custom' ? { mode, shares: ids.map(id => ({ userId: id, amountCents: cents(form.get(`share-${id}`)) ?? 0 })) } : { mode: 'equal' };
       const rawUrl = String(form.get('url') ?? '').trim() || null;
       const body = {
         item: String(form.get('item') ?? ''),
@@ -485,6 +485,13 @@ export function Purchases({
         <div className="proposal-section split-legend-section">
           <p className="prompt-label">Split breakdown</p>
           <SplitChart totalCents={version.totalCents} items={chartItems} unallocatedCents={version.unallocatedCents ?? 0} />
+          {(version.unallocatedCents ?? 0) < 0 && (
+            <div className="overallocated-banner" role="alert">
+              <p className="prompt-muted">
+                <strong>${dollars(-(version.unallocatedCents ?? 0))} overallocated</strong> — suggested shares exceed the total. Revise shares to match the total before approving.
+              </p>
+            </div>
+          )}
           {(version.unallocatedCents ?? 0) > 0 && (
             <div className="unallocated-banner space-y-2">
               <p className="prompt-muted" role="status">
@@ -667,7 +674,7 @@ export function Purchases({
                 <button className="ghost-button" disabled={busy} onClick={() => setEditBase(detail)}>{detail.proposal.status === 'DRAFT' ? 'Edit draft' : 'Revise proposal'}</button>
                 {detail.proposal.status === 'DRAFT' && <button className="ink-button-small" disabled={busy} onClick={() => mutate('submit', {})}>Submit</button>}
                 {detail.proposal.status !== 'DRAFT' && version.participantIds.includes(userId) && <>
-                  <button className="ink-button-small" disabled={busy || !version.buyerId || (version.unallocatedCents ?? 0) > 0} onClick={() => mutate('approve', {})}>Approve this version and buyer</button>
+                  <button className="ink-button-small" disabled={busy || !version.buyerId || (version.unallocatedCents ?? 0) !== 0} onClick={() => mutate('approve', {})}>Approve this version and buyer</button>
                   <button className="ghost-button" disabled={busy} onClick={() => mutate('respond', { type: 'decline' })}>Decline</button>
                 </>}
               </div>

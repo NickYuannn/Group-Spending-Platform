@@ -574,4 +574,72 @@ describe('guest negotiation, approval, claim and external payment reporting (#93
     expect((await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/approve`, headers: { cookie: member.cookie, origin: baseURL }, payload: { expectedVersion: 6 } })).json().status).toBe('NEGOTIATING');
     expect((await app.inject({ method: 'POST', url: '/api/guest/approve', headers: { cookie: guestCookie, origin: baseURL }, payload: { expectedVersion: 6 } })).json().status).toBe('APPROVED');
   }, 20000);
+
+  it('blocks guest approval when a current version is under- or over-allocated (#159)', async () => {
+    const owner = await signup(30);
+    const groupRes = await app.inject({ method: 'POST', url: '/api/groups', headers: { cookie: owner.cookie, origin: baseURL }, payload: { name: 'Guest incomplete' } });
+    const groupId = groupRes.json().id as string;
+    const created = await app.inject({
+      method: 'POST',
+      url: `/api/groups/${groupId}/proposals`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: {
+        item: 'Cooler',
+        budgetCents: 25000,
+        requirements: '',
+        productUrl: 'https://merchant.example/cooler',
+        totalCents: 20000,
+        participantIds: [owner.id],
+      },
+    });
+    const proposalId = created.json().id as string;
+    await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/submit`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { expectedVersion: 1 } });
+    await app.inject({
+      method: 'PUT',
+      url: `/api/proposals/${proposalId}/revision`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: {
+        expectedVersion: 2,
+        item: 'Cooler',
+        budgetCents: 25000,
+        requirements: '',
+        productUrl: 'https://merchant.example/cooler',
+        totalCents: 20000,
+        participantIds: [owner.id],
+        buyerId: owner.id,
+        allocation: { mode: 'equal' },
+      },
+    });
+    const slot = await app.inject({ method: 'POST', url: `/api/proposals/${proposalId}/guests`, headers: { cookie: owner.cookie, origin: baseURL }, payload: { displayName: 'Jordan' } });
+    expect(slot.statusCode).toBe(201);
+    const guestPid = slot.json().participant.id as string;
+    const guestRedeem = await app.inject({ method: 'POST', url: '/api/guest/redeem', headers: { origin: baseURL }, payload: { token: tokenFromLink(slot.json().invitation.link) } });
+    const guestCookie = guestCookiePair(guestRedeem.headers);
+    const assign = await app.inject({
+      method: 'POST',
+      url: `/api/proposals/${proposalId}/guests/${guestPid}/assign`,
+      headers: { cookie: owner.cookie, origin: baseURL },
+      payload: { expectedVersion: 3 },
+    });
+    expect(assign.statusCode).toBe(200);
+    const v4Id = (await pool.query<{ id: string }>('SELECT id FROM "proposal_version" WHERE "proposalId" = $1 AND version = 4', [proposalId])).rows[0].id;
+
+    // Under-allocated state ($180 of $200): guest cannot approve and canApprove is false.
+    await pool.query('UPDATE "proposal_version" SET "allocationMode" = \'custom\' WHERE id = $1', [v4Id]);
+    await pool.query('UPDATE "proposal_participant" SET "amountCents" = 9000 WHERE "versionId" = $1', [v4Id]);
+    const viewUnder = await app.inject({ method: 'GET', url: '/api/guest/proposal', headers: { cookie: guestCookie } });
+    expect(viewUnder.json().unallocatedCents).toBe(2000);
+    expect(viewUnder.json().permissions.canApprove).toBe(false);
+    const approveUnder = await app.inject({ method: 'POST', url: '/api/guest/approve', headers: { cookie: guestCookie, origin: baseURL }, payload: { expectedVersion: 4 } });
+    expect(approveUnder.statusCode).toBe(409);
+
+    // Over-allocated state ($210 of $200): guest cannot approve and canApprove is false.
+    await pool.query('UPDATE "proposal_participant" SET "amountCents" = 10500 WHERE "versionId" = $1', [v4Id]);
+    const viewOver = await app.inject({ method: 'GET', url: '/api/guest/proposal', headers: { cookie: guestCookie } });
+    expect(viewOver.json().unallocatedCents).toBe(-1000);
+    expect(viewOver.json().permissions.canApprove).toBe(false);
+    const approveOver = await app.inject({ method: 'POST', url: '/api/guest/approve', headers: { cookie: guestCookie, origin: baseURL }, payload: { expectedVersion: 4 } });
+    expect(approveOver.statusCode).toBe(409);
+    expect(approveOver.json().error).toMatch(/overallocated/i);
+  }, 20000);
 });

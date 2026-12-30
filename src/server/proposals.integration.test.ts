@@ -101,7 +101,7 @@ describe('purchase proposals', () => {
     expect((await app.inject({ method: 'POST', url: `${url}/respond`, headers: { cookie: outsider.cookie }, payload: { expectedVersion: 2, type: 'decline' } })).statusCode).toBe(404);
     const revision = { ...draft, expectedVersion: 2, buyerId: owner.id, allocation: { mode: 'custom', shares: [{ userId: owner.id, amountCents: 75 }, { userId: member.id, amountCents: 25 }] } };
     expect((await app.inject({ method: 'PUT', url: `${url}/revision`, headers, payload: { ...revision, buyerId: outsider.id } })).statusCode).toBe(400);
-    expect((await app.inject({ method: 'PUT', url: `${url}/revision`, headers, payload: { ...revision, allocation: { mode: 'custom', shares: [{ userId: owner.id, amountCents: 50 }, { userId: member.id, amountCents: 25 }] } } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'PUT', url: `${url}/revision`, headers, payload: { ...revision, allocation: { mode: 'custom', shares: [{ userId: owner.id, amountCents: -1 }, { userId: member.id, amountCents: 101 }] } } })).statusCode).toBe(400);
     const revise = () => app.inject({ method: 'PUT', url: `${url}/revision`, headers, payload: revision });
     expect((await Promise.all([revise(), revise()])).map(r => r.statusCode).sort()).toEqual([200, 409]);
     expect((await app.inject({ method: 'POST', url: `${url}/approve`, headers, payload: { expectedVersion: 2 } })).statusCode).toBe(409);
@@ -338,7 +338,7 @@ describe('purchase proposals', () => {
     const shares = [{ userId: member.id, amountCents: 99 }, { userId: owner.id, amountCents: 1 }];
     const draft = { item: 'Item', budgetCents: 200, requirements: '', productUrl: 'https://merchant.example/item', totalCents: 100, participantIds: [owner.id, member.id], allocation: { mode: 'custom', shares } };
     const createUrl = `/api/groups/${groupId}/proposals`;
-    for (const badShares of [shares.slice(0, 1), [{ userId: owner.id, amountCents: -1 }, { userId: member.id, amountCents: 101 }], [{ userId: owner.id, amountCents: 0 }, { userId: member.id, amountCents: 99 }]]) {
+    for (const badShares of [shares.slice(0, 1), [{ userId: owner.id, amountCents: -1 }, { userId: member.id, amountCents: 101 }], [{ userId: owner.id, amountCents: 50 }, { userId: owner.id, amountCents: 50 }]]) {
       expect((await app.inject({ method: 'POST', url: createUrl, headers, payload: { ...draft, allocation: { mode: 'custom', shares: badShares } } })).statusCode).toBe(400);
     }
     const created = await app.inject({ method: 'POST', url: createUrl, headers, payload: draft });
@@ -351,7 +351,7 @@ describe('purchase proposals', () => {
     expect(await listFor(member.cookie)).toMatchObject([{ currentVersion: 1, yourShareCents: 99 }]);
     const equal = { ...draft, totalCents: 101, allocation: { mode: 'equal' }, expectedVersion: 1 };
     expect((await app.inject({ method: 'PUT', url: `${url}/draft`, headers, payload: equal })).statusCode).toBe(200);
-    const invalidEdit = { ...draft, totalCents: 101, expectedVersion: 2 };
+    const invalidEdit = { ...draft, totalCents: 101, participantIds: [owner.id], expectedVersion: 2 };
     expect((await app.inject({ method: 'PUT', url: `${url}/draft`, headers, payload: invalidEdit })).statusCode).toBe(400);
     expect((await app.inject({ method: 'PUT', url: `${url}/draft`, headers, payload: { ...draft, expectedVersion: 2 } })).statusCode).toBe(200);
     expect((await app.inject({ method: 'POST', url: `${url}/submit`, headers, payload: { expectedVersion: 3 } })).statusCode).toBe(200);
@@ -528,5 +528,145 @@ describe('purchase proposals', () => {
     expect((await app.inject({ method: 'POST', url: `${url}/approve`, headers: memberHeaders, payload: { expectedVersion: 6 } })).statusCode).toBe(200);
     const approved = (await app.inject({ method: 'GET', url, headers: ownerHeaders })).json();
     expect(approved.proposal.status).toBe('APPROVED');
+  });
+
+  it('allows under- and over-allocated custom proposals during negotiation while blocking approval, checkout, and balance leakage (#159)', async () => {
+    const [owner, member] = await Promise.all([20, 21].map(signup));
+    const ownerHeaders = { cookie: owner.cookie, origin: baseURL };
+    const memberHeaders = { cookie: member.cookie, origin: baseURL };
+    const group = await app.inject({ method: 'POST', url: '/api/groups', headers: ownerHeaders, payload: { name: 'Incomplete splits' } });
+    const groupId = group.json().id as string;
+    await pool.query('INSERT INTO "membership" ("groupId", "userId") VALUES ($1, $2)', [groupId, member.id]);
+
+    const base = {
+      item: 'Camp stove',
+      budgetCents: 25000,
+      requirements: '2-burner',
+      productUrl: 'https://merchant.example/stove',
+      totalCents: 20000,
+      participantIds: [owner.id, member.id],
+    };
+
+    // Create $200 custom draft with $180 allocated ($20 remaining)
+    const created = await app.inject({
+      method: 'POST',
+      url: `/api/groups/${groupId}/proposals`,
+      headers: ownerHeaders,
+      payload: {
+        ...base,
+        allocation: { mode: 'custom', shares: [{ userId: owner.id, amountCents: 10000 }, { userId: member.id, amountCents: 8000 }] },
+      },
+    });
+    expect(created.statusCode).toBe(201);
+    const proposalId = created.json().id as string;
+    const url = `/api/proposals/${proposalId}`;
+
+    // Edit draft -> still incomplete, then submit -> NEGOTIATING (no 500)
+    const edited = await app.inject({
+      method: 'PUT',
+      url: `${url}/draft`,
+      headers: ownerHeaders,
+      payload: {
+        ...base,
+        expectedVersion: 1,
+        allocation: { mode: 'custom', shares: [{ userId: owner.id, amountCents: 10000 }, { userId: member.id, amountCents: 8000 }] },
+      },
+    });
+    expect(edited.statusCode).toBe(200);
+    const submitted = await app.inject({ method: 'POST', url: `${url}/submit`, headers: ownerHeaders, payload: { expectedVersion: 2 } });
+    expect(submitted.statusCode).toBe(200);
+    expect(submitted.json()).toMatchObject({ version: 3, status: 'NEGOTIATING' });
+
+    // Revise to $180 allocated with buyer set -> still blocked from approval and net balances
+    const revUnder = await app.inject({
+      method: 'PUT',
+      url: `${url}/revision`,
+      headers: ownerHeaders,
+      payload: {
+        ...base,
+        expectedVersion: 3,
+        buyerId: owner.id,
+        allocation: { mode: 'custom', shares: [{ userId: owner.id, amountCents: 10000 }, { userId: member.id, amountCents: 8000 }] },
+      },
+    });
+    expect(revUnder.statusCode).toBe(200);
+    const detailUnder = (await app.inject({ method: 'GET', url, headers: ownerHeaders })).json();
+    expect(detailUnder.versions[3].unallocatedCents).toBe(2000);
+    const approveUnder = await app.inject({ method: 'POST', url: `${url}/approve`, headers: ownerHeaders, payload: { expectedVersion: 4 } });
+    expect(approveUnder.statusCode).toBe(409);
+    expect(approveUnder.json().error).toMatch(/remaining unallocated/i);
+    const checkoutUnder = await app.inject({
+      method: 'POST',
+      url: `${url}/checkout/open`,
+      headers: ownerHeaders,
+      payload: { mode: 'pilot', expectedVersion: 4, idempotencyKey: `co-under-${randomUUID()}` },
+    });
+    expect(checkoutUnder.statusCode).toBe(409);
+
+    // Revise to $210 allocated ($10 overallocated) -> allowed in negotiation, blocked from approval & balances
+    const revOver = await app.inject({
+      method: 'PUT',
+      url: `${url}/revision`,
+      headers: ownerHeaders,
+      payload: {
+        ...base,
+        expectedVersion: 4,
+        buyerId: owner.id,
+        allocation: { mode: 'custom', shares: [{ userId: owner.id, amountCents: 11000 }, { userId: member.id, amountCents: 10000 }] },
+      },
+    });
+    expect(revOver.statusCode).toBe(200);
+    const detailOver = (await app.inject({ method: 'GET', url, headers: ownerHeaders })).json();
+    expect(detailOver.versions[4].unallocatedCents).toBe(-1000);
+    const approveOver = await app.inject({ method: 'POST', url: `${url}/approve`, headers: ownerHeaders, payload: { expectedVersion: 5 } });
+    expect(approveOver.statusCode).toBe(409);
+    expect(approveOver.json().error).toMatch(/overallocated/i);
+
+    // Counteroffer still works while overallocated, and proposal does not leak into net balances
+    expect((await app.inject({ method: 'POST', url: `${url}/respond`, headers: memberHeaders, payload: { expectedVersion: 5, type: 'counteroffer', amountCents: 9000 } })).statusCode).toBe(200);
+    const balances = await app.inject({ method: 'GET', url: `/api/groups/${groupId}/net-balances`, headers: ownerHeaders });
+    expect(balances.statusCode).toBe(200);
+    expect(balances.json().obligations).toEqual([]);
+
+    // Revise to exact $200 -> unanimous approval locks to APPROVED, then checkout opens cleanly
+    const revExact = await app.inject({
+      method: 'PUT',
+      url: `${url}/revision`,
+      headers: ownerHeaders,
+      payload: {
+        ...base,
+        expectedVersion: 5,
+        buyerId: owner.id,
+        allocation: { mode: 'custom', shares: [{ userId: owner.id, amountCents: 11000 }, { userId: member.id, amountCents: 9000 }] },
+      },
+    });
+    expect(revExact.statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: `${url}/approve`, headers: ownerHeaders, payload: { expectedVersion: 6 } })).json().status).toBe('NEGOTIATING');
+    expect((await app.inject({ method: 'POST', url: `${url}/approve`, headers: memberHeaders, payload: { expectedVersion: 6 } })).json().status).toBe('APPROVED');
+    expect((await app.inject({
+      method: 'POST',
+      url: `${url}/checkout/open`,
+      headers: ownerHeaders,
+      payload: { mode: 'pilot', expectedVersion: 6, idempotencyKey: `co-exact-${randomUUID()}` },
+    })).statusCode).toBe(200);
+
+    // Verify large custom suggestions summing past INT4_MAX do not overflow GET /api/proposals/:id
+    const hugeDraft = await app.inject({
+      method: 'POST',
+      url: `/api/groups/${groupId}/proposals`,
+      headers: ownerHeaders,
+      payload: {
+        ...base,
+        totalCents: 20000,
+        allocation: {
+          mode: 'custom',
+          shares: [{ userId: owner.id, amountCents: 2147483647 }, { userId: member.id, amountCents: 2147483647 }],
+        },
+      },
+    });
+    expect(hugeDraft.statusCode).toBe(201);
+    const hugeDetail = await app.inject({ method: 'GET', url: `/api/proposals/${hugeDraft.json().id}`, headers: ownerHeaders });
+    expect(hugeDetail.statusCode).toBe(200);
+    expect(hugeDetail.json().versions[0].unallocatedCents).toBe(20000 - 2147483647 * 2);
   });
 });

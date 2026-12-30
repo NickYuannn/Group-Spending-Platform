@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { allocate, allocatePartial, MAX_CENTS, unallocatedCents } from './allocation.js';
-import { editProposalSchema, proposalDraftSchema } from './contracts.js';
+import { allocate, allocateNegotiation, allocatePartial, MAX_CENTS, unallocatedCents } from './allocation.js';
+import { editProposalSchema, proposalDraftSchema, reviseProposalSchema } from './contracts.js';
 
 describe('integer-cent allocation', () => {
   it('assigns remainders in ascending participant ID order regardless of input order', () => {
@@ -46,13 +46,23 @@ describe('integer-cent allocation', () => {
   });
 });
 
-it('validates allocation on both create and edit contracts', () => {
-  const draft = { item: 'Item', budgetCents: 100, requirements: '', productUrl: null, totalCents: 100, participantIds: ['a'] };
-  for (const schema of [proposalDraftSchema, editProposalSchema]) {
-    const input = { ...draft, ...(schema === editProposalSchema ? { expectedVersion: 1 } : {}) };
-    expect(schema.safeParse(input).success).toBe(true);
-    expect(schema.safeParse({ ...input, allocation: { mode: 'custom', shares: [{ userId: 'a', amountCents: 99 }] } }).success).toBe(false);
-    expect(schema.safeParse({ ...input, totalCents: null, allocation: { mode: 'equal' } }).success).toBe(false);
+it('allows under- and over-allocated custom suggestions on proposal contracts while rejecting invalid terms', () => {
+  const draft = { item: 'Item', budgetCents: 100, requirements: '', productUrl: 'https://merchant.example/item', totalCents: 100, participantIds: ['a'] };
+  for (const schema of [proposalDraftSchema, editProposalSchema, reviseProposalSchema]) {
+    const input = {
+      ...draft,
+      ...(schema === editProposalSchema || schema === reviseProposalSchema ? { expectedVersion: 1 } : {}),
+      ...(schema === reviseProposalSchema ? { buyerId: 'a' } : {}),
+    };
+    if (schema !== reviseProposalSchema) {
+      expect(schema.safeParse(input).success).toBe(true);
+      expect(schema.safeParse({ ...input, totalCents: null, allocation: { mode: 'equal' } }).success).toBe(false);
+    }
+    expect(schema.safeParse({ ...input, allocation: { mode: 'custom', shares: [{ userId: 'a', amountCents: 99 }] } }).success).toBe(true);
+    expect(schema.safeParse({ ...input, allocation: { mode: 'custom', shares: [{ userId: 'a', amountCents: 110 }] } }).success).toBe(true);
+    expect(schema.safeParse({ ...input, allocation: { mode: 'custom', shares: [{ userId: 'a', amountCents: -1 }] } }).success).toBe(false);
+    expect(schema.safeParse({ ...input, allocation: { mode: 'custom', shares: [{ userId: 'b', amountCents: 100 }] } }).success).toBe(false);
+    expect(schema.safeParse({ ...input, allocation: { mode: 'custom', shares: [{ userId: 'a', amountCents: MAX_CENTS + 1 }] } }).success).toBe(false);
   }
 });
 
@@ -72,6 +82,38 @@ describe('partial negotiation allocation', () => {
     expect(() => allocatePartial(10000, ['a', 'b'], {
       mode: 'custom',
       shares: [{ userId: 'a', amountCents: 5000 }],
+    })).toThrow();
+  });
+
+  it('allows both under- and over-allocation in allocateNegotiation with safe bounds', () => {
+    const under = allocateNegotiation(20000, ['b', 'a'], {
+      mode: 'custom',
+      shares: [{ userId: 'a', amountCents: 10000 }, { userId: 'b', amountCents: 8000 }],
+    });
+    expect(under).toEqual({
+      shares: [{ userId: 'a', amountCents: 10000 }, { userId: 'b', amountCents: 8000 }],
+      unallocatedCents: 2000,
+    });
+    const over = allocateNegotiation(20000, ['b', 'a'], {
+      mode: 'custom',
+      shares: [{ userId: 'a', amountCents: 11000 }, { userId: 'b', amountCents: 10000 }],
+    });
+    expect(over).toEqual({
+      shares: [{ userId: 'a', amountCents: 11000 }, { userId: 'b', amountCents: 10000 }],
+      unallocatedCents: -1000,
+    });
+    const maxOver = allocateNegotiation(100, ['a', 'b'], {
+      mode: 'custom',
+      shares: [{ userId: 'a', amountCents: MAX_CENTS }, { userId: 'b', amountCents: MAX_CENTS }],
+    });
+    expect(maxOver.unallocatedCents).toBe(100 - MAX_CENTS * 2);
+    expect(() => allocateNegotiation(100, ['a', 'b'], {
+      mode: 'custom',
+      shares: [{ userId: 'a', amountCents: -1 }, { userId: 'b', amountCents: 101 }],
+    })).toThrow();
+    expect(() => allocateNegotiation(100, ['a', 'b'], {
+      mode: 'custom',
+      shares: [{ userId: 'a', amountCents: 50 }],
     })).toThrow();
   });
 });

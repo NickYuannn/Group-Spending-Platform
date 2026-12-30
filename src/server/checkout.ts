@@ -183,6 +183,24 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
     return res.rowCount === 1 ? res.rows[0] : null;
   }
 
+  async function hasExactVersionAllocation(
+    client: PoolClient,
+    versionId: string,
+    totalCents: number | null,
+    buyerId: string | null,
+  ): Promise<boolean> {
+    if (totalCents === null || !buyerId) return false;
+    const res = await client.query<{ participantId: string; userId: string | null; amountCents: number | null }>(
+      'SELECT "participantId", "userId", "amountCents" FROM "proposal_participant" WHERE "versionId" = $1',
+      [versionId],
+    );
+    if (res.rows.length === 0) return false;
+    if (!res.rows.some(r => r.userId === buyerId)) return false;
+    if (res.rows.some(r => r.amountCents === null || r.amountCents < 0)) return false;
+    const sum = res.rows.reduce((acc, r) => acc + Number(r.amountCents), 0);
+    return Number.isSafeInteger(sum) && sum === totalCents;
+  }
+
   async function isSandboxCheckoutEligible(
     client: PoolClient,
     proposal: ProposalRow,
@@ -438,6 +456,10 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Pilot checkout can only open from an APPROVED proposal without active sandbox funding' });
       }
+      if (!await hasExactVersionAllocation(client, version.id, version.totalCents, version.buyerId)) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Proposal shares must exactly match the current total before opening checkout' });
+      }
       const updated = await client.query<ProposalRow>(
         `UPDATE "proposal"
          SET mode = 'pilot', status = 'CHECKOUT_OPENED', "checkoutOpenedAt" = clock_timestamp()
@@ -567,6 +589,10 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         if (proposal.status !== 'CHECKOUT_OPENED' || proposal.mode !== 'pilot') {
           await client.query('ROLLBACK');
           return reply.code(409).send({ error: 'Pilot purchase confirmation requires CHECKOUT_OPENED status in pilot mode' });
+        }
+        if (!await hasExactVersionAllocation(client, version.id, version.totalCents, version.buyerId)) {
+          await client.query('ROLLBACK');
+          return reply.code(409).send({ error: 'Proposal shares must exactly match the current total before recording a purchase' });
         }
       }
 
