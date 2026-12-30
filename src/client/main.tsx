@@ -84,13 +84,34 @@ function App() {
   }
 
   function renderHeader(navigation?: React.ReactNode, demoCatalog?: boolean, onHome?: React.MouseEventHandler<HTMLAnchorElement>, onAccount?: React.MouseEventHandler<HTMLAnchorElement>) {
+    const initial = Array.from(user?.name.trim() ?? '')[0]?.toLocaleUpperCase() ?? '';
     return <header className={user ? 'site-header workspace-header' : 'site-header'}>
       <a className="brand" href="/" onClick={onHome} aria-label="Buy together home">buy together<span className="brand-dot" aria-hidden="true">.</span></a>
       {navigation}
       {user && <div className="header-account">
         {demoCatalog && <span className="demo-mode-badge" title="No real money or merchant orders occur in demo mode">Demo mode</span>}
-        <a className="account-chip" href="/account" title={user.email} onClick={onAccount}>{user.name}</a>
-        <button className="header-button" disabled={busy} onClick={signOut}>Sign out</button>
+        <div className="header-profile-control">
+          <a className="account-chip" href="/account" title={user.email} onClick={onAccount}>
+            <span className="member-avatar header-avatar" aria-hidden="true">{initial}</span>
+            <span className="account-chip-name">{user.name}</span>
+          </a>
+          <button type="button" className="account-menu-trigger" aria-label="Account menu" aria-haspopup="menu" popoverTarget="header-account-menu">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m4 6 4 4 4-4" />
+            </svg>
+          </button>
+        </div>
+        <div id="header-account-menu" className="header-account-menu" popover="auto" role="menu" aria-label="Account menu">
+          <p className="header-account-email" role="presentation">{user.email}</p>
+          <a className="header-menu-item" role="menuitem" href="/account" onClick={event => {
+            document.getElementById('header-account-menu')?.hidePopover?.();
+            onAccount?.(event);
+          }}>Account</a>
+          <button type="button" className="header-menu-item header-menu-signout" role="menuitem" disabled={busy} onClick={() => {
+            document.getElementById('header-account-menu')?.hidePopover?.();
+            void signOut();
+          }}>Sign out</button>
+        </div>
       </div>}
     </header>;
   }

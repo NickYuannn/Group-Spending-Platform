@@ -18,7 +18,7 @@ test('organizer creates guest and preview links; signed-out guest joins on mobil
     await organizer.getByLabel('Email').fill(randomEmail());
     await organizer.getByLabel('Password').fill('correct-horse-battery-staple');
     await organizer.getByRole('button', { name: 'Create account' }).click();
-    await expect(organizer.getByRole('button', { name: 'Sign out' })).toBeVisible();
+    await expect(organizer.getByRole('button', { name: 'Account menu' })).toBeVisible();
 
     await organizer.getByRole('button', { name: 'New group', exact: true }).click();
     await organizer.getByLabel('Group name').fill('Weekend Crew');

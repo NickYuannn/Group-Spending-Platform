@@ -231,9 +231,14 @@ export function DiscoverContextSidebar({
   userId,
   selectedOffer,
   recentOffers,
+  proposals = [],
+  proposalsLoading = false,
+  proposalsError = '',
   onSelectRecent,
   onClearSelection,
   onProposeOffer,
+  onOpenGroup,
+  onRetry,
 }: {
   demoDiscovery?: boolean;
   selectedGroup: { id: string; name: string } | null;
@@ -242,9 +247,14 @@ export function DiscoverContextSidebar({
   userId: string;
   selectedOffer: SelectedOfferDraft | null;
   recentOffers: readonly SelectedOfferDraft[];
+  proposals?: readonly PurchaseDashboardItem[];
+  proposalsLoading?: boolean;
+  proposalsError?: string;
   onSelectRecent: (offer: SelectedOfferDraft) => void;
   onClearSelection: () => void;
   onProposeOffer: (offer: SelectedOfferDraft) => void;
+  onOpenGroup?: () => void;
+  onRetry?: () => void;
 }) {
   const offer = selectedOffer?.preview ?? null;
   const demo = offer ? isDemoOffer(offer) : false;
@@ -254,11 +264,21 @@ export function DiscoverContextSidebar({
   const estimate = offer
     ? computeEstimatedEqualShare(offer, effectiveMemberIds, userId)
     : null;
+  const activePlans = proposals.filter(item =>
+    !item.archivedAt && !['CANCELLED', 'EXPIRED', 'REFUNDED', 'SETTLED'].includes(item.status));
+  const pendingSplitsCount = activePlans.filter(item => item.status === 'NEGOTIATING').length;
+  const knownTotalPlans = activePlans.filter(
+    (item): item is PurchaseDashboardItem & { totalCents: number } =>
+      typeof item.totalCents === 'number' && Number.isSafeInteger(item.totalCents),
+  );
+  const rawSpendCents = knownTotalPlans.reduce((sum, item) => sum + item.totalCents, 0);
+  const hasKnownSpend = knownTotalPlans.length > 0 && Number.isSafeInteger(rawSpendCents);
+  const unknownSpendCount = activePlans.length - knownTotalPlans.length;
 
   return (
     <ContextSidebar
       label="Discover context"
-      heading={offer ? 'Selected offer' : demoDiscovery ? 'Shopping context' : 'Purchase context'}
+      heading={offer ? 'Selected offer' : demoDiscovery ? 'Shopping context' : 'Group snapshot'}
       testId="discover"
     >
       {demoDiscovery && <p className="context-disclaimer">
@@ -267,28 +287,76 @@ export function DiscoverContextSidebar({
           : 'Synthetic catalog · estimated prices only. Recheck before approving.'}
       </p>}
 
-      <section className="context-section" aria-label="Target group">
-        <h3 className="context-section-title">Target group</h3>
-        {selectedGroup ? (
-          <div className="context-group-line">
-            <span className="context-strong">{selectedGroup.name}</span>
-            <span className="context-meta">
-              {memberCount > 0 ? `${memberCount} ${memberCount === 1 ? 'member' : 'members'}` : 'Loading members…'}
-            </span>
-          </div>
-        ) : (
-          <div className="context-empty">
-            <p>No group selected yet.</p>
-            <button
-              type="button"
-              className="ghost-button context-compact-button"
-              popoverTarget="create-group-menu"
-            >
-              Create a group
-            </button>
-          </div>
-        )}
-      </section>
+      {(demoDiscovery || offer || !selectedGroup) && (
+        <section className="context-section" aria-label="Target group">
+          <h3 className="context-section-title">Target group</h3>
+          {selectedGroup ? (
+            <div className="context-group-line">
+              <span className="context-strong">{selectedGroup.name}</span>
+              <span className="context-meta">
+                {memberCount > 0 ? `${memberCount} ${memberCount === 1 ? 'member' : 'members'}` : 'Loading members…'}
+              </span>
+            </div>
+          ) : (
+            <div className="context-empty">
+              <p>No group selected yet.</p>
+              <button
+                type="button"
+                className="ghost-button context-compact-button"
+                popoverTarget="create-group-menu"
+              >
+                Create a group
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+
+      {!demoDiscovery && !offer && selectedGroup && (
+        <section className="context-section" aria-label="Group snapshot">
+          {proposalsError ? (
+            <div className="context-error" role="alert">
+              <p>{proposalsError}</p>
+              {onRetry && (
+                <button type="button" className="ghost-button context-compact-button" onClick={onRetry}>
+                  Try again
+                </button>
+              )}
+            </div>
+          ) : proposalsLoading ? (
+            <p className="context-empty" role="status">Loading snapshot…</p>
+          ) : (
+            <>
+              <dl className="context-kv">
+                <div>
+                  <dt>Active plans</dt>
+                  <dd className="context-num">{activePlans.length}</dd>
+                </div>
+                <div>
+                  <dt>Pending splits</dt>
+                  <dd className="context-num">{pendingSplitsCount}</dd>
+                </div>
+                <div>
+                  <dt>Estimated spend</dt>
+                  <dd className="context-num">{hasKnownSpend ? `$${formatDollars(rawSpendCents)}` : '—'}</dd>
+                </div>
+              </dl>
+              {hasKnownSpend && unknownSpendCount > 0 && (
+                <p className="context-note">
+                  Excludes {unknownSpendCount} {unknownSpendCount === 1 ? 'plan' : 'plans'} without an estimate.
+                </p>
+              )}
+              {onOpenGroup && (
+                <div className="context-actions">
+                  <button type="button" className="ghost-button context-compact-button" onClick={onOpenGroup}>
+                    Open group
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      )}
 
       {offer && selectedOffer ? (
         <section className="context-section" aria-label="Offer estimate">

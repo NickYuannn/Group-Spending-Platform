@@ -57,6 +57,7 @@ export type PendingOffer = {
   offer?: SelectedOfferDraft;
   startWithImport?: boolean;
   requirements?: string;
+  returnTo?: 'discover';
 };
 
 const dollars = formatDollars;
@@ -78,10 +79,12 @@ export function Purchases({
   groupId,
   groupName,
   active,
+  preloadList = false,
   members,
   userId,
   pendingOffer,
   onPendingOfferConsumed,
+  onReturnFromNewProposal,
   onListChange,
   listRetry = 0,
   historyTarget,
@@ -90,10 +93,12 @@ export function Purchases({
   groupId: string;
   groupName?: string;
   active: boolean;
+  preloadList?: boolean;
   members: Member[];
   userId: string;
   pendingOffer?: PendingOffer | null;
   onPendingOfferConsumed?: (nonce: string) => void;
+  onReturnFromNewProposal?: () => void;
   onListChange?: (snapshot: PurchaseListSnapshot) => void;
   listRetry?: number;
   historyTarget?: { id: string; kind: 'purchase' | 'receipt' } | null;
@@ -130,8 +135,9 @@ export function Purchases({
     setError('');
   }
 
+  const listActive = active || preloadList;
   useEffect(() => {
-    if (!active) return;
+    if (!listActive) return;
     let listening = true;
     setLoading(true);
     const loadList = latestList.current;
@@ -140,7 +146,7 @@ export function Purchases({
       .catch(() => { if (listening) setLoadError('Could not load proposals.'); })
       .finally(() => { if (listening) setLoading(false); });
     return () => { listening = false; };
-  }, [active, groupId, listRetry]);
+  }, [listActive, groupId, listRetry]);
 
   useEffect(() => {
     onListChange?.({ groupId, items: list, loading, error: loadError, joinNoticeCount: joinNotices.length });
@@ -325,11 +331,13 @@ export function Purchases({
   }, [viewKey, stagedOffer]);
 
   function backToList() {
-    returnToList.current = true;
+    const returnToDiscover = creating && stagedOffer?.returnTo === 'discover';
+    returnToList.current = !returnToDiscover;
     clearDetail();
     setEditBase(null);
     setCreating(false);
     setStagedOffer(null);
+    if (returnToDiscover) onReturnFromNewProposal?.();
   }
 
   const currentShare = version?.allocation?.shares.find(share => share.userId === userId)?.amountCents;
@@ -412,7 +420,7 @@ export function Purchases({
 
     {viewKey && (
       <button type="button" className="proposals-back" disabled={busy} onClick={backToList}>
-        <span aria-hidden="true">&larr;</span> Proposals
+        <span aria-hidden="true">&larr;</span> {creating && stagedOffer?.returnTo === 'discover' ? 'Discover' : 'Proposals'}
       </button>
     )}
 
