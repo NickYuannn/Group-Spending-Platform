@@ -3,6 +3,7 @@ import { createLatestOnly } from './latest.js';
 import { formatDollars } from './OfferSummary.js';
 import { PayoutMethodsPanel } from './PayoutMethodsPanel.js';
 import { PersonalHistory } from './PersonalHistory.js';
+import { PersonalStats } from './PersonalStats.js';
 
 export type AccountUser = { id: string; name: string; email: string };
 
@@ -131,6 +132,8 @@ export function Account({
         </ul>
       </div>
 
+      {active && <PersonalStats userId={user.id} />}
+
       {active && <PersonalHistory groups={groups} />}
 
       <PayoutMethodsPanel userId={user.id} />
@@ -175,13 +178,6 @@ export function Account({
       <div className="account-section account-section-muted space-y-2">
         <p className="prompt-label">Settings</p>
         <ul className="account-settings">
-          <li className="account-setting">
-            <div>
-              <p className="account-setting-title">Spending summary</p>
-              <p className="prompt-muted">Personal spending totals and split breakdowns.</p>
-            </div>
-            <span className="account-setting-soon">Coming soon</span>
-          </li>
           <li className="account-setting">
             <div>
               <p className="account-setting-title">Account settings</p>

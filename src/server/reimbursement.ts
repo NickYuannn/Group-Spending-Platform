@@ -130,26 +130,16 @@ export async function loadVersionParticipants(
   }));
 }
 
-export async function readReimbursementEvents(
-  client: QueryableClient,
+export function mergeLegacySettlementEvents(
   proposalId: string,
   versionId: string,
-  legacySettlements: readonly SettlementRecordView[],
-  participants: readonly VersionParticipantRow[],
-): Promise<ReimbursementEventView[]> {
-  const res = await client.query<SettlementEventDbRow>(
-    `SELECT id, seq, "subjectType", "subjectId", "proposalId", "versionId",
-            "settlementId", "recipientSnapshotId", "payerParticipantId", "recipientUserId",
-            "eventType", attribution, direction, "amountCents", currency, mode,
-            "isSimulated", "bankVerified", method, reference, note, "occurredAt",
-            "actorUserId", "actorParticipantId", "idempotencyKey", "requestHash", "createdAt"
-     FROM "settlement_event"
-     WHERE "proposalId" = $1 AND "versionId" = $2
-     ORDER BY seq ASC`,
-    [proposalId, versionId],
-  );
-
-  const realEvents = res.rows.map(mapEventRow);
+  realEvents: readonly ReimbursementEventView[],
+  legacySettlements: readonly Pick<
+    SettlementRecordView,
+    'id' | 'mode' | 'status' | 'payerParticipantId' | 'payerId' | 'recipientId' | 'amountCents' | 'reference' | 'createdBy' | 'createdByParticipantId' | 'createdAt'
+  >[],
+  participants: readonly Pick<VersionParticipantRow, 'participantId' | 'userId'>[],
+): ReimbursementEventView[] {
   const linkedSettlementIds = new Set(
     realEvents.map(e => e.settlementId).filter((id): id is string => id !== null),
   );
@@ -196,6 +186,28 @@ export async function readReimbursementEvents(
   });
 
   return [...syntheticEvents, ...realEvents];
+}
+
+export async function readReimbursementEvents(
+  client: QueryableClient,
+  proposalId: string,
+  versionId: string,
+  legacySettlements: readonly SettlementRecordView[],
+  participants: readonly VersionParticipantRow[],
+): Promise<ReimbursementEventView[]> {
+  const res = await client.query<SettlementEventDbRow>(
+    `SELECT id, seq, "subjectType", "subjectId", "proposalId", "versionId",
+            "settlementId", "recipientSnapshotId", "payerParticipantId", "recipientUserId",
+            "eventType", attribution, direction, "amountCents", currency, mode,
+            "isSimulated", "bankVerified", method, reference, note, "occurredAt",
+            "actorUserId", "actorParticipantId", "idempotencyKey", "requestHash", "createdAt"
+     FROM "settlement_event"
+     WHERE "proposalId" = $1 AND "versionId" = $2
+     ORDER BY seq ASC`,
+    [proposalId, versionId],
+  );
+
+  return mergeLegacySettlementEvents(proposalId, versionId, res.rows.map(mapEventRow), legacySettlements, participants);
 }
 
 export function buildObligationsAndTotals(
