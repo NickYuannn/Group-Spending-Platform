@@ -554,7 +554,7 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
       const authz = await loadProposalOrganizer(client, params.data.id, userId);
       if (!authz) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       if (!authz.allowed) { await client.query('ROLLBACK'); return reply.code(403).send({ error: 'Only the proposal organizer can manage guest invitations' }); }
-      if (!authz.groupArchived && !isProposalOpenForGuestInvites(authz.status)) {
+      if (authz.status === 'CANCELLED' || (!authz.groupArchived && !isProposalOpenForGuestInvites(authz.status))) {
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Guest invitations cannot be created for a closed or settled proposal' });
       }

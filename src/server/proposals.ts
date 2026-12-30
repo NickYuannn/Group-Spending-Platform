@@ -3,12 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
-import { acceptCounterofferSchema, claimRemainingSchema, decisionSchema, editProposalSchema, idParamsSchema, proposalDraftSchema, reviseProposalSchema, submitProposalSchema } from '../shared/contracts.js';
+import { acceptCounterofferSchema, archiveProposalSchema, cancelProposalSchema, claimRemainingSchema, decisionSchema, deleteProposalSchema, editProposalSchema, idParamsSchema, listProposalsQuerySchema, proposalDraftSchema, reviseProposalSchema, submitProposalSchema } from '../shared/contracts.js';
 import type { z } from 'zod';
 import { recordAnalyticsEvent } from './analytics.js';
 import type { Auth } from './auth.js';
 import { ensureRegisteredParticipant, ensureRegisteredParticipants } from './guests.js';
-import { GROUP_ARCHIVED_ERROR, lockGroup } from './deletionGuards.js';
+import { GROUP_ARCHIVED_ERROR, checkProposalDeletable, deleteDraftProposals, lockGroup } from './deletionGuards.js';
 import { allocate, allocatePartial, unallocatedCents } from '../shared/allocation.js';
 import { isFundingLockedStatus } from '../shared/sandbox.js';
 import { isProposalLockedStatus } from '../shared/checkout.js';
@@ -186,10 +186,14 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
     const params = idParamsSchema.safeParse(request.params);
     if (!params.success) return reply.code(404).send({ error: 'Not found' });
+    const query = listProposalsQuerySchema.safeParse(request.query ?? {});
+    if (!query.success) return reply.code(400).send({ error: 'Invalid query' });
+    const includeArchived = query.data.includeArchived !== 'false';
     const member = await pool.query('SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2', [params.data.id, userId]);
     if (!member.rowCount) return reply.code(404).send({ error: 'Not found' });
     const result = await pool.query(`
       SELECT p.id, p.status, p."currentVersion", p."createdAt", p.mode,
+        p."cancelledAt", p."cancelledBy", p."cancellationReason", p."archivedAt", p."archivedBy",
         v.item, v."budgetCents", v."totalCents", v.currency, v."buyerId",
         COALESCE(v."buyerId" = $2, false) AS "isBuyer",
         (viewer."participantId" IS NOT NULL) AS "isParticipant",
@@ -220,30 +224,51 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       LEFT JOIN "product_offer" po ON po.id = v."offerId"
       WHERE p."groupId" = $1 ORDER BY p."createdAt", p.id
     `, [params.data.id, userId]);
-    return {
-      proposals: result.rows.map(({
-        offerExternalId,
-        createdAt,
-        externalReportedCents,
-        yourExternalReportedCents,
-        sandboxSettledCents,
-        ...row
-      }) => ({
-        ...row,
-        createdAt: createdAt instanceof Date ? createdAt.toISOString() : (createdAt ? new Date(createdAt as string).toISOString() : null),
-        externalReportedCents: Number(externalReportedCents ?? 0),
-        yourExternalReportedCents: Number(yourExternalReportedCents ?? 0),
-        sandboxSettledCents: Number(sandboxSettledCents ?? 0),
-        imagePath: resolveLocalOfferImagePath(offerExternalId as string | null),
-      })),
-    };
+    const toIso = (value: unknown) => value instanceof Date ? value.toISOString() : (value ? new Date(value as string).toISOString() : null);
+    const proposals = result.rows.map(({
+      offerExternalId,
+      createdAt,
+      cancelledAt,
+      archivedAt,
+      externalReportedCents,
+      yourExternalReportedCents,
+      sandboxSettledCents,
+      ...row
+    }) => ({
+      ...row,
+      createdAt: toIso(createdAt),
+      cancelledAt: toIso(cancelledAt),
+      archivedAt: toIso(archivedAt),
+      externalReportedCents: Number(externalReportedCents ?? 0),
+      yourExternalReportedCents: Number(yourExternalReportedCents ?? 0),
+      sandboxSettledCents: Number(sandboxSettledCents ?? 0),
+      imagePath: resolveLocalOfferImagePath(offerExternalId as string | null),
+    })).filter(p => {
+      if (includeArchived || !p.archivedAt) return true;
+      const required = p.nonBuyerRequiredCents as number | null;
+      const hasOutstanding =
+        (p.status === 'PURCHASE_REPORTED' || p.status === 'EXTERNAL_SETTLEMENT_REPORTED') && (required === null || required - p.externalReportedCents > 0)
+        || (p.status === 'PURCHASE_RECORDED' && (p.isSimulated ? (required === null || required - p.sandboxSettledCents > 0) : true))
+        || (p.status === 'SETTLED' && p.mode === 'pilot');
+      return hasOutstanding;
+    });
+    return { proposals };
   });
   app.get('/api/proposals/:id', async (request, reply) => {
     const userId = await actor(request);
     if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
     const params = idParamsSchema.safeParse(request.params);
     if (!params.success) return reply.code(404).send({ error: 'Not found' });
-    const result = await pool.query('SELECT p.id, p."groupId", g."ownerId" AS "groupOwnerId", p.status, p."currentVersion", p."createdBy", p."createdAt" FROM "proposal" p JOIN "group" g ON g.id = p."groupId" JOIN "membership" m ON m."groupId" = p."groupId" AND m."userId" = $2 WHERE p.id = $1', [params.data.id, userId]);
+    const result = await pool.query(
+      `SELECT p.id, p."groupId", g."ownerId" AS "groupOwnerId", p.status, p."currentVersion",
+              p."createdBy", p."createdAt", p."cancelledAt", p."cancelledBy", p."cancellationReason",
+              p."archivedAt", p."archivedBy", p."fundingVersionId", p.mode
+       FROM "proposal" p
+       JOIN "group" g ON g.id = p."groupId"
+       JOIN "membership" m ON m."groupId" = p."groupId" AND m."userId" = $2
+       WHERE p.id = $1`,
+      [params.data.id, userId],
+    );
     if (!result.rowCount) return reply.code(404).send({ error: 'Not found' });
     const versions = await pool.query(`SELECT v.id, v.version, v.item, v."budgetCents", v.requirements, v."productUrl", v."totalCents", v.currency, v."buyerId", v."createdBy", v."createdAt",
       CASE WHEN po.id IS NULL THEN NULL ELSE json_build_object(
@@ -700,5 +725,421 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       await client.query('COMMIT');
       return { id: proposal.id, version: nextVersion, status: 'NEGOTIATING', unallocatedCents: saved.unallocatedCents };
     } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
+  });
+
+  app.delete('/api/proposals/:id', async (request, reply) => {
+    const userId = await actor(request);
+    if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
+    const params = idParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: 'Not found' });
+    const input = deleteProposalSchema.safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: 'Invalid delete request' });
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const groupLock = await lockProposalInGroup(client, params.data.id);
+      if (!groupLock) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      const result = await client.query<{
+        id: string;
+        groupId: string;
+        groupOwnerId: string;
+        createdBy: string;
+        status: string;
+        currentVersion: number;
+      }>(
+        `SELECT p.id, p."groupId", g."ownerId" AS "groupOwnerId", p."createdBy", p.status, p."currentVersion"
+         FROM "proposal" p
+         JOIN "group" g ON g.id = p."groupId"
+         WHERE p.id = $1
+         FOR UPDATE OF p`,
+        [params.data.id],
+      );
+      if (!result.rowCount || !await members(client, result.rows[0].groupId, [userId])) {
+        await client.query('ROLLBACK');
+        return reply.code(404).send({ error: 'Not found' });
+      }
+      const proposal = result.rows[0];
+      if (proposal.createdBy !== userId && proposal.groupOwnerId !== userId) {
+        await client.query('ROLLBACK');
+        return reply.code(403).send({ error: 'Only the proposal creator or group owner can delete this draft' });
+      }
+      if (groupLock.lockedGroup.archivedAt !== null) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
+      }
+      if (proposal.currentVersion !== input.data.expectedVersion) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Proposal version changed' });
+      }
+      if (proposal.status !== 'DRAFT') {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Only draft proposals can be permanently deleted; cancel submitted proposals instead.' });
+      }
+      const guard = await checkProposalDeletable(client, proposal.id);
+      if (!guard.canDelete) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({
+          error: guard.reasons[0] ?? 'Proposal has protected history and cannot be deleted.',
+          reasons: guard.reasons,
+        });
+      }
+      await deleteDraftProposals(client, [proposal.id]);
+      await client.query('COMMIT');
+      return reply.code(200).send({ deleted: true, id: proposal.id });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
+  app.post('/api/proposals/:id/cancel', async (request, reply) => {
+    const userId = await actor(request);
+    if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
+    const params = idParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: 'Not found' });
+    const input = cancelProposalSchema.safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: 'Invalid cancellation request' });
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const groupLock = await lockProposalInGroup(client, params.data.id);
+      if (!groupLock) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      const result = await client.query<{
+        id: string;
+        groupId: string;
+        groupOwnerId: string;
+        createdBy: string;
+        status: string;
+        currentVersion: number;
+        fundingVersionId: string | null;
+        cancelledAt: Date | string | null;
+        cancelledBy: string | null;
+        cancellationReason: string | null;
+      }>(
+        `SELECT p.id, p."groupId", g."ownerId" AS "groupOwnerId", p."createdBy", p.status,
+                p."currentVersion", p."fundingVersionId", p."cancelledAt", p."cancelledBy", p."cancellationReason"
+         FROM "proposal" p
+         JOIN "group" g ON g.id = p."groupId"
+         WHERE p.id = $1
+         FOR UPDATE OF p`,
+        [params.data.id],
+      );
+      if (!result.rowCount || !await members(client, result.rows[0].groupId, [userId])) {
+        await client.query('ROLLBACK');
+        return reply.code(404).send({ error: 'Not found' });
+      }
+      const proposal = result.rows[0];
+      if (proposal.createdBy !== userId && proposal.groupOwnerId !== userId) {
+        await client.query('ROLLBACK');
+        return reply.code(403).send({ error: 'Only the proposal creator or group owner can cancel this proposal' });
+      }
+      if (groupLock.lockedGroup.archivedAt !== null) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
+      }
+      if (proposal.currentVersion !== input.data.expectedVersion) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Proposal version changed' });
+      }
+      if (proposal.status === 'CANCELLED') {
+        const cancelledAt = proposal.cancelledAt instanceof Date
+          ? proposal.cancelledAt.toISOString()
+          : (proposal.cancelledAt ? new Date(proposal.cancelledAt).toISOString() : null);
+        await client.query('COMMIT');
+        return reply.code(200).send({
+          id: proposal.id,
+          status: 'CANCELLED',
+          version: proposal.currentVersion,
+          cancelledAt,
+          cancelledBy: proposal.cancelledBy,
+          cancellationReason: proposal.cancellationReason,
+        });
+      }
+      if (proposal.status === 'DRAFT') {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Draft proposals should be deleted rather than cancelled.' });
+      }
+      if (['EXPIRED', 'REFUNDED'].includes(proposal.status)) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Proposal is already closed.' });
+      }
+      if (['AWAITING_FUNDING', 'READY_FOR_CHECKOUT', 'REFUND_PENDING'].includes(proposal.status) || proposal.fundingVersionId !== null) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Simulated funding is active on this proposal. Use the funding cancellation or refund flow instead.' });
+      }
+      if (['CHECKOUT_OPENED', 'PURCHASE_RECORDED', 'PURCHASE_REPORTED', 'EXTERNAL_SETTLEMENT_REPORTED', 'SETTLED'].includes(proposal.status)) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Financial or purchase activity already exists for this proposal. Use the checkout, refund, or reimbursement reconciliation flow instead.' });
+      }
+      const financialCheck = await client.query<{ hasActivity: boolean }>(
+        `SELECT (
+           EXISTS (SELECT 1 FROM "funding_event" WHERE "proposalId" = $1)
+           OR EXISTS (SELECT 1 FROM "ledger_entry" WHERE "proposalId" = $1)
+           OR EXISTS (SELECT 1 FROM "purchase_record" WHERE "proposalId" = $1)
+           OR EXISTS (SELECT 1 FROM "settlement" WHERE "proposalId" = $1)
+           OR EXISTS (SELECT 1 FROM "settlement_event" WHERE "proposalId" = $1 OR ("subjectType" = 'proposal' AND "subjectId" = $1))
+         ) AS "hasActivity"`,
+        [proposal.id],
+      );
+      if (financialCheck.rows[0]?.hasActivity) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Financial or purchase activity already exists for this proposal. Use the checkout, refund, or reimbursement reconciliation flow instead.' });
+      }
+      if (!['NEGOTIATING', 'APPROVED'].includes(proposal.status)) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Proposal cannot be cancelled in its current status.' });
+      }
+
+      const currentVersionRes = await client.query<{ id: string; item: string }>(
+        'SELECT id, item FROM "proposal_version" WHERE "proposalId" = $1 AND version = $2',
+        [proposal.id, proposal.currentVersion],
+      );
+      const currentVersion = currentVersionRes.rows[0];
+      const reason = input.data.reason && input.data.reason.length > 0 ? input.data.reason : null;
+
+      const updated = await client.query<{ cancelledAt: Date | string }>(
+        `UPDATE "proposal"
+         SET status = 'CANCELLED',
+             "cancelledAt" = clock_timestamp(),
+             "cancelledBy" = $2,
+             "cancellationReason" = $3
+         WHERE id = $1
+         RETURNING "cancelledAt"`,
+        [proposal.id, userId, reason],
+      );
+
+      await client.query(
+        `UPDATE "proposal_join_request"
+         SET status = 'stale', "updatedAt" = clock_timestamp()
+         WHERE "proposalId" = $1 AND status = 'pending'`,
+        [proposal.id],
+      );
+      await client.query(
+        `UPDATE "guest_invitation"
+         SET "revokedAt" = clock_timestamp(), "revokedBy" = $2
+         WHERE "subjectType" = 'proposal' AND "subjectId" = $1 AND "redeemedAt" IS NULL AND "revokedAt" IS NULL`,
+        [proposal.id, userId],
+      );
+      await client.query(
+        `UPDATE "transaction_preview_link"
+         SET "revokedAt" = clock_timestamp(), "revokedBy" = $2
+         WHERE "subjectType" = 'proposal' AND "subjectId" = $1 AND "revokedAt" IS NULL`,
+        [proposal.id, userId],
+      );
+
+      await client.query(
+        `INSERT INTO "purchase_activity" ("proposalId", "versionId", "actorId", "actorRole", action, mode, "previousStatus", "nextStatus")
+         VALUES ($1, $2, $3, 'organizer', 'proposal_cancelled', NULL, $4, 'CANCELLED')`,
+        [proposal.id, currentVersion.id, userId, proposal.status],
+      );
+      await client.query(
+        `INSERT INTO "audit_event" (id, "proposalId", "versionId", "actorId", action, environment, "isSimulated", details, "statusTransition")
+         VALUES ($1, $2, $3, $4, 'proposal.cancelled', 'pilot', false, $5, $6)`,
+        [
+          randomUUID(),
+          proposal.id,
+          currentVersion.id,
+          userId,
+          JSON.stringify({ version: proposal.currentVersion, reason }),
+          JSON.stringify({ previous: proposal.status, next: 'CANCELLED' }),
+        ],
+      );
+
+      const participantUsers = await client.query<{ userId: string }>(
+        'SELECT DISTINCT "userId" FROM "proposal_participant" WHERE "versionId" = $1 AND "userId" IS NOT NULL',
+        [currentVersion.id],
+      );
+      for (const participant of participantUsers.rows) {
+        if (participant.userId === userId) continue;
+        const body = reason
+          ? `“${currentVersion.item}” was cancelled. Reason: ${reason}`
+          : `“${currentVersion.item}” was cancelled by the organizer.`;
+        await client.query(
+          `INSERT INTO "in_app_notification" (id, "userId", "proposalId", "versionId", type, "dedupeKey", title, body)
+           VALUES ($1, $2, $3, $4, 'proposal_cancelled', $5, $6, $7)
+           ON CONFLICT ("dedupeKey") DO NOTHING`,
+          [
+            randomUUID(),
+            participant.userId,
+            proposal.id,
+            currentVersion.id,
+            `proposal-cancelled:${proposal.id}:${participant.userId}`,
+            `Proposal cancelled: ${currentVersion.item}`.slice(0, 200),
+            body.slice(0, 1000),
+          ],
+        );
+      }
+
+      await client.query('COMMIT');
+      const cancelledAt = updated.rows[0].cancelledAt instanceof Date
+        ? updated.rows[0].cancelledAt.toISOString()
+        : new Date(updated.rows[0].cancelledAt).toISOString();
+      return reply.code(200).send({
+        id: proposal.id,
+        status: 'CANCELLED',
+        version: proposal.currentVersion,
+        cancelledAt,
+        cancelledBy: userId,
+        cancellationReason: reason,
+      });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
+  const ARCHIVABLE_PROPOSAL_STATUSES = new Set([
+    'SETTLED',
+    'CANCELLED',
+    'EXPIRED',
+    'REFUNDED',
+    'PURCHASE_RECORDED',
+    'PURCHASE_REPORTED',
+    'EXTERNAL_SETTLEMENT_REPORTED',
+  ]);
+
+  app.post('/api/proposals/:id/archive', async (request, reply) => {
+    const userId = await actor(request);
+    if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
+    const params = idParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: 'Not found' });
+    const input = archiveProposalSchema.safeParse(request.body ?? {});
+    if (!input.success) return reply.code(400).send({ error: 'Invalid archive request' });
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const groupLock = await lockProposalInGroup(client, params.data.id);
+      if (!groupLock) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      const result = await client.query<{
+        id: string;
+        groupId: string;
+        groupOwnerId: string;
+        createdBy: string;
+        status: string;
+        currentVersion: number;
+      }>(
+        `SELECT p.id, p."groupId", g."ownerId" AS "groupOwnerId", p."createdBy", p.status, p."currentVersion"
+         FROM "proposal" p
+         JOIN "group" g ON g.id = p."groupId"
+         WHERE p.id = $1
+         FOR UPDATE OF p`,
+        [params.data.id],
+      );
+      if (!result.rowCount || !await members(client, result.rows[0].groupId, [userId])) {
+        await client.query('ROLLBACK');
+        return reply.code(404).send({ error: 'Not found' });
+      }
+      const proposal = result.rows[0];
+      if (proposal.createdBy !== userId && proposal.groupOwnerId !== userId) {
+        await client.query('ROLLBACK');
+        return reply.code(403).send({ error: 'Only the proposal creator or group owner can archive this proposal' });
+      }
+      if (groupLock.lockedGroup.archivedAt !== null) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
+      }
+      if (input.data.expectedVersion !== undefined && proposal.currentVersion !== input.data.expectedVersion) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Proposal version changed' });
+      }
+      if (!ARCHIVABLE_PROPOSAL_STATUSES.has(proposal.status)) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Only completed, purchased, or closed proposals can be archived.' });
+      }
+      const updated = await client.query<{ archivedAt: Date | string; archivedBy: string }>(
+        `UPDATE "proposal"
+         SET "archivedAt" = COALESCE("archivedAt", clock_timestamp()),
+             "archivedBy" = COALESCE("archivedBy", $2)
+         WHERE id = $1
+         RETURNING "archivedAt", "archivedBy"`,
+        [proposal.id, userId],
+      );
+      await client.query('COMMIT');
+      const archivedAt = updated.rows[0].archivedAt instanceof Date
+        ? updated.rows[0].archivedAt.toISOString()
+        : new Date(updated.rows[0].archivedAt).toISOString();
+      return reply.code(200).send({
+        id: proposal.id,
+        status: proposal.status,
+        archivedAt,
+        archivedBy: updated.rows[0].archivedBy,
+      });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
+  app.post('/api/proposals/:id/unarchive', async (request, reply) => {
+    const userId = await actor(request);
+    if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
+    const params = idParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: 'Not found' });
+    const input = archiveProposalSchema.safeParse(request.body ?? {});
+    if (!input.success) return reply.code(400).send({ error: 'Invalid unarchive request' });
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const groupLock = await lockProposalInGroup(client, params.data.id);
+      if (!groupLock) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      const result = await client.query<{
+        id: string;
+        groupId: string;
+        groupOwnerId: string;
+        createdBy: string;
+        status: string;
+        currentVersion: number;
+      }>(
+        `SELECT p.id, p."groupId", g."ownerId" AS "groupOwnerId", p."createdBy", p.status, p."currentVersion"
+         FROM "proposal" p
+         JOIN "group" g ON g.id = p."groupId"
+         WHERE p.id = $1
+         FOR UPDATE OF p`,
+        [params.data.id],
+      );
+      if (!result.rowCount || !await members(client, result.rows[0].groupId, [userId])) {
+        await client.query('ROLLBACK');
+        return reply.code(404).send({ error: 'Not found' });
+      }
+      const proposal = result.rows[0];
+      if (proposal.createdBy !== userId && proposal.groupOwnerId !== userId) {
+        await client.query('ROLLBACK');
+        return reply.code(403).send({ error: 'Only the proposal creator or group owner can restore this proposal' });
+      }
+      if (groupLock.lockedGroup.archivedAt !== null) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
+      }
+      if (input.data.expectedVersion !== undefined && proposal.currentVersion !== input.data.expectedVersion) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'Proposal version changed' });
+      }
+      await client.query(
+        'UPDATE "proposal" SET "archivedAt" = NULL, "archivedBy" = NULL WHERE id = $1',
+        [proposal.id],
+      );
+      await client.query('COMMIT');
+      return reply.code(200).send({
+        id: proposal.id,
+        status: proposal.status,
+        archivedAt: null,
+        archivedBy: null,
+      });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
   });
 }

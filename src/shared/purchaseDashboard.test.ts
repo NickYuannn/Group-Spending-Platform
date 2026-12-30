@@ -57,6 +57,7 @@ describe('purchaseDashboard constants', () => {
       'purchased_unsettled',
       'completed',
       'cancelled',
+      'archived',
     ]);
     expect(DASHBOARD_SORTS.map(s => s.id)).toEqual([
       'action_recent',
@@ -333,6 +334,7 @@ describe('sorting, null handling, filtering, and non-overlapping grouping', () =
       purchased_unsettled: 2,
       completed: 1,
       cancelled: 1,
+      archived: 0,
     });
   });
 
@@ -390,5 +392,37 @@ describe('sorting, null handling, filtering, and non-overlapping grouping', () =
     for (const status of ['DRAFT', 'NEGOTIATING', 'APPROVED', 'PURCHASE_REPORTED', 'EXTERNAL_SETTLEMENT_REPORTED', 'SETTLED']) {
       expect(isSandboxStatus(status), status).toBe(false);
     }
+  });
+
+  it('hides archived settled/cancelled items from active filters while keeping outstanding obligations visible', () => {
+    const items: PurchaseDashboardItem[] = [
+      makeItem('settled-arch', 'SETTLED', { mode: 'sandbox', isSimulated: true, archivedAt: '2026-12-01T00:00:00Z' }),
+      makeItem('cancelled-arch', 'CANCELLED', { archivedAt: '2026-12-01T00:00:00Z' }),
+      makeItem('unsettled-arch', 'PURCHASE_REPORTED', {
+        mode: 'pilot',
+        buyerId: 'buyer',
+        isParticipant: true,
+        yourShareCents: 1000,
+        nonBuyerRequiredCents: 1000,
+        externalReportedCents: 0,
+        yourExternalReportedCents: 0,
+        archivedAt: '2026-12-01T00:00:00Z',
+      }),
+      makeItem('active', 'NEGOTIATING', { isParticipant: true, yourDecisionType: null }),
+    ];
+
+    const active = groupDashboardItems(items, { filter: 'all', currentUserId: 'u1' });
+    expect(active.counts.all).toBe(2);
+    expect(active.counts.archived).toBe(3);
+    expect(active.counts.completed).toBe(0);
+    expect(active.counts.cancelled).toBe(0);
+    expect(active.sections.flatMap(s => s.items.map(i => i.item.id)).sort()).toEqual(['active', 'unsettled-arch']);
+
+    const archived = groupDashboardItems(items, { filter: 'archived', currentUserId: 'u1' });
+    expect(archived.sections.flatMap(s => s.items.map(i => i.item.id)).sort()).toEqual([
+      'cancelled-arch',
+      'settled-arch',
+      'unsettled-arch',
+    ]);
   });
 });

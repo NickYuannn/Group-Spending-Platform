@@ -628,6 +628,62 @@ export async function evaluateGroupDeletionStatus(
 }
 
 /**
+ * Deletes draft-only proposal rows and their non-protected dependents in strict
+ * FK-safe order. Caller MUST hold appropriate group/proposal locks and have
+ * verified `checkProposalDeletable` passes for every ID in `proposalIds`.
+ */
+export async function deleteDraftProposals(client: PoolClient, proposalIds: readonly string[]): Promise<void> {
+  if (proposalIds.length === 0) return;
+  await client.query(
+    'DELETE FROM "transaction_preview_link" WHERE "subjectType" = \'proposal\' AND "subjectId" = ANY($1::text[])',
+    [proposalIds],
+  );
+  await client.query(
+    'DELETE FROM "guest_session" WHERE "subjectType" = \'proposal\' AND "subjectId" = ANY($1::text[])',
+    [proposalIds],
+  );
+  await client.query(
+    'DELETE FROM "guest_invitation" WHERE "subjectType" = \'proposal\' AND "subjectId" = ANY($1::text[])',
+    [proposalIds],
+  );
+  await client.query(
+    `DELETE FROM "proposal_participant"
+     WHERE "versionId" IN (SELECT id FROM "proposal_version" WHERE "proposalId" = ANY($1::text[]))`,
+    [proposalIds],
+  );
+  await client.query(
+    'DELETE FROM "proposal_join_request" WHERE "proposalId" = ANY($1::text[])',
+    [proposalIds],
+  );
+  // Do NOT delete from proposal_decision or payment_recipient_snapshot here:
+  // checkProposalDeletable guarantees zero rows exist, so keeping these
+  // deletes absent ensures any future guard regression fails loudly.
+  await client.query(
+    `DELETE FROM "in_app_notification"
+     WHERE "proposalId" = ANY($1::text[])
+        OR "versionId" IN (SELECT id FROM "proposal_version" WHERE "proposalId" = ANY($1::text[]))`,
+    [proposalIds],
+  );
+  // Delete proposal_version before product_offer because offerId is ON DELETE NO ACTION.
+  await client.query(
+    'DELETE FROM "proposal_version" WHERE "proposalId" = ANY($1::text[])',
+    [proposalIds],
+  );
+  await client.query(
+    'DELETE FROM "product_offer" WHERE "proposalId" = ANY($1::text[])',
+    [proposalIds],
+  );
+  await client.query(
+    'DELETE FROM "proposal" WHERE id = ANY($1::text[])',
+    [proposalIds],
+  );
+  await client.query(
+    'DELETE FROM "transaction_participant" WHERE "subjectType" = \'proposal\' AND "subjectId" = ANY($1::text[])',
+    [proposalIds],
+  );
+}
+
+/**
  * Deletes an eligible unused group and all of its draft/invite dependents in
  * strict FK-safe order. Caller MUST hold `FOR UPDATE` on `"group"` and have
  * verified `evaluateGroupDeletionStatus(client, groupId).canDelete === true`.
@@ -638,56 +694,7 @@ export async function deleteEligibleGroupContents(client: PoolClient, groupId: s
     [groupId],
   );
   const proposalIds = proposalIdsRes.rows.map(row => row.id);
-
-  if (proposalIds.length > 0) {
-    await client.query(
-      'DELETE FROM "transaction_preview_link" WHERE "subjectType" = \'proposal\' AND "subjectId" = ANY($1::text[])',
-      [proposalIds],
-    );
-    await client.query(
-      'DELETE FROM "guest_session" WHERE "subjectType" = \'proposal\' AND "subjectId" = ANY($1::text[])',
-      [proposalIds],
-    );
-    await client.query(
-      'DELETE FROM "guest_invitation" WHERE "subjectType" = \'proposal\' AND "subjectId" = ANY($1::text[])',
-      [proposalIds],
-    );
-    await client.query(
-      `DELETE FROM "proposal_participant"
-       WHERE "versionId" IN (SELECT id FROM "proposal_version" WHERE "proposalId" = ANY($1::text[]))`,
-      [proposalIds],
-    );
-    await client.query(
-      'DELETE FROM "proposal_join_request" WHERE "proposalId" = ANY($1::text[])',
-      [proposalIds],
-    );
-    // Do NOT delete from proposal_decision or payment_recipient_snapshot here:
-    // evaluateGroupDeletionStatus guarantees zero rows exist, so keeping these
-    // deletes absent ensures any future guard regression fails loudly.
-    await client.query(
-      `DELETE FROM "in_app_notification"
-       WHERE "proposalId" = ANY($1::text[])
-          OR "versionId" IN (SELECT id FROM "proposal_version" WHERE "proposalId" = ANY($1::text[]))`,
-      [proposalIds],
-    );
-    // Delete proposal_version before product_offer because offerId is ON DELETE NO ACTION.
-    await client.query(
-      'DELETE FROM "proposal_version" WHERE "proposalId" = ANY($1::text[])',
-      [proposalIds],
-    );
-    await client.query(
-      'DELETE FROM "product_offer" WHERE "proposalId" = ANY($1::text[])',
-      [proposalIds],
-    );
-    await client.query(
-      'DELETE FROM "proposal" WHERE id = ANY($1::text[])',
-      [proposalIds],
-    );
-    await client.query(
-      'DELETE FROM "transaction_participant" WHERE "subjectType" = \'proposal\' AND "subjectId" = ANY($1::text[])',
-      [proposalIds],
-    );
-  }
+  await deleteDraftProposals(client, proposalIds);
 
   const receiptIdsRes = await client.query<{ id: string }>(
     'SELECT id FROM "receipt_expense" WHERE "groupId" = $1',

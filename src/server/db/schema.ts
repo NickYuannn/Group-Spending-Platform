@@ -193,7 +193,11 @@ export const proposal = pgTable('proposal', {
   fundingStartedAt: timestamp('fundingStartedAt', { withTimezone: true }),
   fundingExpiresAt: timestamp('fundingExpiresAt', { withTimezone: true }),
   cancelledAt: timestamp('cancelledAt', { withTimezone: true }),
+  cancelledBy: text('cancelledBy').references(() => user.id),
+  cancellationReason: text('cancellationReason'),
   expiredAt: timestamp('expiredAt', { withTimezone: true }),
+  archivedAt: timestamp('archivedAt', { withTimezone: true }),
+  archivedBy: text('archivedBy').references(() => user.id),
   mode: text('mode'),
   checkoutOpenedAt: timestamp('checkoutOpenedAt', { withTimezone: true }),
   purchaseRecordedAt: timestamp('purchaseRecordedAt', { withTimezone: true }),
@@ -202,6 +206,7 @@ export const proposal = pgTable('proposal', {
 }, table => [
   index('proposal_group_idx').on(table.groupId),
   check('proposal_mode_chk', sql`${table.mode} IS NULL OR ${table.mode} IN ('sandbox', 'pilot')`),
+  check('proposal_cancellation_reason_chk', sql`${table.cancellationReason} IS NULL OR char_length(${table.cancellationReason}) <= 500`),
 ]);
 
 export const productOffer = pgTable('product_offer', {
@@ -768,7 +773,7 @@ export const inAppNotification = pgTable('in_app_notification', {
   index('in_app_notification_proposal_idx').on(table.proposalId),
   check(
     'in_app_notification_type_chk',
-    sql`${table.type} IN ('payment_reported', 'payment_confirmed', 'payment_disputed', 'unreviewed_report_reminder', 'refund_requested', 'refunded', 'proposal_join_requested', 'proposal_join_accepted', 'proposal_join_rejected', 'proposal_join_stale')`,
+    sql`${table.type} IN ('payment_reported', 'payment_confirmed', 'payment_disputed', 'unreviewed_report_reminder', 'refund_requested', 'refunded', 'proposal_join_requested', 'proposal_join_accepted', 'proposal_join_rejected', 'proposal_join_stale', 'proposal_cancelled')`,
   ),
   check('in_app_notification_title_chk', sql`char_length(btrim(${table.title})) > 0 AND char_length(${table.title}) <= 200`),
   check('in_app_notification_body_chk', sql`char_length(btrim(${table.body})) > 0 AND char_length(${table.body}) <= 1000`),
