@@ -168,6 +168,10 @@ export type OutstandingSummary = {
  * Estimated or unknown variable amounts never contribute: an obligation exists only after a bill
  * is recorded, approved, and locked. This reads from the same obligation data the settlement UI
  * uses, so it does not introduce a second source of truth for debts.
+ *
+ * `userId` here is a bare user id (e.g. the value behind a `u:` participant key), matching the
+ * `userId`/`recipientUserId` fields on {@link RecurringInstanceView}'s obligations — not the
+ * `u:`-prefixed participant key used by {@link viewerShareEstimate}.
  */
 export function outstandingForViewer(
   instances: RecurringInstanceView[],
