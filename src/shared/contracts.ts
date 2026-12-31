@@ -60,6 +60,25 @@ export const claimNeedSchema = z.object({
 export const releaseNeedSchema = z.object({
   expectedVersion: z.number().int().min(1).max(2147483646),
 }).strict();
+
+// Personal and group pins for dashboard items (#131). subjectId is a stable logical item id
+// (proposal or receipt), not a revision. Personal pins are private to the actor; group pins are
+// set only by the group owner or an authorized organizer and seen by all members.
+export const PIN_SUBJECT_TYPES = ['proposal', 'receipt'] as const;
+export const PIN_SCOPES = ['personal', 'group'] as const;
+export type PinScope = (typeof PIN_SCOPES)[number];
+export const pinSchema = z.object({
+  subjectType: z.enum(PIN_SUBJECT_TYPES),
+  subjectId: z.string().min(1).max(128),
+  scope: z.enum(PIN_SCOPES),
+}).strict();
+export type PinRequest = z.infer<typeof pinSchema>;
+export type PinView = {
+  subjectType: (typeof PIN_SUBJECT_TYPES)[number];
+  subjectId: string;
+  scope: PinScope;
+  pinnedAt: string;
+};
 export const reviseProposalSchema = editProposalSchema.safeExtend({ buyerId: z.string().min(1), allocation: allocationSchema }).strict().superRefine((value, context) => {
   if (!value.participantIds.includes(value.buyerId)) context.addIssue({ code: 'custom', message: 'Buyer must be a participant', path: ['buyerId'] });
   if (value.productUrl === null || value.totalCents === null) context.addIssue({ code: 'custom', message: 'Product and total required' });

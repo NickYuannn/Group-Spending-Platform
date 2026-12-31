@@ -77,16 +77,29 @@ export function ProposalStatus({ status }: { status: string }) {
   return <span className={proposalStatusTone(status)} data-proposal-status>{label}</span>;
 }
 
+export type PinState = {
+  /** subjectIds the viewer has pinned personally. */
+  personal: ReadonlySet<string>;
+  /** subjectIds pinned for the whole group. */
+  group: ReadonlySet<string>;
+};
+
 export function PurchaseList({
   proposals,
   busy,
   onOpen,
   currentUserId,
+  pins,
+  isGroupOwner = false,
+  onTogglePin,
 }: {
   proposals: readonly PurchaseListItem[];
   busy: boolean;
   onOpen: (id: string) => void;
   currentUserId?: string | null;
+  pins?: PinState;
+  isGroupOwner?: boolean;
+  onTogglePin?: (subjectId: string, scope: 'personal' | 'group', pinned: boolean) => void;
 }) {
   const [filter, setFilter] = useState<DashboardFilter>('all');
   const [sort, setSort] = useState<DashboardSort>('action_recent');
@@ -100,6 +113,15 @@ export function PurchaseList({
     sort,
     currentUserId,
   });
+
+  // Pinned items render in a compact area above the sections. A single logical item is pinned if
+  // the viewer pinned it personally or the group pinned it; it still appears once in its normal
+  // lifecycle section below (the pinned area is a shortcut, not a duplicate financial card).
+  const isPinned = (id: string) => Boolean(pins && (pins.personal.has(id) || pins.group.has(id)));
+  const pinnedEntries = pins
+    ? groupDashboardItems(proposals, { filter: 'all', sort: 'action_recent', currentUserId }).classified
+      .filter(entry => isPinned(entry.item.id))
+    : [];
 
   if (proposals.length === 0) {
     return <p className="prompt-muted">No proposals yet. Start one above or send a product from Discover.</p>;
@@ -162,6 +184,43 @@ export function PurchaseList({
           )}
         </div>
       </div>
+
+      {pins && pinnedEntries.length > 0 && (
+        <section className="dashboard-pinned space-y-2" aria-label="Pinned items">
+          <h5 className="dashboard-section-title">Pinned</h5>
+          <ul className="dashboard-pinned-list space-y-2">
+            {pinnedEntries.map(entry => {
+              const p = entry.item;
+              const groupPinned = pins.group.has(p.id);
+              const personalPinned = pins.personal.has(p.id);
+              return (
+                <li key={p.id} className="dashboard-pinned-item">
+                  <button type="button" className="dashboard-pinned-open" disabled={busy} onClick={() => onOpen(p.id)}>
+                    <span aria-hidden="true" className="dashboard-pin-icon">📌</span>
+                    <span className="dashboard-pinned-title">{p.item ?? 'Untitled'}</span>
+                    <ProposalStatus status={p.status} />
+                    {groupPinned && <span className="dashboard-pin-scope">Group</span>}
+                  </button>
+                  {onTogglePin && (personalPinned || !groupPinned) && (
+                    <button type="button" className="text-button" disabled={busy}
+                      onClick={() => onTogglePin(p.id, 'personal', false)}
+                      aria-label={`Unpin ${p.item ?? 'item'} from your dashboard`}>
+                      Unpin
+                    </button>
+                  )}
+                  {onTogglePin && isGroupOwner && groupPinned && (
+                    <button type="button" className="text-button" disabled={busy}
+                      onClick={() => onTogglePin(p.id, 'group', false)}
+                      aria-label={`Unpin ${p.item ?? 'item'} for everyone`}>
+                      Unpin for group
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
 
       {visibleCount === 0 ? (
         <div className="dashboard-empty-filter" role="status">
@@ -274,6 +333,26 @@ export function PurchaseList({
                           disabled={busy}
                           onClick={() => onOpen(p.id)}
                         />
+                        {onTogglePin && p.status !== 'NEEDED' && (() => {
+                          const personalPinned = pins?.personal.has(p.id) ?? false;
+                          const groupPinned = pins?.group.has(p.id) ?? false;
+                          return (
+                            <div className="proposal-card-pin">
+                              <button type="button" className="text-button" disabled={busy}
+                                aria-pressed={personalPinned}
+                                onClick={() => onTogglePin(p.id, 'personal', !personalPinned)}>
+                                {personalPinned ? 'Unpin' : 'Pin'}
+                              </button>
+                              {isGroupOwner && (
+                                <button type="button" className="text-button" disabled={busy}
+                                  aria-pressed={groupPinned}
+                                  onClick={() => onTogglePin(p.id, 'group', !groupPinned)}>
+                                  {groupPinned ? 'Unpin for group' : 'Pin for group'}
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </li>
                     );
                   })}

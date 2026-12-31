@@ -286,6 +286,35 @@ export const transactionParticipant = pgTable('transaction_participant', {
   ),
 ]);
 
+// Personal and group pins for dashboard items (#131). A pin references a stable logical item
+// (proposal or receipt) by subjectId, never a revision, so it survives version updates. Scope is
+// 'personal' (userId set, private to the actor) or 'group' (userId NULL, visible to all members,
+// set by owner/organizer). The unique index makes toggles idempotent: at most one row per
+// (subjectId, scope, personal actor). Pins carry no money, approval, or allocation state.
+export const itemPin = pgTable('item_pin', {
+  id: text('id').primaryKey(),
+  groupId: text('groupId').notNull().references(() => group.id),
+  subjectType: text('subjectType').notNull(),
+  subjectId: text('subjectId').notNull(),
+  scope: text('scope').notNull(),
+  userId: text('userId').references(() => user.id),
+  createdBy: text('createdBy').notNull().references(() => user.id),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  uniqueIndex('item_pin_group_scope_user_idx')
+    .on(table.subjectType, table.subjectId, table.scope, table.userId)
+    .where(sql`${table.scope} = 'personal'`),
+  uniqueIndex('item_pin_group_idx')
+    .on(table.subjectType, table.subjectId, table.scope)
+    .where(sql`${table.scope} = 'group'`),
+  index('item_pin_lookup_idx').on(table.groupId, table.scope),
+  check('item_pin_subject_type_chk', sql`${table.subjectType} IN ('proposal', 'receipt')`),
+  check(
+    'item_pin_scope_chk',
+    sql`(${table.scope} = 'personal' AND ${table.userId} IS NOT NULL) OR (${table.scope} = 'group' AND ${table.userId} IS NULL)`,
+  ),
+]);
+
 export const guestInvitation = pgTable('guest_invitation', {
   id: text('id').primaryKey(),
   participantId: text('participantId').notNull().references(() => transactionParticipant.id, { onDelete: 'cascade' }),

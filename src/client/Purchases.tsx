@@ -5,7 +5,7 @@ import type { OfferSelection, ProductOfferSnapshot } from '../shared/discovery.j
 import { isProposalLockedStatus } from '../shared/checkout.js';
 import { isFundingLockedStatus } from '../shared/sandbox.js';
 import { OfferSummary, formatDollars, type SelectedOfferDraft } from './DiscoveryPanel.js';
-import { PurchaseList, ProposalStatus, type PurchaseListItem } from './PurchaseList.js';
+import { PurchaseList, ProposalStatus, type PurchaseListItem, type PinState } from './PurchaseList.js';
 import { LookingToBuyPanel } from './LookingToBuyPanel.js';
 import { ProposalForm, cents } from './ProposalForm.js';
 import { createLatestOnly } from './latest.js';
@@ -108,6 +108,7 @@ export function Purchases({
 }) {
   const [joinNotices, setJoinNotices] = useState<JoinNotice[]>([]);
   const [list, setList] = useState<PurchaseListItem[]>([]);
+  const [pins, setPins] = useState<PinState>({ personal: new Set(), group: new Set() });
   const [detail, setDetail] = useState<Detail | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -128,6 +129,7 @@ export function Purchases({
   const selection = useRef<string | null>(null);
   const latestDetail = useRef(createLatestOnly());
   const latestList = useRef(createLatestOnly());
+  const latestPins = useRef(createLatestOnly());
 
   function clearDetail() {
     selection.current = null;
@@ -174,8 +176,25 @@ export function Purchases({
       const data = await latestList.current(() => request('/api/groups/' + groupId + '/proposals'));
       if (data) setList(data.proposals);
     };
-    await Promise.all([loadList(), id ? loadDetail(id) : undefined]);
+    await Promise.all([loadList(), loadPins(), id ? loadDetail(id) : undefined]);
     setLoadError('');
+  }
+
+  async function loadPins() {
+    const data = await latestPins.current(() => request('/api/groups/' + groupId + '/pins').catch(() => ({ pins: [] })));
+    if (data) {
+      setPins({
+        personal: new Set<string>(data.pins.filter((p: { scope: string }) => p.scope === 'personal').map((p: { subjectId: string }) => p.subjectId)),
+        group: new Set<string>(data.pins.filter((p: { scope: string }) => p.scope === 'group').map((p: { subjectId: string }) => p.subjectId)),
+      });
+    }
+  }
+
+  async function togglePin(subjectId: string, scope: 'personal' | 'group', pinned: boolean) {
+    await action(async () => {
+      await request('/api/groups/' + groupId + '/pins', json(pinned ? 'POST' : 'DELETE', { subjectType: 'proposal', subjectId, scope }));
+      await loadPins();
+    });
   }
 
   const latestJoinNotices = useRef(createLatestOnly());
@@ -400,6 +419,10 @@ export function Purchases({
             proposals={list}
             busy={busy}
             onOpen={id => action(() => openPurchase(id))}
+            currentUserId={userId}
+            pins={pins}
+            isGroupOwner={groupOwnerId === userId}
+            onTogglePin={togglePin}
           />
         </>
       )}
