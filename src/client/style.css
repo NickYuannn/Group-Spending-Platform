@@ -456,6 +456,55 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
 }
 .proposal-card-open:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 .proposal-card-open:disabled { cursor: wait; }
+
+/* Pinning (#131): pin controls sit above the full-card overlay button so they remain clickable. */
+.proposal-card-pin {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 8px;
+}
+.proposal-card-pin .text-button { font-size: 12px; }
+.dashboard-pinned { padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.dashboard-pinned-list { list-style: none; margin: 0; padding: 0; }
+.dashboard-pinned-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.dashboard-pinned-open {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  padding: 4px 0;
+  color: inherit;
+}
+.dashboard-pinned-open:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.dashboard-pinned-title { font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+.dashboard-pin-icon { flex: none; }
+.dashboard-pin-scope {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.receipt-expense-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.receipt-expense-row .receipt-expense-card { flex: 1; min-width: 0; }
+.receipt-expense-pin { flex: none; }
 .proposal-card-title {
   margin: 0;
   font-size: 21px;

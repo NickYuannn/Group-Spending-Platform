@@ -38,6 +38,33 @@ describe('PurchaseList rendering', () => {
     expect(html).not.toContain('data-dashboard-section=');
   });
 
+  it('renders a Pinned area for pinned items without duplicating the lifecycle card', () => {
+    const proposals = [
+      makeProposal('p-pinned', 'NEGOTIATING', { approvedCount: 0, participantCount: 2 }),
+      makeProposal('p-plain', 'DRAFT'),
+    ];
+    const pins = { personal: new Set(['p-pinned']), group: new Set<string>() };
+    const html = renderToStaticMarkup(
+      createElement(PurchaseList, { proposals, busy: false, onOpen: () => {}, pins, onTogglePin: () => {} }),
+    );
+    // The pinned area exists and references the pinned item.
+    expect(html).toContain('aria-label="Pinned items"');
+    expect(html).toContain('Unpin');
+    // The lifecycle card for the pinned item still appears exactly once in its section (no duplicate card).
+    const cardMatches = html.match(/data-proposal-id="p-pinned"/g) ?? [];
+    expect(cardMatches).toHaveLength(1);
+    // The per-card pin control reflects pressed state for the pinned item and unpressed for the plain one.
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('aria-pressed="false"');
+  });
+
+  it('omits the Pinned area when no pins are provided', () => {
+    const html = renderToStaticMarkup(
+      createElement(PurchaseList, { proposals: [makeProposal('d', 'DRAFT')], busy: false, onOpen: () => {} }),
+    );
+    expect(html).not.toContain('aria-label="Pinned items"');
+  });
+
   it('groups items into non-overlapping sections and omits empty sections', () => {
     const proposals = [
       makeProposal('draft-1', 'DRAFT'),

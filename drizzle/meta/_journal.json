@@ -225,6 +225,13 @@
       "when": 1798681172178,
       "tag": "0031_proposal_claimed_by",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1798683990796,
+      "tag": "0032_item_pins",
+      "breakpoints": true
     }
   ]
 }
