@@ -5,6 +5,7 @@ import { GUEST_SESSION_COOKIE_NAME } from '../shared/guest.js';
 import type { InAppNotificationView, ReadinessObligationView } from '../shared/readiness.js';
 import { buildApp } from './app.js';
 import { createAuth } from './auth.js';
+import { expectTruncateRejectedAsAppendOnly } from './testPoolHelpers.js';
 
 const databaseURL = process.env.DATABASE_URL;
 if (!databaseURL) throw new Error('DATABASE_URL is required for readiness integration tests');
@@ -266,7 +267,7 @@ describe('manual purchase readiness, early ack, and deduplicated reminders (#101
     // Append-only triggers block UPDATE / DELETE / TRUNCATE on purchase_early_ack
     await expect(pool.query('UPDATE "purchase_early_ack" SET reason = $1 WHERE id = $2', ['tamper', ackBody.earlyAck.id])).rejects.toThrow(/append-only/i);
     await expect(pool.query('DELETE FROM "purchase_early_ack" WHERE id = $1', [ackBody.earlyAck.id])).rejects.toThrow(/append-only/i);
-    await expect(pool.query('TRUNCATE TABLE "purchase_early_ack"')).rejects.toThrow(/append-only/i);
+    await expectTruncateRejectedAsAppendOnly(pool, 'purchase_early_ack');
 
     // Member A reports payment via API -> generates payment_reported notification for buyer, NO reminder yet (0h old)
     expect((await app.inject({

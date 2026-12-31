@@ -6,6 +6,7 @@ import type { OfferSelection } from '../shared/discovery.js';
 import { createAuth } from './auth.js';
 import { buildSyntheticCatalog } from './syntheticCatalog.js';
 import { catalogProvider, DiscoveryService } from './discovery.js';
+import { expectTruncateRejectedAsAppendOnly } from './testPoolHelpers.js';
 
 const demoCatalog = buildSyntheticCatalog().catalog;
 
@@ -38,8 +39,7 @@ async function signup(index: number) {
   return { id, cookie, headers: { cookie, origin: baseURL } };
 }
 
-async function createApprovedProposal(seed: number, totalCents = 10000, buyerShare = 3000, offer?: OfferSelection, productUrl = 'https://merchant.example/microwave') {
-  const buyer = await signup(seed * 10 + 1);
+async function createApprovedProposal(seed: number, totalCents = 10000, buyerShare = 3000, offer?: OfferSelection, productUrl = 'https://merchant.example/microwave') {  const buyer = await signup(seed * 10 + 1);
   const member = await signup(seed * 10 + 2);
   const outsider = await signup(seed * 10 + 3);
   const groupRes = await app.inject({ method: 'POST', url: '/api/groups', headers: buyer.headers, payload: { name: 'Checkout Group' } });
@@ -272,7 +272,7 @@ describe('manual merchant checkout and purchase confirmation (#13)', () => {
     const vId = versionRow.rows[0].id as string;
     await expect(pool.query('UPDATE "purchase_record" SET "receiptReference" = \'MUTATED\' WHERE id = $1', [recId])).rejects.toThrow(/append-only/i);
     await expect(pool.query('DELETE FROM "purchase_record" WHERE id = $1', [recId])).rejects.toThrow(/append-only/i);
-    await expect(pool.query('TRUNCATE TABLE "purchase_record" CASCADE')).rejects.toThrow(/append-only/i);
+    await expectTruncateRejectedAsAppendOnly(pool, 'purchase_record');
     await expect(pool.query(
       `INSERT INTO "purchase_record" (id, "proposalId", "versionId", mode, "buyerId", "idempotencyKey", "requestHash", "approvedTotalCents", "finalTotalCents", currency, "merchantUrl", "receiptReference", "isSimulated", "verifiedFunds", "recordedBy")
        VALUES ($1, $2, $3, 'pilot', $4, $5, 'h', 10000, 10000, 'USD', 'https://merchant.example/x', 'R', false, true, $4)`,
