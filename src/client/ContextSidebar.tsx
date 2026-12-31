@@ -1,8 +1,11 @@
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { allocate, MAX_CENTS } from '../shared/allocation.js';
 import { isDemoOffer, knownOfferSubtotalCents, type ProductOffer } from '../shared/discovery.js';
+import type { NetBalancesResponse } from '../shared/netBalances.js';
 import { groupDashboardItems, type PurchaseDashboardItem } from '../shared/purchaseDashboard.js';
 import type { SelectedOfferDraft } from './DiscoveryPanel.js';
+import { createLatestOnly } from './latest.js';
+import { MemberBalanceDetail, memberNetSummary } from './MemberBalanceDetail.js';
 import { formatDollars, formatFee } from './OfferSummary.js';
 import type { FriendEntry, IncomingGroupInvite } from './SocialPanel.js';
 
@@ -464,6 +467,50 @@ export function DiscoverContextSidebar({
   );
 }
 
+/**
+ * Per-member outstanding bilateral balance from the viewer's perspective, derived from the
+ * authoritative #113 net-balances obligations (confirmed-remaining only). Outstanding stock each
+ * way comes straight from obligations between the two parties; net is memberOwes - viewerOwes.
+ */
+export type MemberBilateralBalance = {
+  memberOwesViewerCents: number;
+  viewerOwesMemberCents: number;
+  netCents: number;
+  netDirection: 'member_owes_viewer' | 'viewer_owes_member' | 'even';
+  settled: boolean;
+};
+
+export function bilateralBalancesByMember(
+  balances: NetBalancesResponse | null,
+  viewerId: string,
+): Map<string, MemberBilateralBalance> {
+  const result = new Map<string, MemberBilateralBalance>();
+  if (!balances) return result;
+  const ensure = (memberId: string) => {
+    let entry = result.get(memberId);
+    if (!entry) {
+      entry = { memberOwesViewerCents: 0, viewerOwesMemberCents: 0, netCents: 0, netDirection: 'even', settled: true };
+      result.set(memberId, entry);
+    }
+    return entry;
+  };
+  for (const ob of balances.obligations) {
+    const remaining = Math.max(0, ob.confirmedRemainingCents);
+    if (remaining <= 0) continue;
+    if (ob.fromUserId === viewerId && ob.toUserId !== viewerId) {
+      ensure(ob.toUserId).viewerOwesMemberCents += remaining;
+    } else if (ob.toUserId === viewerId && ob.fromUserId !== viewerId) {
+      ensure(ob.fromUserId).memberOwesViewerCents += remaining;
+    }
+  }
+  for (const entry of result.values()) {
+    entry.netCents = entry.memberOwesViewerCents - entry.viewerOwesMemberCents;
+    entry.netDirection = entry.netCents > 0 ? 'member_owes_viewer' : entry.netCents < 0 ? 'viewer_owes_member' : 'even';
+    entry.settled = entry.memberOwesViewerCents === 0 && entry.viewerOwesMemberCents === 0;
+  }
+  return result;
+}
+
 export function GroupsContextSidebar({
   group,
   userId,
@@ -495,6 +542,34 @@ export function GroupsContextSidebar({
   const isArchived = Boolean(group?.archivedAt);
   const summary = group && !loading && !error ? summarizeGroupLifecycle(proposals, userId) : null;
   const badge = summary ? summary.rows.filter(row => row.id === 'needs_attention')[0]?.count : undefined;
+
+  // Bilateral balances for the member rows, loaded once per selected group from the #113
+  // net-balances endpoint. Stale group responses are discarded via createLatestOnly.
+  const [balances, setBalances] = useState<NetBalancesResponse | null>(null);
+  const [openMemberId, setOpenMemberId] = useState<string | null>(null);
+  const balanceLatest = useRef(createLatestOnly());
+  const groupId = group?.id ?? null;
+  useEffect(() => {
+    const requests = balanceLatest.current;
+    setBalances(null);
+    setOpenMemberId(null);
+    if (!groupId) return;
+    void (async () => {
+      const result = await requests(async () => {
+        const response = await fetch(`/api/groups/${groupId}/net-balances?mode=reported`, {
+          credentials: 'same-origin', cache: 'no-store',
+        });
+        if (!response.ok) return null;
+        return await response.json() as NetBalancesResponse;
+      });
+      if (result && result.groupId === groupId) setBalances(result);
+    })();
+    return () => requests.invalidate();
+  }, [groupId]);
+  const memberBalances = bilateralBalancesByMember(
+    balances && balances.groupId === groupId ? balances : null,
+    userId,
+  );
 
   return (
     <ContextSidebar
@@ -592,17 +667,61 @@ export function GroupsContextSidebar({
                 <span className="context-subtle">{members.length}</span>
               </div>
               <ul className="context-member-list">
-                {members.map(member => (
-                  <li key={member.id} className="context-member-row">
-                    <span className="member-avatar context-avatar" aria-hidden="true">
-                      {Array.from(member.name.trim())[0]?.toLocaleUpperCase() ?? ''}
-                    </span>
-                    <span className="context-member-name">{member.name}</span>
-                    {member.id === group.ownerId && (
-                      <span className="context-pill">Owner</span>
-                    )}
-                  </li>
-                ))}
+                {members.map(member => {
+                  const balance = member.id === userId ? undefined : memberBalances.get(member.id);
+                  const netLabel = member.id === userId
+                    ? null
+                    : balance
+                      ? memberNetSummary({
+                        netCents: balance.netCents,
+                        netDirection: balance.netDirection,
+                        settled: balance.settled,
+                        viewerOwesOutstandingCents: balance.viewerOwesMemberCents,
+                        memberOwesOutstandingCents: balance.memberOwesViewerCents,
+                      }, member.name)
+                      : 'No outstanding balance';
+                  const isOpen = openMemberId === member.id;
+                  return (
+                    <li key={member.id} className="context-member-row">
+                      <div className="context-member-main">
+                        <span className="member-avatar context-avatar" aria-hidden="true">
+                          {Array.from(member.name.trim())[0]?.toLocaleUpperCase() ?? ''}
+                        </span>
+                        <span className="context-member-name">{member.name}</span>
+                        {member.id === group.ownerId && (
+                          <span className="context-pill">Owner</span>
+                        )}
+                      </div>
+                      {member.id !== userId && (
+                        <div className="context-member-balance">
+                          <span
+                            className={`context-member-net${balance && !balance.settled && balance.netDirection !== 'even' ? ` context-net-${balance.netDirection}` : ''}`}
+                          >
+                            {netLabel}
+                          </span>
+                          <button
+                            type="button"
+                            className="text-button context-member-balance-toggle"
+                            aria-expanded={isOpen}
+                            aria-label={`Balance with ${member.name}: ${netLabel}`}
+                            onClick={() => setOpenMemberId(isOpen ? null : member.id)}
+                          >
+                            {isOpen ? 'Hide' : 'Details'}
+                          </button>
+                        </div>
+                      )}
+                      {isOpen && groupId && (
+                        <MemberBalanceDetail
+                          groupId={groupId}
+                          memberId={member.id}
+                          memberName={member.name}
+                          mode="reported"
+                          onClose={() => setOpenMemberId(null)}
+                        />
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             </section>
           )}
