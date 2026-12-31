@@ -132,7 +132,7 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
     // Verify persistence across reload and no horizontal overflow at mobile viewport
     await alice.reload();
     await alice.getByRole('button', { name: 'Kitchen67', exact: true }).click();
-    await alice.getByRole('button', { name: /Microwave/ }).first().click();
+    await alice.getByRole('button', { name: 'Manual Compact Microwave', exact: true }).click();
     await alice.getByText('Offer details').first().click();
     await expect(alice.getByText(/User-entered estimate · Unverified/)).toBeVisible();
     const overflow = await alice.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);

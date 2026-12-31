@@ -44,7 +44,7 @@ test('a group member joins an approved purchase and both participants approve th
       await page.goto('/groups');
       await page.getByRole('button', { name: 'Join Crew', exact: true }).click();
     }
-    await joiner.getByRole('button', { name: /Floor lamp/ }).click();
+    await joiner.getByRole('button', { name: 'Floor lamp', exact: true }).click();
     await expect(joiner.getByText('Estimated equal share $60.00')).toBeVisible();
     await joiner.getByRole('button', { name: 'Request to join' }).click();
     await expect(joiner.getByText('Your request is pending.')).toBeVisible();
