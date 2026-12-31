@@ -31,11 +31,12 @@ async function signup(index: number, label: string): Promise<Account> {
 }
 
 it('creates, edits, claims, releases, and deletes Looking to Buy needs with no obligation', async () => {
-  const [owner, member, outsider] = await Promise.all([60, 61, 62].map((n, i) => signup(n, ['Owner', 'Member', 'Outsider'][i])));
+  const [owner, member, outsider, third] = await Promise.all([60, 61, 62, 63].map((n, i) => signup(n, ['Owner', 'Member', 'Outsider', 'Third'][i])));
   const groupRes = await app.inject({ method: 'POST', url: '/api/groups', headers: owner.headers, payload: { name: 'Needs Apt' } });
   expect(groupRes.statusCode).toBe(201);
   const groupId = groupRes.json().id as string;
   await pool.query('INSERT INTO membership ("groupId", "userId") VALUES ($1, $2)', [groupId, member.id]);
+  await pool.query('INSERT INTO membership ("groupId", "userId") VALUES ($1, $2)', [groupId, third.id]);
   const needsUrl = `/api/groups/${groupId}/needs`;
 
   // Auth and validation.
@@ -82,6 +83,9 @@ it('creates, edits, claims, releases, and deletes Looking to Buy needs with no o
   expect(obligations.rowCount).toBe(0);
 
   // Release the claim: it returns to NEEDED, preserving the logical item, and drops working participants.
+  // A member who is neither the claimer nor the group owner cannot release someone else's claim.
+  expect((await app.inject({ method: 'POST', url: `${base}/release-need`, headers: third.headers, payload: { expectedVersion: 1 } })).statusCode).toBe(403);
+  expect((await app.inject({ method: 'POST', url: `${base}/release-need`, headers: outsider.headers, payload: { expectedVersion: 1 } })).statusCode).toBe(404);
   const release = await app.inject({ method: 'POST', url: `${base}/release-need`, headers: member.headers, payload: { expectedVersion: 1 } });
   expect(release.statusCode).toBe(200);
   expect(release.json()).toMatchObject({ status: 'NEEDED' });

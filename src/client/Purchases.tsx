@@ -78,6 +78,7 @@ const json = (method: string, body: unknown): RequestInit => ({ method, headers:
 export function Purchases({
   groupId,
   groupName,
+  groupOwnerId,
   active,
   preloadList = false,
   members,
@@ -92,6 +93,7 @@ export function Purchases({
 }: {
   groupId: string;
   groupName?: string;
+  groupOwnerId?: string | null;
   active: boolean;
   preloadList?: boolean;
   members: Member[];
@@ -389,7 +391,7 @@ export function Purchases({
             groupId={groupId}
             items={list}
             userId={userId}
-            groupOwnerId={null}
+            groupOwnerId={groupOwnerId ?? null}
             busy={busy}
             onChanged={() => refresh()}
             onClaimed={id => void action(() => openPurchase(id))}

@@ -902,6 +902,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
                   <Purchases
                     key={selected.id + ':' + groupVisit}
                     groupId={selected.id}
+                    groupOwnerId={selected.ownerId}
                     active={tab === 'groups'}
                     preloadList={tab === 'discover' && !demoDiscoveryEnabled}
                     members={members}
