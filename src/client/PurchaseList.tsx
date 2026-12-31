@@ -331,18 +331,29 @@ export function PurchaseList({
                         {onTogglePin && p.status !== 'NEEDED' && (() => {
                           const personalPinned = pins?.personal.has(p.id) ?? false;
                           const groupPinned = pins?.group.has(p.id) ?? false;
+                          const pinIcon = (filled: boolean) => (
+                            <svg className="pin-icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"
+                              fill={filled ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M9.5 1.5 14.5 6.5l-2 .5-3 3-.5 3.5-2-2-3.5 3.5 3.5-3.5-2-2 3.5-.5 3-3 .5-2Z" />
+                            </svg>
+                          );
                           return (
                             <div className="proposal-card-pin">
-                              <button type="button" className="text-button" disabled={busy}
+                              <button type="button" className="pin-icon-button" disabled={busy}
                                 aria-pressed={personalPinned}
+                                title={personalPinned ? 'Unpin from your dashboard' : 'Pin to your dashboard'}
+                                aria-label={personalPinned ? `Unpin ${title} from your dashboard` : `Pin ${title} to your dashboard`}
                                 onClick={() => onTogglePin(p.id, 'personal', !personalPinned)}>
-                                {personalPinned ? 'Unpin' : 'Pin'}
+                                {pinIcon(personalPinned)}
                               </button>
                               {isGroupOwner && (
-                                <button type="button" className="text-button" disabled={busy}
+                                <button type="button" className={groupPinned ? 'pin-icon-button is-group is-active' : 'pin-icon-button is-group'} disabled={busy}
                                   aria-pressed={groupPinned}
+                                  title={groupPinned ? 'Unpin for the whole group' : 'Pin for the whole group'}
+                                  aria-label={groupPinned ? `Unpin ${title} for the whole group` : `Pin ${title} for the whole group`}
                                   onClick={() => onTogglePin(p.id, 'group', !groupPinned)}>
-                                  {groupPinned ? 'Unpin for group' : 'Pin for group'}
+                                  {pinIcon(groupPinned)}
+                                  <span className="pin-icon-group-dot" aria-hidden="true" />
                                 </button>
                               )}
                             </div>
