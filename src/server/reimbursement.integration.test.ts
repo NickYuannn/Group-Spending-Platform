@@ -5,6 +5,7 @@ import { GUEST_SESSION_COOKIE_NAME } from '../shared/guest.js';
 import type { ReimbursementObligationView } from '../shared/settlement.js';
 import { buildApp } from './app.js';
 import { createAuth } from './auth.js';
+import { expectTruncateRejectedAsAppendOnly } from './testPoolHelpers.js';
 
 const databaseURL = process.env.DATABASE_URL;
 if (!databaseURL) throw new Error('DATABASE_URL is required for reimbursement integration tests');
@@ -449,7 +450,7 @@ describe('external reimbursement tracking with buyer confirmation and disputes (
     const eventId = finalSummary.events[0].id as string;
     await expect(pool.query('UPDATE "settlement_event" SET "amountCents" = 1 WHERE id = $1', [eventId])).rejects.toThrow(/append-only/i);
     await expect(pool.query('DELETE FROM "settlement_event" WHERE id = $1', [eventId])).rejects.toThrow(/append-only/i);
-    await expect(pool.query('TRUNCATE "settlement_event"')).rejects.toThrow(/append-only/i);
+    await expectTruncateRejectedAsAppendOnly(pool, 'settlement_event');
 
     // Every event persisted with snapshot reference
     const snapCheck = await pool.query<{ count: string }>(
