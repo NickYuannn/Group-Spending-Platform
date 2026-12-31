@@ -39,6 +39,7 @@ function makeItem(
 describe('purchaseDashboard constants', () => {
   it('defines non-overlapping sections in strict precedence order', () => {
     expect(DASHBOARD_SECTIONS.map(s => s.id)).toEqual([
+      'looking_to_buy',
       'needs_attention',
       'in_progress',
       'ready_to_purchase',
@@ -51,6 +52,7 @@ describe('purchaseDashboard constants', () => {
   it('defines required filters and sorts', () => {
     expect(DASHBOARD_FILTERS.map(f => f.id)).toEqual([
       'all',
+      'looking_to_buy',
       'needs_attention',
       'awaiting_payment',
       'ready_to_purchase',
@@ -70,6 +72,15 @@ describe('purchaseDashboard constants', () => {
 });
 
 describe('classifyDashboardItem precedence and role matrix', () => {
+  it('places a NEEDED planning item in looking_to_buy with a claim action for participants', () => {
+    const need = classifyDashboardItem(makeItem('n1', 'NEEDED', { isParticipant: true }));
+    expect(need.section).toBe('looking_to_buy');
+    expect(need.actionLabel).toBe('Claim or propose this purchase');
+    expect(need.contextLabel).toBe('Looking to buy');
+    expect(need.settlementStatus).toBe('none');
+    expect(need.hasOutstandingObligation).toBe(false);
+  });
+
   it('places DRAFT in needs_attention for participants and in_progress for non-participants', () => {
     const participantDraft = classifyDashboardItem(makeItem('d1', 'DRAFT', { isParticipant: true }));
     expect(participantDraft.section).toBe('needs_attention');
@@ -328,6 +339,7 @@ describe('sorting, null handling, filtering, and non-overlapping grouping', () =
     ]);
     expect(grouped.counts).toEqual({
       all: 9,
+      looking_to_buy: 0,
       needs_attention: 1,
       awaiting_payment: 2, // #9 AWAITING_FUNDING and #5 PURCHASE_REPORTED (outstanding 5000)
       ready_to_purchase: 2,

@@ -199,6 +199,7 @@ export const proposal = pgTable('proposal', {
   archivedAt: timestamp('archivedAt', { withTimezone: true }),
   archivedBy: text('archivedBy').references(() => user.id),
   mode: text('mode'),
+  claimedBy: text('claimedBy').references(() => user.id),
   checkoutOpenedAt: timestamp('checkoutOpenedAt', { withTimezone: true }),
   purchaseRecordedAt: timestamp('purchaseRecordedAt', { withTimezone: true }),
   settledAt: timestamp('settledAt', { withTimezone: true }),

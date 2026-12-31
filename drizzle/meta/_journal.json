@@ -218,6 +218,13 @@
       "when": 1798645789917,
       "tag": "0030_account_deletion",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798681172178,
+      "tag": "0031_proposal_claimed_by",
+      "breakpoints": true
     }
   ]
 }

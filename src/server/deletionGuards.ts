@@ -137,7 +137,9 @@ interface ProposalProtectionRow {
 
 function summarizeProposalProtection(row: ProposalProtectionRow): string[] {
   const reasons: string[] = [];
-  if (row.status !== 'DRAFT') reasons.push(`status is ${row.status}`);
+  // A NEEDED planning item (Looking to Buy, #109) is as uncommitted as a DRAFT: no price,
+  // participants, consent, funding, or obligations, so it is deletable on the same terms.
+  if (row.status !== 'DRAFT' && row.status !== 'NEEDED') reasons.push(`status is ${row.status}`);
   if (row.fundingVersionId !== null) reasons.push('funding has been started');
   if (row.checkoutOpenedAt !== null) reasons.push('checkout was opened');
   if (row.mode !== null) reasons.push(`mode is ${row.mode}`);

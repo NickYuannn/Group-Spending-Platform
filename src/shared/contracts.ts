@@ -40,6 +40,26 @@ export const proposalDraftSchema = z.object({
 });
 export const editProposalSchema = proposalDraftSchema.safeExtend({ expectedVersion: z.number().int().min(1).max(2147483646) }).strict();
 export const submitProposalSchema = z.object({ expectedVersion: z.number().int().min(1).max(2147483646) }).strict();
+
+// "Looking to Buy" planning needs (#109): a lightweight, title-only shared item a group wants
+// before choosing a product, price, buyer, or splitters. It is the same logical proposal in a
+// NEEDED planning status — not a parallel shopping-list model — so claiming it later reuses the
+// existing negotiation, allocation, and consent flow. Rough budget is a single optional amount
+// (matching mainstream shared-list apps), never an obligation at this stage.
+export const needDraftSchema = z.object({
+  item: z.string().trim().min(1).max(200),
+  notes: z.string().trim().max(4000).refine(isDatabaseText, 'Invalid notes').optional(),
+  budgetCents: cents.min(1).nullable().optional(),
+}).strict();
+export const editNeedSchema = needDraftSchema.safeExtend({
+  expectedVersion: z.number().int().min(1).max(2147483646),
+}).strict();
+export const claimNeedSchema = z.object({
+  expectedVersion: z.number().int().min(1).max(2147483646),
+}).strict();
+export const releaseNeedSchema = z.object({
+  expectedVersion: z.number().int().min(1).max(2147483646),
+}).strict();
 export const reviseProposalSchema = editProposalSchema.safeExtend({ buyerId: z.string().min(1), allocation: allocationSchema }).strict().superRefine((value, context) => {
   if (!value.participantIds.includes(value.buyerId)) context.addIssue({ code: 'custom', message: 'Buyer must be a participant', path: ['buyerId'] });
   if (value.productUrl === null || value.totalCents === null) context.addIssue({ code: 'custom', message: 'Product and total required' });

@@ -1,0 +1,2 @@
+ALTER TABLE "proposal" ADD COLUMN "claimedBy" text;--> statement-breakpoint
+ALTER TABLE "proposal" ADD CONSTRAINT "proposal_claimedBy_user_id_fk" FOREIGN KEY ("claimedBy") REFERENCES "public"."user"("id") ON DELETE no action ON UPDATE no action;
