@@ -262,16 +262,11 @@ export function PurchaseList({
                       && typeof p.approvedCount === 'number';
                     return (
                       <li key={p.id} className="proposal-card">
-                        <div className="proposal-card-media" aria-hidden="true">
-                          {p.imagePath && import.meta.env.VITE_ENABLE_DISCOVERY === 'true' ? (
+                        {p.imagePath && import.meta.env.VITE_ENABLE_DISCOVERY === 'true' && (
+                          <div className="proposal-card-media" aria-hidden="true">
                             <img src={p.imagePath} alt="" width={320} height={180} loading="lazy" />
-                          ) : (
-                            <svg className="proposal-card-placeholder" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="M6 8h12l-1 11a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L6 8Z" />
-                              <path d="M9 8V6a3 3 0 0 1 6 0v2" />
-                            </svg>
-                          )}
-                        </div>
+                          </div>
+                        )}
                         <div className="proposal-card-body">
                           <h6 id={titleId} className="proposal-card-title">{title}</h6>
                           <div className="proposal-card-badges">

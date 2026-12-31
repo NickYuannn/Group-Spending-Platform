@@ -705,7 +705,7 @@ export function Purchases({
             </p>
           ) : (
             <>
-              <div className="row-actions">
+              <div className="row-actions decision-actions">
                 <button className="ghost-button" disabled={busy} onClick={() => setEditBase(detail)}>{detail.proposal.status === 'DRAFT' ? 'Edit draft' : 'Revise proposal'}</button>
                 {detail.proposal.status === 'DRAFT' && <button className="ink-button-small" disabled={busy} onClick={() => mutate('submit', {})}>Submit</button>}
                 {detail.proposal.status !== 'DRAFT' && version.participantIds.includes(userId) && <>
