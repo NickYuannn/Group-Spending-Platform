@@ -297,10 +297,31 @@ export function registerRecurringTemplates(app: FastifyInstance, auth: Auth, poo
       if (!input.success) throw new RecurringError(400, 'Invalid recurring action');
       const template = await current(client, group.id, params.data.templateId);
       if (!managesRecurring(group, actor, template)) throw new RecurringError(404, 'Recurring template not found');
-      const state = input.data.action === 'pause' ? 'paused' : 'ended';
-      if (template.version !== input.data.expectedVersion || (template.state === 'ended' && state !== 'ended')) {
+      if (template.version !== input.data.expectedVersion || template.state === 'ended') {
         throw new RecurringError(409, 'Recurring template ended or the version changed');
       }
+      if (input.data.action === 'resume') {
+        if (group.archivedAt !== null) throw new RecurringError(409, GROUP_ARCHIVED_ERROR);
+        if (template.state !== 'paused') throw new RecurringError(409, 'Only a paused agreement can resume.');
+        // Resume may only reactivate generation when consent is still complete and valid: every
+        // participant's latest decision is accept and enrollment/payout snapshots still match.
+        // Otherwise a revision must collect fresh consent, so generation stays suspended.
+        const { authorized } = await recurringEnrollmentStatus(client, template);
+        const decisions = await readDecisions(client, template);
+        const consented = authorized
+          && template.terms.participantKeys.every(key => decisions.get(key) === 'accept');
+        if (!consented) throw new RecurringError(409, 'Collect fresh consent before resuming. Revise the terms to re-enroll participants.');
+        await client.query(
+          `UPDATE recurring_template
+           SET state = 'active',
+               "firstActivatedAt" = COALESCE("firstActivatedAt", clock_timestamp()),
+               "lastActivatedAt" = clock_timestamp()
+           WHERE id = $1`,
+          [template.id],
+        );
+        return view(client, group, actor, { ...template, state: 'active' });
+      }
+      const state = input.data.action === 'pause' ? 'paused' : 'ended';
       await client.query('UPDATE recurring_template SET state = $2 WHERE id = $1', [template.id, state]);
       return view(client, group, actor, { ...template, state });
     });

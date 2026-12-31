@@ -59,7 +59,7 @@ export const recurringDecisionSchema = z.strictObject({
 });
 export const recurringStateChangeSchema = z.strictObject({
   expectedVersion: expectedVersionSchema,
-  action: z.enum(['pause', 'end']),
+  action: z.enum(['pause', 'resume', 'end']),
 });
 export type RecurringTemplateState = 'pending' | 'active' | 'paused' | 'ended';
 export type RecurringDecision = z.infer<typeof recurringDecisionSchema>['decision'];

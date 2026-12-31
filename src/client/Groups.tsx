@@ -13,6 +13,7 @@ import { createLatestOnly } from './latest.js';
 import { formatDollars } from './OfferSummary.js';
 import { useRevalidate } from './revalidate.js';
 import { PROPOSAL_NOTIFICATIONS_ID, Purchases, type PendingOffer, type PurchaseListSnapshot } from './Purchases.js';
+import { RecurringCostsPanel } from './RecurringTemplates.js';
 import { SocialPanel, type FriendEntry, type IncomingGroupInvite, type SocialSnapshot } from './SocialPanel.js';
 import { restartToastTimer } from './toast.js';
 
@@ -920,6 +921,16 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
                   groupId={selected.id}
                   active={tab === 'groups'}
                   refreshKey={`${groupVisit}:${(visibleGroupList?.items ?? []).map(item => `${item.id}:${item.currentVersion}:${item.status}`).join('|')}`}
+                />
+              )}
+
+              {members.length > 0 && (
+                <RecurringCostsPanel
+                  key={selected.id + ':recurring:' + groupVisit}
+                  groupId={selected.id}
+                  members={members}
+                  userId={userId}
+                  active={tab === 'groups'}
                 />
               )}
 
