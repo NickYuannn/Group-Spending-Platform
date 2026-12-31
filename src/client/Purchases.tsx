@@ -6,6 +6,7 @@ import { isProposalLockedStatus } from '../shared/checkout.js';
 import { isFundingLockedStatus } from '../shared/sandbox.js';
 import { OfferSummary, formatDollars, type SelectedOfferDraft } from './DiscoveryPanel.js';
 import { PurchaseList, ProposalStatus, type PurchaseListItem } from './PurchaseList.js';
+import { LookingToBuyPanel } from './LookingToBuyPanel.js';
 import { ProposalForm, cents } from './ProposalForm.js';
 import { createLatestOnly } from './latest.js';
 import { useRevalidate } from './revalidate.js';
@@ -77,6 +78,7 @@ const json = (method: string, body: unknown): RequestInit => ({ method, headers:
 export function Purchases({
   groupId,
   groupName,
+  groupOwnerId,
   active,
   preloadList = false,
   members,
@@ -91,6 +93,7 @@ export function Purchases({
 }: {
   groupId: string;
   groupName?: string;
+  groupOwnerId?: string | null;
   active: boolean;
   preloadList?: boolean;
   members: Member[];
@@ -383,11 +386,22 @@ export function Purchases({
         <button data-new-proposal className="ink-button-small" disabled={busy} onClick={() => { returnCard.current = null; clearDetail(); setEditBase(null); setStagedOffer(null); setFormKey(`new-${Date.now()}`); setCreating(true); }}>New proposal</button>
       </div>
       {loading ? <p className="prompt-muted">Loading proposals…</p> : (
-        <PurchaseList
-          proposals={list}
-          busy={busy}
-          onOpen={id => action(() => openPurchase(id))}
-        />
+        <>
+          <LookingToBuyPanel
+            groupId={groupId}
+            items={list}
+            userId={userId}
+            groupOwnerId={groupOwnerId ?? null}
+            busy={busy}
+            onChanged={() => refresh()}
+            onClaimed={id => void action(() => openPurchase(id))}
+          />
+          <PurchaseList
+            proposals={list}
+            busy={busy}
+            onOpen={id => action(() => openPurchase(id))}
+          />
+        </>
       )}
     </div>
 

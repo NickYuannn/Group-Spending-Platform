@@ -1,6 +1,7 @@
 export type DashboardItemKind = 'proposal' | 'receipt' | 'recurring';
 
 export type DashboardSectionId =
+  | 'looking_to_buy'
   | 'needs_attention'
   | 'in_progress'
   | 'ready_to_purchase'
@@ -10,6 +11,7 @@ export type DashboardSectionId =
 
 export type DashboardFilter =
   | 'all'
+  | 'looking_to_buy'
   | 'needs_attention'
   | 'awaiting_payment'
   | 'ready_to_purchase'
@@ -61,6 +63,9 @@ export type PurchaseDashboardItem = {
   cancelledAt?: string | null;
   cancelledBy?: string | null;
   cancellationReason?: string | null;
+  createdBy?: string | null;
+  claimedBy?: string | null;
+  requirements?: string;
 };
 
 export type DashboardSectionDef = {
@@ -70,6 +75,11 @@ export type DashboardSectionDef = {
 };
 
 export const DASHBOARD_SECTIONS: readonly DashboardSectionDef[] = [
+  {
+    id: 'looking_to_buy',
+    label: 'Looking to buy',
+    description: 'Things the group wants before choosing a product, price, or buyer.',
+  },
   {
     id: 'needs_attention',
     label: 'Needs your attention',
@@ -103,16 +113,18 @@ export const DASHBOARD_SECTIONS: readonly DashboardSectionDef[] = [
 ];
 
 export const DASHBOARD_SECTION_RANK: Readonly<Record<DashboardSectionId, number>> = {
-  needs_attention: 0,
-  in_progress: 1,
-  ready_to_purchase: 2,
-  purchased_unsettled: 3,
-  completed: 4,
-  cancelled: 5,
+  looking_to_buy: 0,
+  needs_attention: 1,
+  in_progress: 2,
+  ready_to_purchase: 3,
+  purchased_unsettled: 4,
+  completed: 5,
+  cancelled: 6,
 };
 
 export const DASHBOARD_FILTERS: readonly { id: DashboardFilter; label: string }[] = [
   { id: 'all', label: 'All' },
+  { id: 'looking_to_buy', label: 'Looking to buy' },
   { id: 'needs_attention', label: 'Needs attention' },
   { id: 'awaiting_payment', label: 'Awaiting payment' },
   { id: 'ready_to_purchase', label: 'Ready to purchase' },
@@ -269,6 +281,14 @@ export function classifyDashboardItem<T extends PurchaseDashboardItem>(
   let yourRemainingToReportCents: number | null = null;
 
   switch (item.status) {
+    case 'NEEDED':
+      section = 'looking_to_buy';
+      contextLabel = 'Looking to buy';
+      if (isParticipant) {
+        actionLabel = 'Claim or propose this purchase';
+      }
+      break;
+
     case 'CANCELLED':
     case 'EXPIRED':
     case 'REFUNDED':
@@ -416,6 +436,7 @@ export function countDashboardFilters<T extends PurchaseDashboardItem>(
 ): Record<DashboardFilter, number> {
   const counts: Record<DashboardFilter, number> = {
     all: 0,
+    looking_to_buy: 0,
     needs_attention: 0,
     awaiting_payment: 0,
     ready_to_purchase: 0,
