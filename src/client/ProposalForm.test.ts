@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_CENTS } from '../shared/allocation.js';
 import {
+  autoImportHref,
   computeEstimatedTotalCents,
   computeSplitPreview,
   reconcileGroupMembers,
@@ -304,5 +305,39 @@ describe('computeSplitPreview zero-total custom validation', () => {
       percentValues: {},
     });
     expect(balancedZero.status).toBe('ready');
+  });
+});
+
+describe('autoImportHref (auto-on-paste trigger decision)', () => {
+  const productUrl = 'https://vendor.example/products/kettle';
+
+  it('returns the normalized href for a single complete HTTPS link not yet auto-imported', () => {
+    expect(autoImportHref(productUrl, null)).toBe(productUrl);
+    expect(autoImportHref('  ' + productUrl + '  ', null)).toBe(productUrl);
+  });
+
+  it('strips tracking params but keeps a clean href importable on paste', () => {
+    expect(autoImportHref(productUrl + '?utm_medium=test', null)).toBe(productUrl);
+  });
+
+  it('does not auto-import links that still carry non-tracking query parameters', () => {
+    // Query-bearing links stay usable for manual Import, never auto-fire.
+    expect(autoImportHref(productUrl + '?variant=large', null)).toBeNull();
+  });
+
+  it('rejects incomplete, non-HTTPS, credential-bearing, or multi-token pastes', () => {
+    expect(autoImportHref('vendor.example/products/kettle', null)).toBeNull();
+    expect(autoImportHref('http://vendor.example/products/kettle', null)).toBeNull();
+    expect(autoImportHref('https://user:pass@vendor.example/products/kettle', null)).toBeNull();
+    expect(autoImportHref('see https://vendor.example/products/kettle now', null)).toBeNull();
+    expect(autoImportHref('', null)).toBeNull();
+    expect(autoImportHref('not a url', null)).toBeNull();
+  });
+
+  it('de-duplicates: skips a link that was already auto-imported (same link pasted twice)', () => {
+    expect(autoImportHref(productUrl, productUrl)).toBeNull();
+    // A different link still imports even if another was imported before.
+    expect(autoImportHref('https://vendor.example/products/mug', productUrl))
+      .toBe('https://vendor.example/products/mug');
   });
 });

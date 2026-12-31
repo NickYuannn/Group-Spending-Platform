@@ -525,6 +525,21 @@ function memberInitial(name: string): string {
   return Array.from(name.trim())[0]?.toLocaleUpperCase() ?? '';
 }
 
+/**
+ * Decides whether a pasted value should auto-initiate a single import, and with which normalized href.
+ * Returns null unless the value is one complete, cleanable HTTPS link with no trailing query or extra text,
+ * and is not the link that was already auto-imported. Typing never reaches this; only paste does.
+ */
+export function autoImportHref(nextValue: string, lastImportedHref: string | null): string | null {
+  // cleanImportUrl already requires a single whitespace-free HTTPS token without credentials,
+  // so multi-word pastes and malformed input return null here.
+  const url = cleanImportUrl(nextValue);
+  // Leftover query (e.g. a variant selector) stays usable for manual Import but never auto-fires.
+  if (!url || url.search) return null;
+  if (lastImportedHref === url.href) return null;
+  return url.href;
+}
+
 const importMessages = {
   invalid: 'Enter a public HTTPS product or booking link.',
   unsupported: 'Automatic import is unavailable for this link. Enter the details below.',
@@ -599,7 +614,16 @@ export function ProposalForm({
   const formEdits = useRef(new Set<string>());
   const sourceValues = useRef(!initial && initialOffer ? offerFieldValues(initialOffer.preview) : {});
   const totalIsDerived = useRef(sourceValues.current.budget !== undefined);
-  useEffect(() => () => importRequest.current?.abort(), [groupId]);
+  // Debounced auto-import on paste: fires one import after the field settles, never per keystroke.
+  const autoImportTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoImportedHref = useRef<string | null>(null);
+  const cancelAutoImport = () => {
+    if (autoImportTimer.current !== null) {
+      clearTimeout(autoImportTimer.current);
+      autoImportTimer.current = null;
+    }
+  };
+  useEffect(() => () => { importRequest.current?.abort(); cancelAutoImport(); }, [groupId]);
   const [totalText, setTotalText] = useState(() => {
     if (initial) return dollars(initial.totalCents);
     const known = initialOffer ? knownOfferSubtotalCents(initialOffer.preview).allInCents : null;
@@ -894,10 +918,10 @@ export function ProposalForm({
     return previous;
   }
 
-  async function importLink() {
+  async function importLink(explicitHref?: string) {
     const previous = discardSourceValues();
     clearImport();
-    const url = cleanImportUrl(urlText);
+    const url = cleanImportUrl(explicitHref ?? urlText);
     if (!url) {
       setImportStatus(importMessages.invalid);
       return;
@@ -906,6 +930,8 @@ export function ProposalForm({
     const controller = new AbortController();
     importRequest.current = controller;
     setUrlText(url.href);
+    // Remember the imported link so an identical later paste does not auto-import again.
+    autoImportedHref.current = url.href;
     setImportBusy(true);
     setImportStatus('Importing link…');
     const editedWhileLoading = new Set<string>();
@@ -947,6 +973,22 @@ export function ProposalForm({
     } finally {
       if (!controller.signal.aborted) setImportBusy(false);
     }
+  }
+
+  // Milliseconds to wait after a paste before auto-initiating a single import.
+  const autoImportDelayMs = 600;
+
+  /** Schedules one debounced import when a complete, supported link is pasted. Never fires per keystroke. */
+  function scheduleAutoImport(nextValue: string) {
+    cancelAutoImport();
+    const href = autoImportHref(nextValue, autoImportedHref.current);
+    if (!href) return;
+    autoImportTimer.current = setTimeout(() => {
+      autoImportTimer.current = null;
+      // A newer paste/edit cancels this timer, so reaching here means the field still holds this link.
+      autoImportedHref.current = href;
+      void importLink(href);
+    }, autoImportDelayMs);
   }
 
   const offerMatchesUrl = !offerDraft || urlText.trim() === offerDraft.preview.url;
@@ -1094,11 +1136,18 @@ export function ProposalForm({
                 <span>Product link <span className="proposal-optional">(product or booking)</span></span>
                 <input name="url" type="url" value={urlText}
                   onChange={event => {
+                    cancelAutoImport();
+                    const nextValue = event.target.value;
+                    const pasted = (event.nativeEvent as InputEvent).inputType === 'insertFromPaste';
+                    // Reset the auto-import de-dup marker on any manual edit that is not the paste itself.
+                    if (!pasted) autoImportedHref.current = null;
                     discardSourceValues();
                     clearImport();
                     setBookingLink(false);
-                    if (!sameImportLocation(urlText, event.target.value)) setRecognizedBookingLink(false);
-                    setUrlText(event.target.value);
+                    if (!sameImportLocation(urlText, nextValue)) setRecognizedBookingLink(false);
+                    setUrlText(nextValue);
+                    // Pasting a complete supported link auto-initiates one debounced import; typing never does.
+                    if (pasted) scheduleAutoImport(nextValue);
                   }}
                   placeholder="https://merchant.example/item" maxLength={2048} required={revision}
                   aria-invalid={urlError ? true : undefined} />
