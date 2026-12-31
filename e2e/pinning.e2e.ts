@@ -33,7 +33,7 @@ test('pins a proposal to the dashboard personally and for the group on mobile', 
 
     // Pin personally via the card control; a Pinned area appears with the item.
     const card = board.locator('.dashboard-sections .proposal-card', { hasText: 'New blender' });
-    await card.getByRole('button', { name: 'Pin', exact: true }).click();
+    await card.getByRole('button', { name: 'Pin New blender to your dashboard', exact: true }).click();
     const pinned = board.getByRole('region', { name: 'Pinned items' });
     await expect(pinned).toBeVisible();
     await expect(pinned.getByText('New blender')).toBeVisible();
@@ -41,7 +41,7 @@ test('pins a proposal to the dashboard personally and for the group on mobile', 
     await expect(board.locator('.dashboard-sections').getByRole('heading', { name: 'New blender' })).toHaveCount(1);
 
     // The owner can also pin for the whole group; the pinned entry shows a Group marker.
-    await card.getByRole('button', { name: 'Pin for group' }).click();
+    await card.getByRole('button', { name: 'Pin New blender for the whole group', exact: true }).click();
     await expect(pinned.getByText('Group', { exact: true })).toBeVisible();
 
     // No horizontal overflow on a 390px mobile viewport.

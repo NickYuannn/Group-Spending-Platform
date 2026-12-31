@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import type { PurchaseListItem } from './PurchaseList.js';
 import { formatDollars, parseDollarCents } from './DiscoveryPanel.js';
 
@@ -93,6 +93,7 @@ export function LookingToBuyPanel({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [localBusy, setLocalBusy] = useState(false);
   const [error, setError] = useState('');
+  const helpId = useId();
   const needs = items.filter(item => item.status === 'NEEDED');
   const disabled = busy || localBusy;
 
@@ -107,17 +108,26 @@ export function LookingToBuyPanel({
   return (
     <section className="looking-to-buy proposal-section space-y-3" aria-labelledby="looking-to-buy-heading">
       <div className="group-detail-header">
-        <h5 id="looking-to-buy-heading" className="prompt-label">Looking to buy</h5>
+        <div className="heading-with-help">
+          <h5 id="looking-to-buy-heading" className="prompt-label">Looking to buy</h5>
+          <button type="button" className="help-icon-button" popoverTarget={helpId}
+            aria-label="What is Looking to buy?" title="What is Looking to buy?">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="8" cy="8" r="6.5" />
+              <path d="M6.2 6.1a1.8 1.8 0 0 1 3.4.6c0 1.2-1.6 1.5-1.6 2.6" />
+              <circle cx="8" cy="11.6" r=".35" fill="currentColor" stroke="none" />
+            </svg>
+          </button>
+          <div id={helpId} className="help-popover" popover="auto" role="tooltip">
+            <p>Track things the group wants before picking a product, price, or buyer. Adding a need creates no cost or obligation. When someone is ready, they can claim it and propose how to split it.</p>
+          </div>
+        </div>
         {!adding && (
           <button type="button" className="ghost-button context-compact-button" disabled={disabled} onClick={() => { setEditingId(null); setAdding(true); }}>
             Add a need
           </button>
         )}
       </div>
-      <p className="prompt-muted">
-        Track things the group wants before picking a product, price, or buyer. Adding a need creates no cost or
-        obligation. When someone is ready, they can claim it and propose how to split it.
-      </p>
       {error && <p className="error-text" role="alert">{error}</p>}
 
       {adding && (
@@ -130,7 +140,7 @@ export function LookingToBuyPanel({
       )}
 
       {needs.length === 0 && !adding && (
-        <p className="prompt-muted">Nothing on the list yet. Add the first thing your group wants to buy.</p>
+        <p className="prompt-muted">Nothing here yet. Add the first thing your group wants to buy.</p>
       )}
 
       <ul className="looking-to-buy-list space-y-2">
