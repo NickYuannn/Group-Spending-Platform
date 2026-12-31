@@ -502,6 +502,9 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   border: 1px solid var(--line);
   color: var(--muted);
 }
+.receipt-expense-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.receipt-expense-row .receipt-expense-card { flex: 1; min-width: 0; }
+.receipt-expense-pin { flex: none; }
 .proposal-card-title {
   margin: 0;
   font-size: 21px;

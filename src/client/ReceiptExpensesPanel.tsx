@@ -225,11 +225,28 @@ export function ReceiptExpensesPanel({ groupId, members, userId, active, history
 
   const latestList = useRef(createLatestOnly());
   const latestDetail = useRef(createLatestOnly());
+  const latestPins = useRef(createLatestOnly());
   const selection = useRef<string | null>(null);
+  const [pinnedIds, setPinnedIds] = useState<ReadonlySet<string>>(new Set());
+
+  async function loadPins() {
+    const data = await latestPins.current(() => request<{ pins: Array<{ subjectType: string; subjectId: string; scope: string }> }>(`/api/groups/${groupId}/pins`).catch(() => ({ pins: [] })));
+    if (data) {
+      setPinnedIds(new Set(data.pins.filter(p => p.subjectType === 'receipt' && p.scope === 'personal').map(p => p.subjectId)));
+    }
+  }
+
+  async function togglePin(subjectId: string, pinned: boolean) {
+    await run(async () => {
+      await request(`/api/groups/${groupId}/pins`, json(pinned ? 'POST' : 'DELETE', { subjectType: 'receipt', subjectId, scope: 'personal' }));
+      await loadPins();
+    });
+  }
 
   async function loadList() {
     const current = await latestList.current(() => request<{ expenses: ReceiptSummary[] }>(`/api/groups/${groupId}/receipt-expenses`));
     if (current) setExpenses(current.expenses);
+    await loadPins();
   }
 
   async function loadDetail(id: string) {
@@ -520,11 +537,18 @@ export function ReceiptExpensesPanel({ groupId, members, userId, active, history
 
     {mode === 'list' && (loading ? <p className="prompt-muted">Loading receipt expenses…</p> : expenses.length ? (
       <ul className="receipt-expense-list">
-        {expenses.map(expense => <li key={expense.id}>
+        {expenses.map(expense => <li key={expense.id} className="receipt-expense-row">
           <button type="button" className="receipt-expense-card" onClick={() => void openReceipt(expense.id)}>
             <span><strong>{expense.merchant}</strong><small>{expense.purchasedOn} · {expense.cancelledAt ? 'Cancelled' : `Version ${expense.version}`}</small></span>
             <span>{money(expense.totalCents)}</span>
           </button>
+          {!expense.cancelledAt && (
+            <button type="button" className="text-button receipt-expense-pin" disabled={busy}
+              aria-pressed={pinnedIds.has(expense.id)}
+              onClick={() => void togglePin(expense.id, !pinnedIds.has(expense.id))}>
+              {pinnedIds.has(expense.id) ? 'Unpin' : 'Pin'}
+            </button>
+          )}
         </li>)}
       </ul>
     ) : <p className="prompt-muted">No receipts recorded for this group yet. Planning a future purchase starts with <strong>New proposal</strong> above.</p>)}

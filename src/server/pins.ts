@@ -127,6 +127,9 @@ export function registerPins(app: FastifyInstance, auth: Auth, pool: Pool, baseU
     if (input.data.scope === 'group' && scope.ownerId !== userId) {
       return reply.code(403).send({ error: 'Only the group owner can unpin an item for everyone.' });
     }
+    // DELETE intentionally omits the item-in-group existence check that POST uses: a pin row is
+    // already scoped to this group, and a member must be able to unpin an item even after it is
+    // cancelled, archived, or deleted (reads suppress it, but the stale pin should be removable).
     await pool.query(
       `DELETE FROM "item_pin"
        WHERE "groupId" = $1 AND "subjectType" = $2 AND "subjectId" = $3 AND scope = $4

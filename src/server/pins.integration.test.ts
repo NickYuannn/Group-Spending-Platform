@@ -39,6 +39,20 @@ async function draftProposal(groupId: string, buyer: Account, item: string): Pro
   return created.json().id as string;
 }
 
+async function receiptExpense(groupId: string, creator: Account, payer: Account): Promise<string> {
+  const created = await app.inject({
+    method: 'POST', url: `/api/groups/${groupId}/receipt-expenses`, headers: creator.headers,
+    payload: {
+      merchant: 'Dinner', purchasedOn: '2027-03-10', currency: 'USD', payerId: payer.id,
+      participantIds: [creator.id, payer.id],
+      items: [{ description: 'Tacos', quantity: 2, unitCents: 500, lineCents: 900, discountCents: 100 }],
+      discountCents: 100, taxCents: 70, feeCents: 30, tipCents: 100, totalCents: 999,
+    },
+  });
+  expect(created.statusCode, created.body).toBe(201);
+  return created.json().id as string;
+}
+
 it('pins items with personal isolation, owner-only group pins, idempotent toggles, and auto-suppression', async () => {
   const [owner, member, outsider] = await Promise.all([80, 81, 82].map((n, i) => signup(n, ['Owner', 'Member', 'Outsider'][i])));
   const groupRes = await app.inject({ method: 'POST', url: '/api/groups', headers: owner.headers, payload: { name: 'Pin Apt' } });
@@ -97,4 +111,34 @@ it('pins items with personal isolation, owner-only group pins, idempotent toggle
   // Archiving the group suppresses all pins in reads.
   await app.inject({ method: 'POST', url: `/api/groups/${groupId}/archive`, headers: owner.headers });
   expect(await subjects(owner.headers)).toEqual([]);
+});
+
+it('pins receipt expenses, enforces the same authorization, and suppresses on cancellation', async () => {
+  const [owner, member, outsider] = await Promise.all([83, 84, 85].map((n, i) => signup(n, ['RcptOwner', 'RcptMember', 'RcptOutsider'][i])));
+  const groupRes = await app.inject({ method: 'POST', url: '/api/groups', headers: owner.headers, payload: { name: 'Receipt Pin Apt' } });
+  expect(groupRes.statusCode).toBe(201);
+  const groupId = groupRes.json().id as string;
+  await pool.query('INSERT INTO membership ("groupId", "userId") VALUES ($1, $2)', [groupId, member.id]);
+  const pinsUrl = `/api/groups/${groupId}/pins`;
+  const subjects = async (headers: Account['headers']) =>
+    (await app.inject({ url: pinsUrl, headers })).json().pins.map((p: { subjectType: string; subjectId: string; scope: string }) => `${p.scope}:${p.subjectType}:${p.subjectId}`).sort();
+
+  const receiptId = await receiptExpense(groupId, owner, member);
+
+  // A fabricated receipt id is rejected; an outsider cannot pin.
+  expect((await app.inject({ method: 'POST', url: pinsUrl, headers: owner.headers, payload: { subjectType: 'receipt', subjectId: randomUUID(), scope: 'personal' } })).statusCode).toBe(404);
+  expect((await app.inject({ method: 'POST', url: pinsUrl, headers: outsider.headers, payload: { subjectType: 'receipt', subjectId: receiptId, scope: 'personal' } })).statusCode).toBe(404);
+
+  // Member pins the receipt personally; a member cannot pin it for the group; the owner can.
+  expect((await app.inject({ method: 'POST', url: pinsUrl, headers: member.headers, payload: { subjectType: 'receipt', subjectId: receiptId, scope: 'personal' } })).statusCode).toBe(201);
+  expect((await app.inject({ method: 'POST', url: pinsUrl, headers: member.headers, payload: { subjectType: 'receipt', subjectId: receiptId, scope: 'group' } })).statusCode).toBe(403);
+  expect((await app.inject({ method: 'POST', url: pinsUrl, headers: owner.headers, payload: { subjectType: 'receipt', subjectId: receiptId, scope: 'group' } })).statusCode).toBe(201);
+  expect(await subjects(member.headers)).toEqual([`group:receipt:${receiptId}`, `personal:receipt:${receiptId}`].sort());
+
+  // Cancelling the receipt suppresses it from pin reads without deleting the pin rows.
+  await pool.query('UPDATE "receipt_expense" SET "cancelledAt" = now() WHERE id = $1', [receiptId]);
+  expect(await subjects(owner.headers)).toEqual([]);
+  // The pin rows still exist in the table (suppression is read-time, not a cascade delete).
+  const remaining = await pool.query('SELECT 1 FROM "item_pin" WHERE "subjectId" = $1', [receiptId]);
+  expect(remaining.rowCount).toBe(2);
 });
