@@ -67,12 +67,17 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   const result = await service.import(url, user.id, 'client');
   await page.route('**/api/discovery/import', route => route.fulfill({ json: result }), { times: 1 });
   await page.getByLabel('Item', { exact: true }).fill('My kettle');
-  await field.fill(url + '?utm_medium=test');
-  await page.getByRole('button', { name: 'Import', exact: true }).click();
-  await expect(page.getByLabel('Item', { exact: true })).toHaveValue('My kettle');
+
+  // Auto-on-paste: pasting a complete supported link imports once after a debounce without clicking Import.
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await field.click();
+  await page.evaluate(text => navigator.clipboard.writeText(text), url + '?utm_medium=test');
+  await page.keyboard.press('ControlOrMeta+v');
+  // The debounced auto-import fills fields and normalizes the link, with no explicit Import click.
   await expect(page.getByLabel('Item price ($)')).toHaveValue('39.99');
-  await expect(page.getByLabel('Estimated total ($)')).toHaveValue('');
   await expect(field).toHaveValue(url);
+  await expect(page.getByLabel('Item', { exact: true })).toHaveValue('My kettle');
+  await expect(page.getByLabel('Estimated total ($)')).toHaveValue('');
   await page.getByLabel('Shipping ($)').fill('10');
   await page.getByLabel('Tax ($)').fill('0');
   await expect(page.getByLabel('Estimated total ($)')).toHaveValue('49.99');
@@ -108,10 +113,12 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await expect(snapshot).toContainText('$45.01');
   expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
   await page.getByRole('button', { name: 'Add purchase', exact: true }).click();
-  await field.fill('https://other.example/purchase');
-  await page.getByRole('button', { name: 'Import', exact: true }).click();
+  // Auto-on-paste of an unsupported link shows a clear inline explanation and keeps manual entry available.
+  await page.getByLabel('Product link').click();
+  await page.evaluate(text => navigator.clipboard.writeText(text), 'https://other.example/purchase');
+  await page.keyboard.press('ControlOrMeta+v');
   await expect(page.getByText(/Automatic import is unavailable/)).toBeVisible();
-  await expect(field).toHaveValue('https://other.example/purchase');
+  await expect(page.getByLabel('Product link')).toHaveValue('https://other.example/purchase');
   await page.getByLabel('Item', { exact: true }).fill('Manual purchase');
   await page.getByLabel('Budget ($)').fill('12.34');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
