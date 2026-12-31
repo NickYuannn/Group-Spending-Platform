@@ -2531,6 +2531,38 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   cursor: not-allowed;
 }
 
+/* Dedicated group Recurring Costs section (#112) */
+.recurring-costs-panel .recurring-summary-counts dt,
+.recurring-costs-panel .recurring-summary-balances dt {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: .03em;
+}
+.recurring-costs-panel .recurring-summary-counts dd,
+.recurring-costs-panel .recurring-summary-balances dd {
+  margin: 2px 0 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.recurring-overview-list { gap: 10px; }
+.recurring-overview-row {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.recurring-overview-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.recurring-overview-meta { font-size: 12.5px; }
+
 /* Group-wide read-only net balances (#113) */
 .net-balances-panel {
   min-width: 0;

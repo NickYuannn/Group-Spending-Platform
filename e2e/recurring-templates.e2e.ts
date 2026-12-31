@@ -26,8 +26,8 @@ test('a group guest reviews and accepts exact recurring terms without opening a 
     await expect(guestPage.getByText('No recurring agreements assigned to you.')).toBeVisible();
 
     await page.goto('/groups');
-    await page.getByText('Recurring expenses', { exact: true }).click();
-    await page.getByRole('button', { name: 'Add recurring expense' }).click();
+    await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Add recurring cost' }).click();
     const form = page.getByRole('form', { name: 'Create recurring template' });
     await form.getByLabel('Expense name').fill('Internet');
     await form.getByLabel('Group time zone').fill('America/New_York');
