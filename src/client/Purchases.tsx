@@ -149,6 +149,9 @@ export function Purchases({
       .then(data => { if (listening && data) { setList(data.proposals); setLoadError(''); } })
       .catch(() => { if (listening) setLoadError('Could not load proposals.'); })
       .finally(() => { if (listening) setLoading(false); });
+    // Load existing pins so the Pinned shortcut area reflects server state on first render,
+    // not only after the viewer toggles a pin this session.
+    void loadPins();
     return () => { listening = false; };
   }, [listActive, groupId, listRetry]);
 

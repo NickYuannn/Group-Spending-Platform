@@ -77,6 +77,27 @@ export function ProposalStatus({ status }: { status: string }) {
   return <span className={proposalStatusTone(status)} data-proposal-status>{label}</span>;
 }
 
+/** Pin glyph for the personal-scope control (filled when pinned). */
+function PinGlyph({ filled }: { filled: boolean }) {
+  return (
+    <svg className="pin-icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"
+      fill={filled ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9.5 1.5 14.5 6.5l-2 .5-3 3-.5 3.5-2-2-3.5 3.5 3.5-3.5-2-2 3.5-.5 3-3 .5-2Z" />
+    </svg>
+  );
+}
+
+/** Star glyph for the group-scope control (filled when pinned). */
+function StarGlyph({ filled }: { filled: boolean }) {
+  return (
+    <svg className="pin-icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"
+      fill={filled ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M8 1.6l1.9 3.95 4.35.6-3.15 3.03.77 4.32L8 11.47 4.13 13.5l.77-4.32L1.75 6.15l4.35-.6z" />
+    </svg>
+  );
+}
+
+
 export type PinState = {
   /** subjectIds the viewer has pinned personally. */
   personal: ReadonlySet<string>;
@@ -196,23 +217,23 @@ export function PurchaseList({
               return (
                 <li key={p.id} className="dashboard-pinned-item">
                   <button type="button" className="dashboard-pinned-open" disabled={busy} onClick={() => onOpen(p.id)}>
-                    <span aria-hidden="true" className="dashboard-pin-icon">📌</span>
                     <span className="dashboard-pinned-title">{p.item ?? 'Untitled'}</span>
                     <ProposalStatus status={p.status} />
-                    {groupPinned && <span className="dashboard-pin-scope">Group</span>}
                   </button>
                   {onTogglePin && (personalPinned || !groupPinned) && (
-                    <button type="button" className="text-button" disabled={busy}
+                    <button type="button" className="pin-icon-button" disabled={busy}
                       onClick={() => onTogglePin(p.id, 'personal', false)}
+                      title={`Unpin ${p.item ?? 'item'} from your dashboard`}
                       aria-label={`Unpin ${p.item ?? 'item'} from your dashboard`}>
-                      Unpin
+                      <PinGlyph filled />
                     </button>
                   )}
                   {onTogglePin && isGroupOwner && groupPinned && (
-                    <button type="button" className="text-button" disabled={busy}
+                    <button type="button" className="pin-icon-button is-group" disabled={busy}
                       onClick={() => onTogglePin(p.id, 'group', false)}
+                      title={`Unpin ${p.item ?? 'item'} for everyone`}
                       aria-label={`Unpin ${p.item ?? 'item'} for everyone`}>
-                      Unpin for group
+                      <StarGlyph filled />
                     </button>
                   )}
                 </li>
@@ -331,12 +352,6 @@ export function PurchaseList({
                         {onTogglePin && p.status !== 'NEEDED' && (() => {
                           const personalPinned = pins?.personal.has(p.id) ?? false;
                           const groupPinned = pins?.group.has(p.id) ?? false;
-                          const pinIcon = (filled: boolean) => (
-                            <svg className="pin-icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"
-                              fill={filled ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="M9.5 1.5 14.5 6.5l-2 .5-3 3-.5 3.5-2-2-3.5 3.5 3.5-3.5-2-2 3.5-.5 3-3 .5-2Z" />
-                            </svg>
-                          );
                           return (
                             <div className="proposal-card-pin">
                               <button type="button" className="pin-icon-button" disabled={busy}
@@ -344,7 +359,7 @@ export function PurchaseList({
                                 title={personalPinned ? 'Unpin from your dashboard' : 'Pin to your dashboard'}
                                 aria-label={personalPinned ? `Unpin ${title} from your dashboard` : `Pin ${title} to your dashboard`}
                                 onClick={() => onTogglePin(p.id, 'personal', !personalPinned)}>
-                                {pinIcon(personalPinned)}
+                                <PinGlyph filled={personalPinned} />
                               </button>
                               {isGroupOwner && (
                                 <button type="button" className={groupPinned ? 'pin-icon-button is-group is-active' : 'pin-icon-button is-group'} disabled={busy}
@@ -352,8 +367,7 @@ export function PurchaseList({
                                   title={groupPinned ? 'Unpin for the whole group' : 'Pin for the whole group'}
                                   aria-label={groupPinned ? `Unpin ${title} for the whole group` : `Pin ${title} for the whole group`}
                                   onClick={() => onTogglePin(p.id, 'group', !groupPinned)}>
-                                  {pinIcon(groupPinned)}
-                                  <span className="pin-icon-group-dot" aria-hidden="true" />
+                                  <StarGlyph filled={groupPinned} />
                                 </button>
                               )}
                             </div>

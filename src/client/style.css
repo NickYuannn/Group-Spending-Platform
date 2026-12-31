@@ -470,8 +470,9 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   right: 8px;
   z-index: 1;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
 }
 .pin-icon-button {
   position: relative;
@@ -492,18 +493,11 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
 }
 .pin-icon-button[aria-pressed="true"] { color: var(--blue); }
 .pin-icon-button .pin-icon { display: block; }
-/* Small dot marks the group-scope toggle so the two pins are distinguishable. */
-.pin-icon-group-dot {
-  position: absolute;
-  right: 4px;
-  bottom: 4px;
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  background: currentColor;
-  opacity: .55;
-}
-.pin-icon-button.is-group.is-active .pin-icon-group-dot { opacity: 1; }
+/* The group-scope toggle uses a star to distinguish it from the personal pin. */
+.pin-icon-button.is-group[aria-pressed="true"] { color: var(--amber, #d98a00); }
+/* In the Pinned area these are always-active unpin controls, so show the filled tint. */
+.dashboard-pinned-item .pin-icon-button { color: var(--blue); }
+.dashboard-pinned-item .pin-icon-button.is-group { color: var(--amber, #d98a00); }
 /* Inline help: a question-mark icon by a heading opens a short explainer popover. */
 .heading-with-help { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .help-icon-button {
@@ -555,15 +549,6 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
 }
 .dashboard-pinned-open:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .dashboard-pinned-title { font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
-.dashboard-pin-icon { flex: none; }
-.dashboard-pin-scope {
-  font-size: 11px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  color: var(--muted);
-}
 .receipt-expense-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .receipt-expense-row .receipt-expense-card { flex: 1; min-width: 0; }
 .receipt-expense-pin { flex: none; }
