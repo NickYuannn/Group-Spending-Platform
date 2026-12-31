@@ -3,6 +3,10 @@ import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import { isDemoMerchantUrl } from '../shared/discovery.js';
 import {
+  aggregateGroupSpending,
+  type SpendingItem,
+} from '../shared/groupSpending.js';
+import {
   personalStatsQuerySchema,
   resolveStatsDateRange,
   type CategorySpendingBreakdown,
@@ -206,6 +210,9 @@ export function registerPersonalStats(app: FastifyInstance, auth: Auth, pool: Po
 
     const monthlyMap = new Map<string, MonthlySpendingTrend>();
     const groupMap = new Map<string, GroupSpendingBreakdown>();
+    // Collect each in-range spending item so the category breakdown is produced by the
+    // shared aggregator (#140), keeping one source of truth for spending accumulation.
+    const spendingItems: SpendingItem[] = [];
 
     const youOwe = {
       confirmedRemainingCents: 0,
@@ -234,6 +241,10 @@ export function registerPersonalStats(app: FastifyInstance, auth: Auth, pool: Po
       if (input.kind === 'purchase') purchaseCount += 1;
       else receiptCount += 1;
       fullGroupValueCents += input.fullTotalCents;
+      // Personal category spending is own-share based, so the shared aggregator receives the
+      // viewer's own share as the item total. Category metadata is not yet modeled here, so
+      // every item is Uncategorized (passed as null).
+      spendingItems.push({ kind: input.kind, day: input.day, fullTotalCents: input.ownShareCents, ownShareCents: input.ownShareCents, category: null });
       if (input.isBuyerOrPayer) {
         buyerOrPayerCount += 1;
         frontedTotalCents += Math.max(0, input.fullTotalCents - input.ownShareCents);
@@ -533,9 +544,8 @@ export function registerPersonalStats(app: FastifyInstance, auth: Auth, pool: Po
     const byGroup = [...groupMap.values()].sort((a, b) =>
       b.spendingCents - a.spendingCents || a.groupName.localeCompare(b.groupName),
     );
-    const byCategory: CategorySpendingBreakdown[] = totalCount > 0
-      ? [{ category: 'Uncategorized', spendingCents: personalSpendingCents, count: totalCount }]
-      : [];
+    const byCategory: CategorySpendingBreakdown[] =
+      aggregateGroupSpending(spendingItems, { from: range.from, to: range.to }).byCategory;
 
     const response: PersonalStatsResponse = {
       mode,
