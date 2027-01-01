@@ -128,6 +128,7 @@ test('Discover suggests local product details and saves drafts with optional lin
   await expect(merchant).toHaveValue('Target');
   await pasteLink('https://amzn.to/3yeHF7L');
   await expect(item).toHaveValue('');
+  await expect(merchant).toHaveValue('');
   await pasteLink(targetUrl);
   await expect(item).toHaveValue('6 person camping tent');
   await item.fill('Linked draft');
@@ -147,13 +148,18 @@ test('Discover suggests local product details and saves drafts with optional lin
   const linkResponse = await withLink;
   const linkedDraft = await linkResponse.json() as { id: string; status: string };
   expect(linkedDraft).toMatchObject({ status: 'DRAFT' });
-  expect(linkResponse.request().postDataJSON().productUrl).toBe(editedUrl);
+  expect(linkResponse.request().postDataJSON()).toMatchObject({
+    productUrl: editedUrl,
+    offer: { source: 'manual', offer: { merchant: 'My merchant', priceCents: 4001, shipping: { status: 'unknown' }, tax: { status: 'unknown' } } },
+  });
   await expect(page.getByRole('heading', { name: 'Linked draft', exact: true })).toBeVisible();
   await expect(page.getByText('Your share', { exact: true }).locator('..')).toContainText('$40.01');
   expect(imports).toEqual([]);
 
   await focused.getByRole('button', { name: 'Edit draft' }).click();
   await expect(focused.getByRole('heading', { name: 'Edit draft' })).toBeFocused();
+  await expect(merchant).toHaveValue('My merchant');
+  await expect(priceInput).toHaveValue('40.01');
   await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeHidden();
   await focused.getByRole('button', { name: 'Back to Discover' }).click();
   await expect(page.getByRole('heading', { name: 'Plan a purchase' })).toBeFocused();

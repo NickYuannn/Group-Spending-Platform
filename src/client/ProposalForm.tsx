@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { allocate, allocatePartial, MAX_CENTS, unallocatedCents } from '../shared/allocation.js';
 import { knownOfferSubtotalCents, type ManualOffer, type OfferSelection, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
-import { bookingOfferSourceName, cleanImportUrl, linkImportObservationSchema, sameImportLocation, suggestLinkDetails, type LinkImportResult } from '../shared/linkImport.js';
+import { bookingOfferSourceName, cleanImportUrl, linkImportObservationSchema, parsePublicHttpsUrl, sameImportLocation, suggestLinkDetails, type LinkImportResult } from '../shared/linkImport.js';
 import { DiscoveryPanel, OfferSummary, formatDollars, parseDollarCents, type SelectedOfferDraft } from './DiscoveryPanel.js';
 
 export type ProposalFormMember = { id: string; name: string };
@@ -1187,13 +1187,15 @@ export function ProposalForm({
   }, [imported]);
   const bookingNeedsConfirmation = booking && (!bookingConfirmed || parsedTotalCents === null || !bookingUrl);
   const snapshotPrice = booking ? parsedTotalCents : breakdown.priceCents;
-  const effectiveSelection: OfferSelection | null | undefined = (imported || bookingUrl) && snapshotPrice !== null
+  const manualLinkUrl = merchantText.trim() && (!offerDraft || !offerMatchesUrl) && parsePublicHttpsUrl(urlText)
+    ? urlText.trim() : undefined;
+  const effectiveSelection: OfferSelection | null | undefined = (imported || bookingUrl || manualLinkUrl) && snapshotPrice !== null
     ? {
         source: 'manual',
         offer: {
           title: itemText.trim(),
           merchant: merchantText.trim() || imported?.observation.merchant || bookingUrl?.hostname.slice(0, 100) || '',
-          url: bookingUrl?.href ?? imported?.observation.url ?? urlText,
+          url: bookingUrl?.href ?? imported?.observation.url ?? manualLinkUrl ?? urlText,
           priceCents: snapshotPrice,
           currency: 'USD',
           shipping: !booking && breakdown.shippingCents !== null ? { status: 'known', cents: breakdown.shippingCents } : { status: 'unknown' },
@@ -1367,12 +1369,14 @@ export function ProposalForm({
             </div>}
           </div>
           <div className="proposal-row-title-merchant">
-            <label className="proposal-field">
-              <span>Item</span>
-              <input name="item" value={itemText} onChange={event => setItemText(event.target.value)} maxLength={200} required
-                aria-describedby={hasLocalTitle ? 'proposal-item-url-suggestion' : undefined} />
-              {hasLocalTitle && <span className="prompt-muted" id="proposal-item-url-suggestion">Suggested from the link. Check the item name.</span>}
-            </label>
+            <div>
+              <label className="proposal-field">
+                <span>Item</span>
+                <input name="item" value={itemText} onChange={event => setItemText(event.target.value)} maxLength={200} required
+                  aria-describedby={hasLocalTitle ? 'proposal-item-url-suggestion' : undefined} />
+              </label>
+              {hasLocalTitle && <p className="prompt-muted" id="proposal-item-url-suggestion">Suggested from the link. Check the item name.</p>}
+            </div>
             <label className="proposal-field">
               <span>Merchant <span className="proposal-optional">(optional)</span></span>
               <input name="merchant" value={merchantText} onChange={event => setMerchantText(event.target.value)} maxLength={100} placeholder="Shop name" />

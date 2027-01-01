@@ -43,7 +43,7 @@ const merchantNames = new Map([
 
 const shortLinkHosts = new Set(['a.co', 'amzn.to', 'bit.ly', 'goo.gl', 'ow.ly', 'shorturl.at', 't.co', 'tinyurl.com']);
 const productRoutes = new Set(['product', 'products', 'item', 'items', 'p']);
-const nonProductToken = /^(?:account|auth|cart|checkout|collection|collections|forgot|login|logout|orders?|recovery|redirect|register|reset|search|session|share|signin|signup|sku|token|track|tracking|utm)$/i;
+const nonProductToken = /^(?:account|auth|cart|checkout|collection|collections|forgot|login|logout|orders?|password|recovery|redirect|ref|referrer|register|reset|search|session|share|signin|signup|sku|token|track|tracking|utm)$/i;
 
 function productSlug(url: URL, merchant: string | undefined): string | undefined {
   const path = url.pathname.replace(/^\/|\/$/g, '').split('/');
@@ -60,7 +60,6 @@ function productSlug(url: URL, merchant: string | undefined): string | undefined
     return path.length === 4 && /^[a-z]{2}$/.test(country) && /^[a-z]{2}$/.test(language) && route === 'p'
       ? slug.match(/^(.+)-s?\d{8}$/i)?.[1] : undefined;
   }
-  if (shortLinkHosts.has(url.hostname.replace(/^www\./, ''))) return undefined;
   return path.length === 2 && productRoutes.has(path[0]) ? path[1] : undefined;
 }
 
@@ -84,11 +83,12 @@ function titleFromSlug(slug: string | undefined): string {
 
 export function suggestLinkDetails(input: string): { item: string; merchant: string } {
   const url = parsePublicHttpsUrl(input);
-  if (!url) return { item: '', merchant: '' };
+  const displayHost = url?.hostname.replace(/^www\./, '');
+  if (!url || !displayHost || shortLinkHosts.has(displayHost)) return { item: '', merchant: '' };
   const knownMerchant = merchantNames.get(url.hostname);
   return {
     item: titleFromSlug(productSlug(url, knownMerchant)),
-    merchant: (knownMerchant ?? url.hostname.replace(/^www\./, '')).slice(0, 100),
+    merchant: (knownMerchant ?? displayHost).slice(0, 100),
   };
 }
 

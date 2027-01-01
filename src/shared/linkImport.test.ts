@@ -11,6 +11,8 @@ describe('local merchant suggestions', () => {
     ['https://www.amazon.com@attacker.example/product/cup', ''],
     ['http://www.amazon.com/product/cup', ''],
     ['https://127.0.0.1/example', ''],
+    ['https://amzn.to/3yeHF7L', ''],
+    ['https://www.bit.ly/p/steel-kettle', ''],
   ])('maps %s to %s using only its validated hostname', (input, merchant) => {
     expect(suggestLinkDetails(input).merchant).toBe(merchant);
   });
