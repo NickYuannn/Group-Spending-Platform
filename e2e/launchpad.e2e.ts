@@ -116,7 +116,6 @@ test('Discover suggests local product details and saves drafts with optional lin
   await expect(item).toHaveValue('');
   await expect(merchant).toHaveValue('unlisted-merchant.example');
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-  await page.clock.install();
   const pasteLink = async (url: string) => {
     await page.evaluate(text => navigator.clipboard.writeText(text), url);
     await productLink.selectText();
@@ -139,7 +138,6 @@ test('Discover suggests local product details and saves drafts with optional lin
   await expect(item).toHaveValue('Linked draft');
   await expect(merchant).toHaveValue('My merchant');
   await expect(priceInput).toHaveValue('');
-  await page.clock.runFor(700);
   await priceInput.fill('40.01');
   await page.getByLabel('Budget ($)').fill('50');
   await expect(page.getByRole('list', { name: 'Estimated participant shares' })).toContainText('$40.01');
@@ -154,6 +152,7 @@ test('Discover suggests local product details and saves drafts with optional lin
   });
   await expect(page.getByRole('heading', { name: 'Linked draft', exact: true })).toBeVisible();
   await expect(page.getByText('Your share', { exact: true }).locator('..')).toContainText('$40.01');
+  // Saving and reopening has allowed the preview debounce window to elapse in real time.
   expect(imports).toEqual([]);
 
   await focused.getByRole('button', { name: 'Edit draft' }).click();
