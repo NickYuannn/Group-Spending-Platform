@@ -20,6 +20,14 @@ type ProposalItem = { id: string; item: string; status: string };
 type DestinationAccount = { id: string; name: string; email: string };
 const root = '/api/group-guest';
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+class GuestRequestError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 async function guestRequest<T>(path: string, body?: object): Promise<T> {
   const response = await fetch(root + path, {
     cache: 'no-store', referrerPolicy: 'no-referrer',
@@ -27,7 +35,7 @@ async function guestRequest<T>(path: string, body?: object): Promise<T> {
   });
   if (!response.ok) {
     const result = await response.json() as { error?: string };
-    throw new Error(result.error ?? 'Could not load group guest access.');
+    throw new GuestRequestError(result.error ?? 'Could not load group guest access.', response.status);
   }
   return (response.status === 204 ? undefined : await response.json()) as T;
 }
@@ -49,9 +57,12 @@ export function GroupGuestRecurringPage({ token, account, onJoined, onExit }: {
   const [checking, setChecking] = useState(true);
   const [recovering, setRecovering] = useState(false);
   const [usingAccount, setUsingAccount] = useState(false);
-  const [pendingAccountGroup, setPendingAccountGroup] = useState(() => new URLSearchParams(window.location.search).get('pendingAdmission'));
-  const [signedAccount, setSignedAccount] = useState<DestinationAccount | null>(null);
-  const destination = signedAccount ?? account;
+  const [pendingAccountGroup, setPendingAccountGroup] = useState(() => {
+    const value = new URLSearchParams(window.location.search).get('pendingAdmission');
+    return value && UUID_PATTERN.test(value) ? value : null;
+  });
+  const [signedAccount, setSignedAccount] = useState<DestinationAccount | null | undefined>(undefined);
+  const destination = signedAccount === undefined ? account : signedAccount;
   const [converting, setConverting] = useState(false);
   const [creatingAccount, setCreatingAccount] = useState(false);
   const [proposals, setProposals] = useState<ProposalItem[]>([]);
@@ -168,23 +179,38 @@ export function GroupGuestRecurringPage({ token, account, onJoined, onExit }: {
     return current;
   }
 
+  async function refreshAccount() {
+    try {
+      const sessionResponse = await fetch('/api/me', { cache: 'no-store' });
+      if (sessionResponse.ok) setSignedAccount(await sessionResponse.json() as DestinationAccount);
+      else if (sessionResponse.status === 401) setSignedAccount(null);
+    } catch {
+      // Keep the original conflict error visible if refreshing the session fails.
+    }
+  }
+
   function joinWithAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     void act(async () => {
       const selectedAccount = destination ?? await authenticateAccount(fields);
       if (pendingAccountGroup) {
-        const current = await guestRequest<{ status: string }>('/account-admission/' + pendingAccountGroup);
+        const current = await guestRequest<{ status: string }>('/account-admission/' + encodeURIComponent(pendingAccountGroup));
         if (current.status === 'active') window.location.assign('/groups?joinedGroup=' + encodeURIComponent(pendingAccountGroup));
         return;
       }
-      const admission = await guestRequest<{ status: 'active' | 'pending_approval'; groupLocator: string }>('/join', {
-        token, useAccount: true, destinationAccountId: selectedAccount.id, code: fields.get('code') ?? undefined,
-      });
-      if (admission.status === 'active') window.location.assign('/groups?joinedGroup=' + encodeURIComponent(admission.groupLocator));
-      else {
-        window.history.replaceState(null, '', '/group-guest?pendingAdmission=' + encodeURIComponent(admission.groupLocator));
-        setPendingAccountGroup(admission.groupLocator);
+      try {
+        const admission = await guestRequest<{ status: 'active' | 'pending_approval'; groupLocator: string }>('/join', {
+          token, useAccount: true, destinationAccountId: selectedAccount.id, code: fields.get('code') ?? undefined,
+        });
+        if (admission.status === 'active') window.location.assign('/groups?joinedGroup=' + encodeURIComponent(admission.groupLocator));
+        else {
+          window.history.replaceState(null, '', '/group-guest?pendingAdmission=' + encodeURIComponent(admission.groupLocator));
+          setPendingAccountGroup(admission.groupLocator);
+        }
+      } catch (err) {
+        if (err instanceof GuestRequestError && err.status === 409) await refreshAccount();
+        throw err;
       }
     });
   }
@@ -197,8 +223,13 @@ export function GroupGuestRecurringPage({ token, account, onJoined, onExit }: {
         await authenticateAccount(fields, creatingAccount);
         return;
       }
-      await guestRequest('/convert', { confirm: fields.has('confirmConversion'), destinationAccountId: destination.id });
-      window.location.assign('/account');
+      try {
+        await guestRequest('/convert', { confirm: fields.has('confirmConversion'), destinationAccountId: destination.id });
+        window.location.assign('/account');
+      } catch (err) {
+        if (err instanceof GuestRequestError && err.status === 409) await refreshAccount();
+        throw err;
+      }
     });
   }
 
