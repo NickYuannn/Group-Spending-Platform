@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
-import { acceptCounterofferSchema, archiveProposalSchema, cancelProposalSchema, claimNeedSchema, claimRemainingSchema, decisionSchema, deleteProposalSchema, editNeedSchema, editProposalSchema, idParamsSchema, listProposalsQuerySchema, needDraftSchema, proposalDraftSchema, releaseNeedSchema, reviseProposalSchema, submitProposalSchema } from '../shared/contracts.js';
+import { acceptCounterofferSchema, archiveProposalSchema, cancelProposalSchema, claimNeedSchema, claimRemainingSchema, createProposalSchema, decisionSchema, deleteProposalSchema, editNeedSchema, editProposalSchema, idParamsSchema, listProposalsQuerySchema, needDraftSchema, proposalDraftSchema, releaseNeedSchema, reviseProposalSchema, submitProposalSchema } from '../shared/contracts.js';
 import type { z } from 'zod';
 import { recordAnalyticsEvent } from './analytics.js';
 import type { Auth } from './auth.js';
@@ -122,7 +122,16 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     );
     return { offerId, productUrl: o.url };
   }
-  async function saveVersion(client: PoolClient, proposalId: string, version: number, userId: string, draft: Draft, offerId: string | null = null) {
+  async function saveVersion(
+    client: PoolClient,
+    proposalId: string,
+    version: number,
+    userId: string,
+    draft: Draft,
+    offerId: string | null = null,
+    selectedGuests: { id: string; displayName: string }[] = [],
+    guestShares?: { groupGuestMemberId: string; amountCents: number }[],
+  ) {
     const id = randomUUID();
     await client.query('INSERT INTO "proposal_version" (id, "proposalId", version, item, "budgetCents", requirements, "productUrl", "totalCents", "offerId", "createdBy") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [id, proposalId, version, draft.item, draft.budgetCents, draft.requirements, draft.productUrl, draft.totalCents, offerId, userId]);
     const participantMap = await ensureRegisteredParticipants(client, 'proposal', proposalId, draft.participantIds, userId);
@@ -130,10 +139,47 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       'INSERT INTO "proposal_participant" ("versionId", "participantId", "userId") SELECT $1, p.pid, p.uid FROM unnest($2::text[], $3::text[]) AS p(pid, uid)',
       [id, draft.participantIds.map(uid => participantMap.get(uid)!), draft.participantIds],
     );
+    const guestParticipantMap = new Map<string, string>();
+    if (selectedGuests.length > 0) {
+      const guestPids: string[] = [];
+      for (const guest of selectedGuests) {
+        const pid = randomUUID();
+        await client.query(
+          `INSERT INTO "transaction_participant" (id, "subjectType", "subjectId", kind, "displayName", status, "createdBy", "groupGuestMemberId")
+           VALUES ($1,'proposal',$2,'guest',$3,'active',$4,$5)`,
+          [pid, proposalId, guest.displayName, userId, guest.id],
+        );
+        guestParticipantMap.set(guest.id, pid);
+        guestPids.push(pid);
+      }
+      await client.query(
+        'INSERT INTO "proposal_participant" ("versionId", "participantId", "userId") SELECT $1, pid, NULL FROM unnest($2::text[]) AS g(pid)',
+        [id, guestPids],
+      );
+    }
     if (draft.totalCents !== null) {
-      const { shares } = allocateNegotiation(draft.totalCents, draft.participantIds, draft.allocation);
-      await client.query('UPDATE "proposal_version" SET "allocationMode" = $2 WHERE id = $1', [id, draft.allocation?.mode ?? 'equal']);
-      await client.query('UPDATE "proposal_participant" p SET "amountCents" = s.amount FROM unnest($2::text[], $3::integer[]) AS s(uid, amount) WHERE p."versionId" = $1 AND p."userId" = s.uid', [id, shares.map(share => share.userId), shares.map(share => share.amountCents)]);
+      const mode = draft.allocation?.mode ?? 'equal';
+      await client.query('UPDATE "proposal_version" SET "allocationMode" = $2 WHERE id = $1', [id, mode]);
+      if (selectedGuests.length === 0) {
+        const { shares } = allocateNegotiation(draft.totalCents, draft.participantIds, draft.allocation);
+        await client.query('UPDATE "proposal_participant" p SET "amountCents" = s.amount FROM unnest($2::text[], $3::integer[]) AS s(uid, amount) WHERE p."versionId" = $1 AND p."userId" = s.uid', [id, shares.map(share => share.userId), shares.map(share => share.amountCents)]);
+      } else {
+        const allPids = [
+          ...draft.participantIds.map(uid => participantMap.get(uid)!),
+          ...selectedGuests.map(guest => guestParticipantMap.get(guest.id)!),
+        ];
+        const combinedAllocation = draft.allocation?.mode === 'custom'
+          ? {
+              mode: 'custom' as const,
+              shares: [
+                ...draft.allocation.shares.map(share => ({ userId: participantMap.get(share.userId)!, amountCents: share.amountCents })),
+                ...(guestShares ?? []).map(share => ({ userId: guestParticipantMap.get(share.groupGuestMemberId)!, amountCents: share.amountCents })),
+              ],
+            }
+          : { mode: 'equal' as const };
+        const { shares } = allocateNegotiation(draft.totalCents, allPids, combinedAllocation);
+        await client.query('UPDATE "proposal_participant" p SET "amountCents" = s.amount FROM unnest($2::text[], $3::integer[]) AS s(pid, amount) WHERE p."versionId" = $1 AND p."participantId" = s.pid', [id, shares.map(share => share.userId), shares.map(share => share.amountCents)]);
+      }
     }
     return id;
   }
@@ -332,12 +378,13 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
     const params = idParamsSchema.safeParse(request.params);
     if (!params.success) return reply.code(404).send({ error: 'Not found' });
-    const input = proposalDraftSchema.safeParse(request.body);
+    const input = createProposalSchema.safeParse(request.body);
     if (!input.success) return reply.code(400).send({ error: 'Invalid proposal' });
     if (!await isGroupMember(params.data.id, userId)) return reply.code(404).send({ error: 'Not found' });
     if (input.data.offer?.source === 'existing') return reply.code(400).send({ error: 'Invalid offer reference' });
     const resolvedOffer = await resolveIncomingOffer(input.data, userId);
     if (!resolvedOffer.ok) return reply.code(resolvedOffer.status).send({ error: resolvedOffer.error });
+    const requestedGuestIds = input.data.groupGuestMemberIds ?? [];
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -345,11 +392,29 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       if (!lockedGroup || !await members(client, params.data.id, [userId])) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       if (lockedGroup.archivedAt !== null) { await client.query('ROLLBACK'); return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR }); }
       if (!await members(client, params.data.id, input.data.participantIds)) { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Participants must be group members' }); }
+      let selectedGuests: { id: string; displayName: string }[] = [];
+      if (requestedGuestIds.length > 0) {
+        if (lockedGroup.ownerId !== userId) {
+          await client.query('ROLLBACK');
+          return reply.code(403).send({ error: 'Only the group organizer can include group guests' });
+        }
+        const guestRes = await client.query<{ id: string; displayName: string }>(
+          `SELECT id, "displayName" FROM "group_guest_member"
+           WHERE "groupId" = $1 AND status = 'active' AND username IS NOT NULL AND id = ANY($2::text[])
+           ORDER BY id FOR SHARE`,
+          [params.data.id, requestedGuestIds],
+        );
+        if (guestRes.rowCount !== requestedGuestIds.length) {
+          await client.query('ROLLBACK');
+          return reply.code(400).send({ error: 'Selected guests must be active group guests' });
+        }
+        selectedGuests = guestRes.rows;
+      }
       const id = randomUUID();
       await client.query('INSERT INTO "proposal" (id, "groupId", "createdBy", "currentVersion") VALUES ($1,$2,$3,1)', [id, params.data.id, userId]);
       const persisted = await persistOffer(client, id, userId, resolvedOffer.value, input.data);
       const draft: Draft = persisted.productUrl ? { ...input.data, productUrl: persisted.productUrl } : input.data;
-      const versionId = await saveVersion(client, id, 1, userId, draft, persisted.offerId);
+      const versionId = await saveVersion(client, id, 1, userId, draft, persisted.offerId, selectedGuests, input.data.guestShares);
       await recordAnalyticsEvent(client, { eventName: 'proposal_created', mode: 'none', groupId: params.data.id, proposalId: id, versionId });
       await client.query('COMMIT');
       return reply.code(201).send({ id, version: 1, status: 'DRAFT' });

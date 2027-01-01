@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { allocate, allocateNegotiation, allocatePartial, MAX_CENTS, unallocatedCents } from './allocation.js';
-import { editProposalSchema, proposalDraftSchema, reviseProposalSchema } from './contracts.js';
+import { createProposalSchema, editProposalSchema, proposalDraftSchema, reviseProposalSchema } from './contracts.js';
 
 describe('integer-cent allocation', () => {
   it('assigns remainders in ascending participant ID order regardless of input order', () => {
@@ -115,5 +115,56 @@ describe('partial negotiation allocation', () => {
       mode: 'custom',
       shares: [{ userId: 'a', amountCents: 50 }],
     })).toThrow();
+  });
+});
+
+describe('createProposalSchema group guest selection', () => {
+  const guestA = '11111111-1111-4111-8111-111111111111';
+  const guestB = '22222222-2222-4222-8222-222222222222';
+  const base = {
+    item: 'Camp stove',
+    budgetCents: 10000,
+    requirements: '',
+    productUrl: 'https://merchant.example/stove',
+    totalCents: 10000,
+    participantIds: ['owner'],
+  };
+
+  it('accepts equal, custom, and pending-total proposals with group guests', () => {
+    expect(createProposalSchema.safeParse({ ...base, groupGuestMemberIds: [guestA] }).success).toBe(true);
+    expect(createProposalSchema.safeParse({ ...base, totalCents: null, groupGuestMemberIds: [guestA] }).success).toBe(true);
+    expect(createProposalSchema.safeParse({
+      ...base,
+      groupGuestMemberIds: [guestA, guestB],
+      allocation: { mode: 'custom', shares: [{ userId: 'owner', amountCents: 4000 }] },
+      guestShares: [{ groupGuestMemberId: guestA, amountCents: 3500 }, { groupGuestMemberId: guestB, amountCents: 2500 }],
+    }).success).toBe(true);
+  });
+
+  it('rejects duplicate, mismatched, unexpected, or overflowing guest allocations', () => {
+    expect(createProposalSchema.safeParse({ ...base, groupGuestMemberIds: [guestA, guestA] }).success).toBe(false);
+    expect(createProposalSchema.safeParse({
+      ...base, totalCents: null, groupGuestMemberIds: [guestA],
+      guestShares: [{ groupGuestMemberId: guestA, amountCents: 100 }],
+    }).success).toBe(false);
+    expect(createProposalSchema.safeParse({
+      ...base,
+      guestShares: [{ groupGuestMemberId: guestA, amountCents: 100 }],
+    }).success).toBe(false);
+    expect(createProposalSchema.safeParse({
+      ...base, groupGuestMemberIds: [guestA], allocation: { mode: 'equal' },
+      guestShares: [{ groupGuestMemberId: guestA, amountCents: 5000 }],
+    }).success).toBe(false);
+    expect(createProposalSchema.safeParse({
+      ...base, groupGuestMemberIds: [guestA],
+      allocation: { mode: 'custom', shares: [{ userId: 'owner', amountCents: 5000 }] },
+    }).success).toBe(false);
+    expect(createProposalSchema.safeParse({
+      ...base, groupGuestMemberIds: [guestA],
+      allocation: { mode: 'custom', shares: [{ userId: 'owner', amountCents: 5000 }] },
+      guestShares: [{ groupGuestMemberId: guestB, amountCents: 5000 }],
+    }).success).toBe(false);
+    expect(editProposalSchema.safeParse({ ...base, expectedVersion: 1, groupGuestMemberIds: [guestA] }).success).toBe(false);
+    expect(reviseProposalSchema.safeParse({ ...base, expectedVersion: 1, buyerId: 'owner', allocation: { mode: 'equal' }, groupGuestMemberIds: [guestA] }).success).toBe(false);
   });
 });

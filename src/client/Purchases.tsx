@@ -119,6 +119,7 @@ export function Purchases({
   const editing = editBase !== null;
   const [stagedOffer, setStagedOffer] = useState<PendingOffer | null>(null);
   const [formKey, setFormKey] = useState('new');
+  const [groupGuests, setGroupGuests] = useState<Array<{ id: string; displayName: string }>>([]);
   const [showHistory, setShowHistory] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'delete' | 'cancel' | null>(null);
   const [cancelReason, setCancelReason] = useState('');
@@ -130,6 +131,7 @@ export function Purchases({
   const latestDetail = useRef(createLatestOnly());
   const latestList = useRef(createLatestOnly());
   const latestPins = useRef(createLatestOnly());
+  const latestGuests = useRef(createLatestOnly());
 
   function clearDetail() {
     selection.current = null;
@@ -158,6 +160,25 @@ export function Purchases({
   useEffect(() => {
     onListChange?.({ groupId, items: list, loading, error: loadError, joinNoticeCount: joinNotices.length });
   }, [groupId, list, loading, loadError, joinNotices.length, onListChange]);
+
+  useEffect(() => {
+    const req = latestGuests.current;
+    if (!creating || !active || groupOwnerId !== userId) {
+      req.invalidate();
+      setGroupGuests([]);
+      return;
+    }
+    let listening = true;
+    req(() => request(`/api/groups/${groupId}/guest-members`))
+      .then((data: { guestMembers?: Array<{ id: string; displayName: string; canJoinProposals?: boolean }> } | undefined) => {
+        if (!listening || !data) return;
+        setGroupGuests((data.guestMembers ?? [])
+          .filter(guest => guest.canJoinProposals)
+          .map(({ id, displayName }) => ({ id, displayName })));
+      })
+      .catch(() => { if (listening) setGroupGuests([]); });
+    return () => { listening = false; req.invalidate(); };
+  }, [creating, active, groupId, groupOwnerId, userId]);
 
   useEffect(() => {
     if (!pendingOffer) return;
@@ -262,9 +283,13 @@ export function Purchases({
     await action(async () => {
       const form = new FormData(event.currentTarget);
       const ids = form.getAll('participant').map(String);
+      const groupGuestMemberIds = creating ? form.getAll('groupGuest').map(String) : [];
       const totalCents = cents(form.get('total'), true);
       const mode = form.get('mode');
       const allocation = totalCents === null ? undefined : mode === 'custom' ? { mode, shares: ids.map(id => ({ userId: id, amountCents: cents(form.get(`share-${id}`)) ?? 0 })) } : { mode: 'equal' };
+      const guestShares = creating && totalCents !== null && mode === 'custom' && groupGuestMemberIds.length > 0
+        ? groupGuestMemberIds.map(id => ({ groupGuestMemberId: id, amountCents: cents(form.get(`guest-share-${id}`)) ?? 0 }))
+        : undefined;
       const rawUrl = String(form.get('url') ?? '').trim() || null;
       const body = {
         item: String(form.get('item') ?? ''),
@@ -273,7 +298,9 @@ export function Purchases({
         productUrl: rawUrl,
         totalCents,
         participantIds: ids,
+        ...(groupGuestMemberIds.length > 0 ? { groupGuestMemberIds } : {}),
         allocation,
+        ...(guestShares ? { guestShares } : {}),
         ...(offerSelection !== undefined ? { offer: offerSelection } : {}),
       };
       let id = detail?.proposal.id;
@@ -490,6 +517,7 @@ export function Purchases({
         groupId={groupId}
         groupName={groupName}
         members={members}
+        groupGuests={creating && groupOwnerId === userId ? groupGuests : undefined}
         initial={creating ? undefined : editVersion}
         initialOffer={creating ? stagedOffer?.offer ?? null : editVersion?.offer ? { selection: { source: 'existing', id: editVersion.offer.id }, preview: editVersion.offer } : null}
         initialRequirements={creating ? stagedOffer?.requirements : undefined}
