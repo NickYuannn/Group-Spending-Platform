@@ -73,16 +73,20 @@ type GuestProposalView = {
 };
 
 export function GuestActionControls({
+  groupProposalId,
   onSessionLost,
   onProposalChanged,
   onViewUpdated,
   onActionState,
 }: {
+  groupProposalId?: string;
   onSessionLost: () => void;
   onProposalChanged?: () => void;
   onViewUpdated?: () => void;
   onActionState?: (hasAction: boolean) => void;
 }) {
+  const actionsRoot = groupProposalId ? '/api/group-guest/proposals/' + groupProposalId : '/api/guest';
+  const proposalPath = groupProposalId ? actionsRoot : actionsRoot + '/proposal';
   const [view, setView] = useState<GuestProposalView | null>(null);
   const [counterInput, setCounterInput] = useState('');
   const [reportAmount, setReportAmount] = useState('');
@@ -110,7 +114,7 @@ export function GuestActionControls({
 
   const load = useCallback(async () => {
     const outcome = await latest.current(async () => {
-      const res = await fetch('/api/guest/proposal');
+      const res = await fetch(proposalPath);
       if (res.status === 401) return { kind: 'unauth' as const };
       if (!res.ok) return { kind: 'error' as const };
       return { kind: 'ok' as const, data: await res.json() as GuestProposalView };
@@ -139,7 +143,7 @@ export function GuestActionControls({
       prefilledAmountRef.current = true;
       setReportAmount(formatDollars(outcome.data.settlement.yourRemainingCents));
     }
-  }, []);
+  }, [proposalPath]);
 
   useEffect(() => {
     const runner = latest.current;
@@ -199,7 +203,7 @@ export function GuestActionControls({
         return;
       }
       const ok = await postAction(
-        '/api/guest/respond',
+        actionsRoot + '/respond',
         { expectedVersion: view.currentVersion, type: 'counteroffer', amountCents },
         `Counteroffer of $${formatDollars(amountCents)} submitted.`,
       );
@@ -225,7 +229,7 @@ export function GuestActionControls({
         reportDraftKey.current = { signature, key: crypto.randomUUID() };
       }
       const ok = await postAction(
-        '/api/guest/settlement/report',
+        actionsRoot + '/settlement/report',
         {
           expectedVersion: view.currentVersion,
           amountCents,
@@ -266,7 +270,7 @@ export function GuestActionControls({
         refundDraftKey.current = { signature, key: crypto.randomUUID() };
       }
       const ok = await postAction(
-        '/api/guest/settlement/refund-request',
+        actionsRoot + '/settlement/refund-request',
         {
           expectedVersion: view.currentVersion,
           amountCents,
@@ -295,11 +299,11 @@ export function GuestActionControls({
         key={`summary-${view.subjectId}-${view.currentVersion}`}
         summary={view.purchaseSummary}
         settlementLabel={purchaseContributionLabel(view.settlement.overallStatus)}
-        evidenceUrl="/api/guest/proposal/purchase-evidence"
+        evidenceUrl={proposalPath + '/purchase-evidence'}
       />}
       {view.yourParticipant.includedInCurrentVersion && view.status !== 'DRAFT' && <PurchaseActivity
         key={`activity-${view.subjectId}-${view.currentVersion}`}
-        url="/api/guest/proposal/purchase-activity"
+        url={proposalPath + '/purchase-activity'}
       />}
       <div className="guest-meta-row">
         <span className="prompt-muted">
@@ -392,7 +396,7 @@ export function GuestActionControls({
               type="button"
               className="primary-button"
               disabled={busy || !view.permissions.canApprove}
-              onClick={() => void postAction('/api/guest/approve', { expectedVersion: view.currentVersion }, `Approved version ${view.currentVersion}.`)}
+              onClick={() => void postAction(actionsRoot + '/approve', { expectedVersion: view.currentVersion }, `Approved version ${view.currentVersion}.`)}
             >
               Approve version {view.currentVersion}
             </button>
@@ -400,7 +404,7 @@ export function GuestActionControls({
               type="button"
               className="ghost-button"
               disabled={busy}
-              onClick={() => void postAction('/api/guest/respond', { expectedVersion: view.currentVersion, type: 'decline' }, 'Declined this version.')}
+              onClick={() => void postAction(actionsRoot + '/respond', { expectedVersion: view.currentVersion, type: 'decline' }, 'Declined this version.')}
             >
               Decline
             </button>
@@ -409,7 +413,7 @@ export function GuestActionControls({
                 type="button"
                 className="ghost-button"
                 disabled={busy}
-                onClick={() => void postAction('/api/guest/claim', { expectedVersion: view.currentVersion }, `Claimed remaining $${formatDollars(view.unallocatedCents!)}.`)}
+                onClick={() => void postAction(actionsRoot + '/claim', { expectedVersion: view.currentVersion }, `Claimed remaining $${formatDollars(view.unallocatedCents!)}.`)}
               >
                 Claim remaining (${formatDollars(view.unallocatedCents)})
               </button>

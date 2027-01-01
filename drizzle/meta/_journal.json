@@ -246,6 +246,13 @@
       "when": 1798766383236,
       "tag": "0034_persistent_group_guest_credentials",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1798769731253,
+      "tag": "0035_group_guest_participation",
+      "breakpoints": true
     }
   ]
 }

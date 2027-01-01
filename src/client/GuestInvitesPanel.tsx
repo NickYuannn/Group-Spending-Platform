@@ -25,6 +25,7 @@ type GuestSlot = {
   createdAt: string | null;
   updatedAt: string | null;
   isConverted: boolean;
+  usesGroupAccount?: boolean;
   hasActiveSession: boolean;
   activeSession: {
     id: string;
@@ -79,6 +80,7 @@ type GuestsManageResponse = {
     isLocked: boolean;
   };
   canInvite: boolean;
+  groupGuests?: Array<{ id: string; displayName: string }>;
   groupArchived?: boolean;
   canManage: boolean;
   organizerActionNotice: string;
@@ -100,6 +102,7 @@ function formatCents(cents: number): string {
 function inviteStateLabel(g: GuestSlot): string {
   if (g.status === 'removed') return 'Removed';
   if (g.status === 'converted' || g.isConverted) return 'Converted';
+  if (g.usesGroupAccount) return 'Group guest account';
   if (g.hasActiveSession) return 'Active session';
   if (g.invitation?.revokedAt) return 'Revoked';
   if (g.invitation?.expired && !g.invitation.redeemedAt) return 'Expired';
@@ -133,6 +136,7 @@ export function GuestInvitesPanel({
 }) {
   const [data, setData] = useState<GuestsManageResponse | null>(null);
   const [guestName, setGuestName] = useState('');
+  const [groupGuestId, setGroupGuestId] = useState('');
   const [generated, setGenerated] = useState<GeneratedLink | null>(null);
   const [copied, setCopied] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -167,6 +171,7 @@ export function GuestInvitesPanel({
     setGenerated(null);
     setCopied('idle');
     setEditingId(null);
+    setGroupGuestId('');
     setEditName('');
     setConfirmRemoveId(null);
     setStatusMessage('');
@@ -208,6 +213,29 @@ export function GuestInvitesPanel({
       await load();
     } catch {
       setError('Could not create guest link.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addGroupGuest(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const res = await fetch(`/api/proposals/${proposalId}/guests`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ groupGuestMemberId: groupGuestId }),
+      });
+      if (!res.ok) {
+        const result = await res.json() as { error?: string };
+        throw new Error(result.error ?? 'Could not add this group guest.');
+      }
+      setGroupGuestId('');
+      await load();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not add this group guest.');
     } finally {
       setBusy(false);
     }
@@ -469,6 +497,15 @@ export function GuestInvitesPanel({
         {data?.organizerActionNotice ?? 'Invite friends to this single purchase without adding them to the group.'}
       </p>
 
+      {data?.canInvite && !data.proposal.isLocked && !!data.groupGuests?.length && (
+        <form className="cp-form" onSubmit={addGroupGuest}>
+          <label>Group guest<select value={groupGuestId} onChange={event => setGroupGuestId(event.target.value)} required>
+            <option value="">Choose a guest</option>
+            {data.groupGuests.map(guest => <option key={guest.id} value={guest.id}>{guest.displayName}</option>)}
+          </select></label>
+          <button className="ink-button-small" disabled={busy}>Add group guest</button>
+        </form>
+      )}
       {data?.canInvite && (
         <form className="inline-form guest-create-form" onSubmit={createGuest}>
           <label className="counter-label">
@@ -622,7 +659,7 @@ export function GuestInvitesPanel({
                       Revoke session
                     </button>
                   )}
-                  {isActiveGuest && (data.canInvite ||
+                  {isActiveGuest && !g.usesGroupAccount && (data.canInvite ||
                     (data.groupArchived && g.status === 'active' && g.currentVersionAllocation.included && g.sessionStats.total > 0)) && (
                     <button
                       type="button"

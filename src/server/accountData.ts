@@ -344,6 +344,8 @@ export function registerAccountData(app: FastifyInstance, auth: Auth, pool: Pool
         `SELECT id, "proposalId", "versionId", mode, "amountCents", currency, status, "isSimulated", verified, "createdAt"
          FROM "settlement"
          WHERE "recipientId" = $1 OR "payerId" = $1 OR "createdBy" = $1
+            OR "payerParticipantId" IN (SELECT id FROM transaction_participant
+                WHERE "userId" = $1 AND status = 'converted' AND "groupGuestMemberId" IS NOT NULL)
          ORDER BY "createdAt", id`,
         [userId],
       ),
@@ -364,13 +366,18 @@ export function registerAccountData(app: FastifyInstance, auth: Auth, pool: Pool
          FROM "recurring_template" rt
          JOIN "recurring_revision" rr ON rr."templateId" = rt.id AND rr.version = rt."currentVersion"
          WHERE rt."createdBy" = $1 OR rr."payerId" = $1 OR (rr.enrollment ? ('u:' || $1))
+            OR EXISTS (SELECT 1 FROM group_guest_member gm
+              WHERE gm."convertedToUserId" = $1 AND gm."groupId" = rt."groupId" AND rr.enrollment ? ('g:' || gm.id))
          ORDER BY rt."createdAt", rt.id`,
         [userId],
       ),
       pool.query(
         `SELECT "templateId", version, action, "createdAt"
-         FROM "recurring_consent"
-         WHERE "participantKey" = 'u:' || $1
+         FROM "recurring_consent" rc
+         WHERE "participantKey" = 'u:' || $1 OR EXISTS (
+           SELECT 1 FROM group_guest_member gm JOIN recurring_template rt ON rt."groupId" = gm."groupId"
+           WHERE gm."convertedToUserId" = $1 AND rt.id = rc."templateId" AND rc."participantKey" = 'g:' || gm.id
+         )
          ORDER BY "createdAt", "templateId", version`,
         [userId],
       ),
@@ -532,6 +539,7 @@ export function registerAccountData(app: FastifyInstance, auth: Auth, pool: Pool
       await client.query('DELETE FROM "direct_group_invite" WHERE "inviterId" = $1 OR "inviteeId" = $1', [userId]);
       await client.query('DELETE FROM "proposal_join_request" WHERE "requesterUserId" = $1', [userId]);
       await client.query('DELETE FROM "user_payout_method" WHERE "userId" = $1', [userId]);
+      await client.query('DELETE FROM "private_group_account_request" WHERE "userId" = $1', [userId]);
       await client.query('DELETE FROM "membership" WHERE "userId" = $1', [userId]);
 
       // Replace personal identifiers with a non-identifying tombstone so append-only history stays intact.

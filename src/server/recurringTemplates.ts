@@ -11,7 +11,7 @@ import {
 } from '../shared/recurring.js';
 import type { Auth } from './auth.js';
 import { GROUP_ARCHIVED_ERROR, lockGroup } from './deletionGuards.js';
-import { getAuthenticatedGroupGuest } from './groupInvites.js';
+import { getAuthenticatedGroupGuest, getLinkedGroupGuest, linkedGroupQuery } from './groupInvites.js';
 
 type Identity = { key: string; name: string; epoch: string };
 type GroupScope = { id: string; ownerId: string; archivedAt: Date | string | null };
@@ -40,7 +40,7 @@ export const templateSelect = `SELECT t.id, t."groupId", t."createdBy", t."curre
        t."firstActivatedAt", t."lastActivatedAt", r.terms, r.enrollment, r."payoutSnapshot"
        FROM recurring_template t JOIN recurring_revision r ON r."templateId" = t.id AND r.version = t."currentVersion"`;
 
-export async function lockIdentities(client: PoolClient, groupId: string, keys: string[]) {
+export async function lockIdentities(client: PoolClient, groupId: string, keys: string[], includeLinkedGuests = false) {
   const registeredIds = keys.filter(key => key.startsWith('u:')).map(key => key.slice(2));
   const guestIds = keys.filter(key => key.startsWith('g:')).map(key => key.slice(2));
   const registered = await client.query<Identity>(
@@ -57,8 +57,10 @@ export async function lockIdentities(client: PoolClient, groupId: string, keys: 
   const guests = await client.query<Identity>(
     `SELECT 'g:' || id AS key, "displayName" AS name, extract(epoch FROM "createdAt")::text AS epoch
      FROM group_guest_member WHERE "groupId" = $1 AND id = ANY($2::text[])
-       AND status = 'active'`,
-    [groupId, guestIds],
+       AND (status = 'active' OR ($3 AND EXISTS (
+         SELECT 1 FROM "user" u WHERE u.id = group_guest_member."convertedToUserId" AND u."deletedAt" IS NULL
+       )))`,
+    [groupId, guestIds, includeLinkedGuests],
   );
   return new Map([...registered.rows, ...guests.rows].map(row => [row.key, row]));
 }
@@ -88,7 +90,7 @@ export function managesRecurring(group: GroupScope, actor: Actor, template: Temp
 // The monthly generator must hold the group and template locks, then call this
 // within its transaction before creating any obligations from this revision.
 export async function recurringEnrollmentStatus(client: PoolClient, template: TemplateRow) {
-  const identities = await lockIdentities(client, template.groupId, template.terms.participantKeys);
+  const identities = await lockIdentities(client, template.groupId, template.terms.participantKeys, true);
   const membershipsMatch = template.terms.participantKeys.every(key => identities.get(key)?.epoch === template.enrollment[key]);
   const expected = template.payoutSnapshot;
   const latest = template.terms.payoutMethodId &&
@@ -200,16 +202,21 @@ export function registerRecurringTemplates(app: FastifyInstance, auth: Auth, poo
     if (request.method !== 'GET' && request.headers.origin && request.headers.origin !== origin) {
       return reply.code(403).send({ error: 'Forbidden origin' });
     }
-    const guest = groupId === null ? await getAuthenticatedGroupGuest(pool, request) : null;
-    const session = groupId === null ? null : await auth.api.getSession({ headers: fromNodeHeaders(request.headers) });
+    const link = groupId === null ? linkedGroupQuery.safeParse(request.query) : null;
+    const guest = groupId === null && !link?.success ? await getAuthenticatedGroupGuest(pool, request) : null;
+    const session = groupId !== null || link?.success ? await auth.api.getSession({ headers: fromNodeHeaders(request.headers) }) : null;
     if (!session && !guest) return reply.code(401).send({ error: 'Unauthorized' });
-    const actor: Actor = session ? { key: 'u:' + session.user.id, userId: session.user.id } : { key: 'g:' + guest?.id };
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const targetGroupId = groupId ?? guest?.groupId;
+      const targetGroupId = groupId ?? (link?.success ? link.data.linkedGroup : guest?.groupId);
       const group = targetGroupId ? await lockGroup(client, targetGroupId, 'FOR SHARE') : null;
-      if (!group || !(await lockIdentities(client, group.id, [actor.key])).has(actor.key)) {
+      const linked = link?.success && group && session
+        ? await getLinkedGroupGuest(client, session.user.id, group.id, true) : null;
+      const actor: Actor = groupId && session
+        ? { key: 'u:' + session.user.id, userId: session.user.id }
+        : { key: 'g:' + (linked?.id ?? guest?.id) };
+      if (!group || !(await lockIdentities(client, group.id, [actor.key], !!linked)).has(actor.key)) {
         throw new RecurringError(404, 'Group not found');
       }
       if (guest) {

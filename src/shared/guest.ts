@@ -34,10 +34,10 @@ export type InvitationPurpose = z.infer<typeof invitationPurposeSchema>;
 export const guestDisplayNameSchema = z.string().trim().min(1).max(80);
 export const guestTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
-export const createGuestParticipantSchema = z.object({
-  displayName: guestDisplayNameSchema,
-  ttlHours: z.number().int().min(1).max(24 * 30).optional(),
-}).strict();
+export const createGuestParticipantSchema = z.union([
+  z.object({ displayName: guestDisplayNameSchema, ttlHours: z.number().int().min(1).max(24 * 30).optional() }).strict(),
+  z.object({ groupGuestMemberId: z.uuid() }).strict(),
+]);
 
 export const createRecoveryInviteSchema = z.object({
   ttlHours: z.number().int().min(1).max(24 * 30).optional(),

@@ -17,7 +17,19 @@ Choose **Use a recovery key** on the guest sign-in screen. Enter your group ID, 
 
 ## Access and privacy
 
-The current group guest workspace shows recurring agreements and instances that explicitly include the guest. Signup does not enroll the guest in recurring costs or give access to historical purchases, member directories, account-wide exports, or account deletion. The organizer can remove the admission. The group lifecycle rules still govern deletion and retention of shared financial records. Transaction-specific links and transaction guest conversion continue to apply to their individual subjects. General purchase participation and conversion of the group-only identity are planned under issue #180.
+A group guest can save a proposal draft for the organizer to review. The organizer can add an active guest to a proposal created on or after their admission, including a draft that the guest created. Adding access does not assign a share. Guests can respond to or approve their own assigned share and report their own payment under the same proposal rules as other participants. Purchase evidence and activity require participation in the current version. Earlier versions of activity require participation in those versions. Guests see recurring agreements and instances that explicitly include them. Buyer actions, group-wide balances, member directories, and account-wide tools require regular-account permissions.
+
+A guest admission gives access to one group. It does not make the guest a regular member or automatically add them to a proposal, receipt, or recurring agreement. Removing a guest ends their access and preserves prior obligations and audit records under the group lifecycle rules. The guest workspace has no account-wide export. Existing transaction-specific links remain scoped to their individual proposal or receipt.
+
+## Join with a regular account
+
+Choose **Use an existing account** on the same private link. The joining code, approval policy, and use limit apply to both account types. After approval, the regular account gets the group's standard member access. The organizer can approve or reject these requests in **Private guest access**.
+
+## Link guest history to a regular account
+
+While signed in as a guest, choose **Link to a regular account**. Sign in to an existing account or create one, then confirm the move. The old guest credentials end. Your regular account can find linked proposals and recurring agreements under **Guest participation history**. The link preserves participant IDs, shares, and payment reports. It does not grant regular group membership. Applicants who want regular membership can use the group's invitation flow.
+
+Linking is blocked if the destination already controls a guest identity for that group or participates under a different identity in the same proposal or current recurring agreement. Regular account export and deletion follow the [privacy and data retention guide](privacy-and-data-retention.md). Deletion ends access from that account and shared obligations retain their original participant attribution.
 
 ## Separation from `#90` Transaction-Scoped Guest Identity and Account Invites
 

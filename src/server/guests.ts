@@ -1,3 +1,4 @@
+import { isProposalLockedStatus } from '../shared/checkout.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -514,6 +515,36 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Guest invitations cannot be created for a closed or settled proposal' });
       }
+      if ('groupGuestMemberId' in input.data) {
+        if (isProposalLockedStatus(authz.status)) {
+          await client.query('ROLLBACK');
+          return reply.code(409).send({ error: 'Proposal cannot be modified in its current status' });
+        }
+        const guest = await client.query<{ id: string; displayName: string }>(
+          `SELECT gm.id, gm."displayName" FROM "group_guest_member" gm
+           JOIN "proposal" p ON p.id = $1 AND p."groupId" = gm."groupId"
+           WHERE gm.id = $2 AND gm.status = 'active' AND gm.username IS NOT NULL
+             AND p."createdAt" >= COALESCE(gm."approvedAt", gm."createdAt")
+           FOR SHARE OF gm`, [params.data.id, input.data.groupGuestMemberId],
+        );
+        if (!guest.rowCount) {
+          await client.query('ROLLBACK');
+          return reply.code(404).send({ error: 'Eligible guest not found' });
+        }
+        const { id: memberId, displayName } = guest.rows[0];
+        const part = await client.query<{ id: string }>(
+          `INSERT INTO "transaction_participant" (id, "subjectType", "subjectId", kind, "displayName", status, "createdBy", "groupGuestMemberId")
+           VALUES ($1,'proposal',$2,'guest',$3,'active',$4,$5)
+           ON CONFLICT ("subjectType", "subjectId", "groupGuestMemberId") DO NOTHING RETURNING id`,
+          [randomUUID(), params.data.id, displayName, userId, memberId],
+        );
+        if (!part.rowCount) {
+          await client.query('ROLLBACK');
+          return reply.code(409).send({ error: 'Guest already has a participant record' });
+        }
+        await client.query('COMMIT');
+        return reply.code(201).send({ participant: { id: part.rows[0].id, displayName, kind: 'guest', status: 'active' } });
+      }
       const created = await createGuestParticipantSlot(client, {
         subjectType: 'proposal',
         subjectId: params.data.id,
@@ -559,8 +590,8 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
         return reply.code(409).send({ error: 'Guest invitations cannot be created for a closed or settled proposal' });
       }
 
-      const participant = await client.query<{ id: string; status: string; kind: string }>(
-        `SELECT id, status, kind FROM "transaction_participant"
+      const participant = await client.query<{ id: string; status: string; kind: string; groupGuestMemberId: string | null }>(
+        `SELECT id, status, kind, "groupGuestMemberId" FROM "transaction_participant"
          WHERE id = $1 AND "subjectType" = 'proposal' AND "subjectId" = $2
          FOR UPDATE`,
         [params.data.participantId, params.data.id],
@@ -572,6 +603,10 @@ export function registerGuests(app: FastifyInstance, auth: Auth, pool: Pool, bas
       if (!['invited', 'active'].includes(participant.rows[0].status)) {
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Guest participant cannot receive a recovery invitation in current status' });
+      }
+      if (participant.rows[0].groupGuestMemberId) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'This participant signs in with their group guest account' });
       }
 
       if (authz.groupArchived && !await canRecoverArchivedGuest(client, params.data.id, params.data.participantId)) {

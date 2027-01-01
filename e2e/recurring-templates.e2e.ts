@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 
-test('a group guest reviews and accepts exact recurring terms without opening a payment flow', async ({ browser }) => {
+test('returning group guests draft proposals and review recurring terms', async ({ browser }) => {
   await new Promise(resolve => setTimeout(resolve, 11_000));
   const owner = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const guest = await browser.newContext({ viewport: { width: 390, height: 844 } });
@@ -64,6 +64,49 @@ test('a group guest reviews and accepts exact recurring terms without opening a 
       await page.getByRole('button', { name: 'Sign in as guest' }).click();
       await expect(page.getByText('No recurring agreements assigned to you.')).toBeVisible();
     }
+
+    const draftTitles = ['Shared tool kit', 'Portable work light'];
+    for (const [index, page] of [guestPage, secondGuestPage].entries()) {
+      await page.getByText('Draft a proposal', { exact: true }).click();
+      await page.getByLabel('Item', { exact: true }).fill(draftTitles[index]);
+      await page.getByLabel('Budget ($)', { exact: true }).fill('100.00');
+      await page.getByLabel('Estimated total ($)', { exact: true }).fill('80.00');
+      await page.getByLabel('Product link', { exact: true }).fill('https://merchant.example/tools');
+      await page.getByRole('button', { name: 'Save proposal draft' }).click();
+      await expect(page.getByRole('button', { name: draftTitles[index], exact: true })).toBeVisible();
+    }
+    await expect(secondGuestPage.getByRole('button', { name: draftTitles[0], exact: true })).toHaveCount(0);
+    const proposals = await owner.request.get(`/api/groups/${id}/proposals`);
+    expect(proposals.ok()).toBeTruthy();
+    const proposalId = (await proposals.json()).proposals.find((proposal: { item: string }) => proposal.item === draftTitles[0]).id;
+    const proposalPath = `/api/proposals/${proposalId}`;
+    const organizerId = (await (await owner.request.get('/api/me')).json()).id;
+    const edited = { item: draftTitles[0], budgetCents: 10000, totalCents: 8000, requirements: '',
+      productUrl: 'https://merchant.example/tools', participantIds: [organizerId] };
+    expect((await owner.request.put(proposalPath + '/draft', { data: { ...edited, expectedVersion: 1 } })).status()).toBe(200);
+    expect((await owner.request.post(proposalPath + '/submit', { data: { expectedVersion: 2 } })).status()).toBe(200);
+    expect((await owner.request.put(proposalPath + '/revision', { data: {
+      ...edited, expectedVersion: 3, buyerId: organizerId, allocation: { mode: 'equal' },
+    } })).status()).toBe(200);
+    const admissions = await owner.request.get(`/api/groups/${id}/guest-members`);
+    const secondId = (await admissions.json()).guestMembers.find((member: { displayName: string }) => member.displayName === 'Second guest').id;
+    const added = await owner.request.post(proposalPath + '/guests', { data: { groupGuestMemberId: secondId } });
+    expect(added.status()).toBe(201);
+    const firstSlot = (await (await owner.request.get(proposalPath + '/guests')).json()).guests
+      .find((slot: { displayName: string }) => slot.displayName === 'Utility guest').participantId;
+    for (const [index, participantId] of [firstSlot, (await added.json()).participant.id].entries()) {
+      expect((await owner.request.post(proposalPath + '/guests/' + participantId + '/assign',
+        { data: { expectedVersion: 4 + index } })).status()).toBe(200);
+    }
+    for (const page of [guestPage, secondGuestPage]) {
+      await page.reload();
+      await page.getByRole('button', { name: draftTitles[0], exact: true }).click();
+      await page.getByRole('button', { name: 'Approve version 6' }).click();
+      await expect(page.getByText('Approved version 6.')).toBeVisible();
+    }
+    const privateGroup = await owner.request.post('/api/groups', { data: { name: 'Other household' } });
+    const otherId = (await privateGroup.json()).id;
+    expect((await returningGuests[0].request.get(`/api/groups/${otherId}/proposals`)).status()).toBe(401);
 
     await page.goto('/groups');
     await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();

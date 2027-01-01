@@ -17,6 +17,7 @@ export function GroupGuestAccessPanel({ groupId, archived }: { groupId: string; 
   const root = `/api/groups/${groupId}`;
   const [invites, setInvites] = useState<Invite[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
+  const [accountRequests, setAccountRequests] = useState<Array<{ id: string; displayName: string }>>([]);
   const [shared, setShared] = useState<SharedInvite | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -35,14 +36,17 @@ export function GroupGuestAccessPanel({ groupId, archived }: { groupId: string; 
         fetch(root + '/guest-members'),
       ]);
       if (!inviteResponse.ok || !memberResponse.ok) throw new Error('Could not load private guest access.');
+      const admissions = await memberResponse.json() as { guestMembers: Member[]; accountRequests: Array<{ id: string; displayName: string }> };
       return {
         invites: (await inviteResponse.json() as { invites: Invite[] }).invites,
-        members: (await memberResponse.json() as { guestMembers: Member[] }).guestMembers,
+        members: admissions.guestMembers,
+        accountRequests: admissions.accountRequests,
       };
     });
     if (data) {
       setInvites(data.invites);
       setMembers(data.members);
+      setAccountRequests(data.accountRequests);
       setLoaded(true);
     }
   }
@@ -116,6 +120,15 @@ export function GroupGuestAccessPanel({ groupId, archived }: { groupId: string; 
             change('/private-invites/' + invite.id, 'DELETE', 'Could not revoke this link.', invite.id);
           }
         }}>Revoke link</button>
+      </li>)}
+    </ul>}
+    {accountRequests.length > 0 && <ul>
+      {accountRequests.map(request => <li key={request.id}>
+        {request.displayName} · Account awaiting approval
+        {!archived && <button type="button" className="text-button" disabled={busy} onClick={() =>
+          change('/guest-members/account-requests/' + request.id + '/approve', 'POST', 'Could not approve this account.')}>Approve</button>}
+        <button type="button" className="text-button" disabled={busy} onClick={() =>
+          change('/guest-members/account-requests/' + request.id + '/reject', 'POST', 'Could not reject this account.')}>Reject</button>
       </li>)}
     </ul>}
     {members.length > 0 && <ul>

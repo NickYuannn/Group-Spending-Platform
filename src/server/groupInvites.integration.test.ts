@@ -207,6 +207,45 @@ describe('private group invite links with optional codes and approval', () => {
     expect((await signIn(group.id, replacement)).statusCode).toBe(429);
   });
 
+  it('uses the same admission limit, code and approval for a regular account', async () => {
+    const owner = await signup('Account admission owner');
+    const account = await signup('Existing account');
+    const otherAccount = await signup('Another account');
+    const group = await createGroup(owner.cookie);
+    const invite = await createPrivateInvite(owner.cookie, group.id, { mode: 'code_and_approval', maxUses: 2 });
+    const token = tokenFromLink(invite.link);
+    const join = (cookie: string, payload: object) => app.inject({
+      method: 'POST', url: '/api/group-guest/join', remoteAddress: '198.51.100.218',
+      headers: { origin: baseURL, cookie }, payload: { token, ...payload },
+    });
+    const wrongCode = invite.joinCode === '000000' ? '111111' : '000000';
+    expect((await join('', { useAccount: true, code: invite.joinCode })).statusCode).toBe(401);
+    expect((await join(account.cookie, { useAccount: true, code: wrongCode })).statusCode).toBe(403);
+    expect((await join(account.cookie, { useAccount: true, code: invite.joinCode })).json()).toEqual({
+      status: 'pending_approval', groupLocator: group.id,
+    });
+    expect((await join(account.cookie, { useAccount: true, code: invite.joinCode })).statusCode).toBe(200);
+    expect((await app.inject({ url: `/api/groups/${group.id}`, headers: { cookie: account.cookie } })).statusCode).toBe(404);
+    expect((await join('', { displayName: 'Scoped guest', username: 'scoped-guest', password: 'guest-test-only-password', code: invite.joinCode })).statusCode).toBe(200);
+    expect((await join(otherAccount.cookie, { useAccount: true, code: invite.joinCode })).statusCode).toBe(409);
+    const path = `/api/groups/${group.id}/guest-members`;
+    const ownerHeaders = { origin: baseURL, cookie: owner.cookie };
+    const list = await app.inject({ url: path, headers: ownerHeaders });
+    const accountRequest = list.json().accountRequests[0];
+    expect(accountRequest.displayName).toBe('Existing account');
+    const approval = `${path}/account-requests/${accountRequest.id}/approve`;
+    expect((await app.inject({ method: 'POST', url: approval, headers: { cookie: otherAccount.cookie, origin: baseURL } })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'DELETE', url: `/api/groups/${group.id}/private-invites/${invite.id}`, headers: ownerHeaders })).statusCode).toBe(204);
+    const decisions = await Promise.all([
+      app.inject({ method: 'POST', url: approval, headers: ownerHeaders }),
+      app.inject({ method: 'POST', url: approval, headers: ownerHeaders }),
+    ]);
+    expect(decisions.map(result => result.statusCode).sort()).toEqual([204, 404]);
+    expect((await app.inject({ url: `/api/group-guest/account-admission/${group.id}`, headers: { cookie: account.cookie } })).json()).toEqual({ status: 'active' });
+    expect((await app.inject({ url: `/api/groups/${group.id}`, headers: { cookie: account.cookie } })).statusCode).toBe(200);
+    expect((await app.inject({ url: `/api/group-guest/account-admission/${group.id}`, headers: { cookie: otherAccount.cookie } })).statusCode).toBe(404);
+  });
+
   it('limits passwordless admissions on a reusable code-free link per client', async () => {
     const owner = await signup('Admission throttle owner');
     const group = await createGroup(owner.cookie);

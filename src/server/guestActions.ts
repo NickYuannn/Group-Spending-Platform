@@ -2,11 +2,12 @@ import { joinDecisionSchema, loadProposalJoinRequests, respondToProposalJoinRequ
 import { randomUUID } from 'node:crypto';
 import { loadPurchaseSummary } from './purchaseSummary.js';
 import { fromNodeHeaders } from 'better-auth/node';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { allocate, allocatePartial, centsSchema, unallocatedCents } from '../shared/allocation.js';
 import { isProposalLockedStatus } from '../shared/checkout.js';
+import { idParamsSchema } from '../shared/contracts.js';
 import { isProposalOpenForGuestInvites, guestParticipantParamsSchema } from '../shared/guest.js';
 import { isFundingLockedStatus } from '../shared/sandbox.js';
 import {
@@ -22,6 +23,7 @@ import {
 import { recordAnalyticsEvent } from './analytics.js';
 import type { Auth } from './auth.js';
 import { getAuthenticatedGuest, type GuestSessionContext } from './guests.js';
+import { getAuthenticatedGroupGuest, type GroupGuestSessionContext } from './groupInvites.js';
 import { GROUP_ARCHIVED_ERROR, lockGroup } from './deletionGuards.js';
 import { hashIdempotencyPayload, recordAuditEvent } from './ledger.js';
 import { readRecipientSnapshot } from './payouts.js';
@@ -60,6 +62,8 @@ const assignGuestSchema = z.object({
   amountCents: centsSchema.optional(),
 }).strict();
 
+type ProposalGuest = GuestSessionContext & { groupGuest?: GroupGuestSessionContext };
+
 function toIso(value: Date | string | null): string | null {
   if (value === null) return null;
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
@@ -93,13 +97,62 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
     }
   });
 
-  async function requireProposalGuest(request: FastifyRequest): Promise<GuestSessionContext | null> {
-    const guest = await getAuthenticatedGuest(pool, request, { touch: true });
-    if (!guest || guest.subjectType !== 'proposal') return null;
-    return guest;
+  async function requireProposalGuest(request: FastifyRequest): Promise<ProposalGuest | null | false> {
+    if (!request.url.startsWith('/api/group-guest/')) {
+      const guest = await getAuthenticatedGuest(pool, request, { touch: true });
+      return guest?.subjectType === 'proposal' ? guest : null;
+    }
+    const params = idParamsSchema.safeParse(request.params);
+    const groupGuest = await getAuthenticatedGroupGuest(pool, request);
+    if (groupGuest?.status !== 'active' || !groupGuest.username) return null;
+    if (!params.success) return false;
+    const participant = await pool.query<{ id: string; displayName: string }>(
+      `SELECT tp.id, tp."displayName" FROM "transaction_participant" tp
+       JOIN "proposal" p ON p.id = tp."subjectId" AND p."groupId" = $2
+       WHERE tp."subjectType" = 'proposal' AND tp."subjectId" = $1
+         AND tp."groupGuestMemberId" = $3 AND tp.status = 'active'`,
+      [params.data.id, groupGuest.groupId, groupGuest.id],
+    );
+    const row = participant.rows[0];
+    return row ? {
+      sessionId: groupGuest.id,
+      participantId: row.id,
+      subjectType: 'proposal',
+      subjectId: params.data.id,
+      displayName: row.displayName,
+      expiresAt: groupGuest.sessionExpiresAt,
+      groupGuest,
+    } : false;
   }
 
-  async function loadGuestProposalView(client: PoolClient, guest: GuestSessionContext) {
+  function denyProposalGuest(reply: FastifyReply, guest: null | false) {
+    return guest === false
+      ? reply.code(404).send({ error: 'Not found' })
+      : reply.code(401).send({ error: 'Guest session required' });
+  }
+
+  async function verifyProposalGuestSession(client: PoolClient, guest: ProposalGuest): Promise<boolean> {
+    if (guest.groupGuest) {
+      const live = await client.query(
+        `SELECT gm.id FROM "group_guest_member" gm
+         JOIN "proposal" p ON p.id = $1 AND p."groupId" = gm."groupId"
+         JOIN "transaction_participant" tp ON tp.id = $2 AND tp."subjectId" = p.id
+           AND tp."subjectType" = 'proposal' AND tp."groupGuestMemberId" = gm.id AND tp.status = 'active'
+         WHERE gm.id = $3 AND gm."sessionTokenHash" = $4 AND gm."sessionRevokedAt" IS NULL
+           AND gm."sessionExpiresAt" > clock_timestamp() AND gm.status = 'active'
+         FOR SHARE OF gm, tp`,
+        [guest.subjectId, guest.participantId, guest.groupGuest.id, guest.groupGuest.sessionTokenHash],
+      );
+      return live.rowCount === 1;
+    }
+    const live = await client.query(
+      'SELECT id FROM "guest_session" WHERE id = $1 AND "participantId" = $2 AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp() FOR SHARE',
+      [guest.sessionId, guest.participantId],
+    );
+    return live.rowCount === 1;
+  }
+
+  async function loadGuestProposalView(client: PoolClient, guest: ProposalGuest) {
     const propRes = await client.query<{
       id: string;
       status: string;
@@ -208,7 +261,9 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
     const yourObligation = p.mode === 'pilot'
       ? buildGuestObligationView(guest.participantId, obligations, reimbursementEvents)
       : null;
-    const rawSnapshot = await readRecipientSnapshot(client, 'proposal', p.id, p.versionId);
+    const rawSnapshot = !guest.groupGuest || ownPart
+      ? await readRecipientSnapshot(client, 'proposal', p.id, p.versionId)
+      : null;
     const recipientSnapshot = rawSnapshot
       ? {
           id: rawSnapshot.id,
@@ -238,7 +293,7 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
     const purchaseSummary = record && record.rows[0]
       ? await loadPurchaseSummary(client, record.rows[0].id, null, guest.participantId)
       : undefined;
-    const joinRequests = canDecide
+    const joinRequests = canDecide && !guest.groupGuest
       ? await loadProposalJoinRequests(client, p.id, p.versionId, { participantId: guest.participantId })
       : [];
     return {
@@ -393,8 +448,8 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
         return reply.code(409).send({ error: 'Proposal version changed' });
       }
 
-      const tpRes = await client.query<{ id: string; kind: string; status: string; displayName: string }>(
-        `SELECT id, kind, status, "displayName"
+      const tpRes = await client.query<{ id: string; kind: string; status: string; displayName: string; groupGuestMemberId: string | null }>(
+        `SELECT id, kind, status, "displayName", "groupGuestMemberId"
          FROM "transaction_participant"
          WHERE id = $1 AND "subjectType" = 'proposal' AND "subjectId" = $2
          FOR UPDATE`,
@@ -407,6 +462,17 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
       if (!['invited', 'active'].includes(tpRes.rows[0].status)) {
         await client.query('ROLLBACK');
         return reply.code(409).send({ error: 'Guest participant is not active or invited' });
+      }
+      const linkedGuest = tpRes.rows[0].groupGuestMemberId;
+      if (linkedGuest) {
+        const active = await client.query(
+          'SELECT id FROM group_guest_member WHERE id = $1 AND "groupId" = $2 AND status = \'active\' FOR SHARE',
+          [linkedGuest, prop.groupId],
+        );
+        if (!active.rowCount) {
+          await client.query('ROLLBACK');
+          return reply.code(409).send({ error: 'The group guest account is no longer active' });
+        }
       }
 
       const curVerRes = await client.query<{
@@ -522,7 +588,7 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
   // Scoped guest proposal details (including own share, decision, approvals count, and own external reports).
   app.post('/api/guest/proposal/join-requests/:requestId/decision', async (request, reply) => {
     const guest = await requireProposalGuest(request);
-    if (!guest) return reply.code(401).send({ error: 'Guest session required' });
+    if (!guest) return denyProposalGuest(reply, guest);
     const params = z.object({ requestId: z.uuid() }).safeParse(request.params);
     const input = joinDecisionSchema.safeParse(request.body);
     if (!params.success) return reply.code(404).send({ error: 'Not found' });
@@ -539,14 +605,23 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
     return result.body;
   });
 
-  app.get('/api/guest/proposal', async (request, reply) => {
+  for (const path of ['/api/guest/proposal', '/api/group-guest/proposals/:id']) app.get(path, async (request, reply) => {
     const guest = await requireProposalGuest(request);
-    if (!guest) return reply.code(401).send({ error: 'Guest session required' });
+    if (!guest) return denyProposalGuest(reply, guest);
     const client = await pool.connect();
     try {
+      await client.query('BEGIN');
+      if (guest.groupGuest && !await verifyProposalGuestSession(client, guest)) {
+        await client.query('ROLLBACK');
+        return reply.code(401).send({ error: 'Guest session required' });
+      }
       const view = await loadGuestProposalView(client, guest);
+      await client.query('COMMIT');
       if (!view) return reply.code(404).send({ error: 'Not found' });
       return view;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
     } finally {
       client.release();
     }
@@ -554,9 +629,9 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
 
   // Guest approves or responds (counteroffer/decline) to the exact current version.
   for (const action of ['approve', 'respond'] as const) {
-    app.post(`/api/guest/${action}`, async (request, reply) => {
+    for (const path of [`/api/guest/${action}`, `/api/group-guest/proposals/:id/${action}`]) app.post(path, async (request, reply) => {
       const guest = await requireProposalGuest(request);
-      if (!guest) return reply.code(401).send({ error: 'Guest session required' });
+      if (!guest) return denyProposalGuest(reply, guest);
       const input = action === 'approve'
         ? versionBodySchema.safeParse(request.body)
         : guestRespondSchema.safeParse(request.body);
@@ -565,6 +640,7 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
+        if (guest.groupGuest) await lockGroup(client, guest.groupGuest.groupId, 'FOR SHARE');
         const propRes = await client.query<{ id: string; groupId: string; status: string; currentVersion: number }>(
           'SELECT id, "groupId", status, "currentVersion" FROM "proposal" WHERE id = $1 FOR UPDATE',
           [guest.subjectId],
@@ -577,11 +653,7 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
           'SELECT status FROM "transaction_participant" WHERE id = $1 AND kind = \'guest\' FOR UPDATE',
           [guest.participantId],
         );
-        const sessRes = await client.query(
-          'SELECT id FROM "guest_session" WHERE id = $1 AND "participantId" = $2 AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp() FOR SHARE',
-          [guest.sessionId, guest.participantId],
-        );
-        if (tpRes.rowCount !== 1 || !['invited', 'active'].includes(tpRes.rows[0].status) || sessRes.rowCount !== 1) {
+        if (tpRes.rowCount !== 1 || !['invited', 'active'].includes(tpRes.rows[0].status) || !await verifyProposalGuestSession(client, guest)) {
           await client.query('ROLLBACK');
           return reply.code(401).send({ error: 'Guest session required' });
         }
@@ -678,15 +750,16 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
   }
 
   // Guest claims part or all of the remaining unallocated balance using shared deterministic cent arithmetic.
-  app.post('/api/guest/claim', async (request, reply) => {
+  for (const path of ['/api/guest/claim', '/api/group-guest/proposals/:id/claim']) app.post(path, async (request, reply) => {
     const guest = await requireProposalGuest(request);
-    if (!guest) return reply.code(401).send({ error: 'Guest session required' });
+    if (!guest) return denyProposalGuest(reply, guest);
     const input = guestClaimSchema.safeParse(request.body);
     if (!input.success) return reply.code(400).send({ error: 'Invalid claim amount' });
 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      if (guest.groupGuest) await lockGroup(client, guest.groupGuest.groupId, 'FOR SHARE');
       const propRes = await client.query<{ id: string; status: string; currentVersion: number }>(
         'SELECT id, status, "currentVersion" FROM "proposal" WHERE id = $1 FOR UPDATE',
         [guest.subjectId],
@@ -698,11 +771,7 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
         'SELECT status FROM "transaction_participant" WHERE id = $1 AND kind = \'guest\' FOR UPDATE',
         [guest.participantId],
       );
-      const sessRes = await client.query(
-        'SELECT id FROM "guest_session" WHERE id = $1 AND "participantId" = $2 AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp() FOR SHARE',
-        [guest.sessionId, guest.participantId],
-      );
-      if (tpRes.rowCount !== 1 || !['invited', 'active'].includes(tpRes.rows[0].status) || sessRes.rowCount !== 1) {
+      if (tpRes.rowCount !== 1 || !['invited', 'active'].includes(tpRes.rows[0].status) || !await verifyProposalGuestSession(client, guest)) {
         await client.query('ROLLBACK');
         return reply.code(401).send({ error: 'Guest session required' });
       }
@@ -812,7 +881,7 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
     actionName: 'guest_external_settlement' | 'guest_reimbursement_report',
   ) {
     const guest = await requireProposalGuest(request);
-    if (!guest) return reply.code(401).send({ error: 'Guest session required' });
+    if (!guest) return denyProposalGuest(reply, guest);
 
     if (input.payerParticipantId && input.payerParticipantId !== guest.participantId) {
       return reply.code(403).send({ error: 'Guests can only report their own reimbursement obligation' });
@@ -821,6 +890,7 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      if (guest.groupGuest) await lockGroup(client, guest.groupGuest.groupId, 'FOR SHARE');
       const propRes = await client.query<{ id: string; status: string; mode: string | null; currentVersion: number }>(
         'SELECT id, status, mode, "currentVersion" FROM "proposal" WHERE id = $1 FOR UPDATE',
         [guest.subjectId],
@@ -832,11 +902,7 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
         'SELECT status FROM "transaction_participant" WHERE id = $1 AND kind = \'guest\' FOR UPDATE',
         [guest.participantId],
       );
-      const sessRes = await client.query(
-        'SELECT id FROM "guest_session" WHERE id = $1 AND "participantId" = $2 AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp() FOR SHARE',
-        [guest.sessionId, guest.participantId],
-      );
-      if (tpRes.rowCount !== 1 || !['invited', 'active'].includes(tpRes.rows[0].status) || sessRes.rowCount !== 1) {
+      if (tpRes.rowCount !== 1 || !['invited', 'active'].includes(tpRes.rows[0].status) || !await verifyProposalGuestSession(client, guest)) {
         await client.query('ROLLBACK');
         return reply.code(401).send({ error: 'Guest session required' });
       }
@@ -1006,16 +1072,16 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
   });
 
   // Structured M7 guest reimbursement report/resubmission (own obligation only).
-  app.post('/api/guest/settlement/report', async (request, reply) => {
+  for (const path of ['/api/guest/settlement/report', '/api/group-guest/proposals/:id/settlement/report']) app.post(path, async (request, reply) => {
     const input = reportReimbursementSchema.safeParse(request.body);
     if (!input.success) return reply.code(400).send({ error: 'Invalid reimbursement report' });
     return handleGuestExternalReport(request, reply, input.data, 'guest_reimbursement_report');
   });
 
   // Guest requests a manual refund for their own confirmed obligation.
-  app.post('/api/guest/settlement/refund-request', async (request, reply) => {
+  for (const path of ['/api/guest/settlement/refund-request', '/api/group-guest/proposals/:id/settlement/refund-request']) app.post(path, async (request, reply) => {
     const guest = await requireProposalGuest(request);
-    if (!guest) return reply.code(401).send({ error: 'Guest session required' });
+    if (!guest) return denyProposalGuest(reply, guest);
     const input = requestRefundSchema.safeParse(request.body);
     if (!input.success) return reply.code(400).send({ error: 'Invalid refund request' });
     if (input.data.payerParticipantId && input.data.payerParticipantId !== guest.participantId) {
@@ -1025,6 +1091,7 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      if (guest.groupGuest) await lockGroup(client, guest.groupGuest.groupId, 'FOR SHARE');
       const propRes = await client.query<{ id: string; status: string; mode: string | null; currentVersion: number }>(
         'SELECT id, status, mode, "currentVersion" FROM "proposal" WHERE id = $1 FOR UPDATE',
         [guest.subjectId],
@@ -1036,11 +1103,7 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
         'SELECT status FROM "transaction_participant" WHERE id = $1 AND kind = \'guest\' FOR UPDATE',
         [guest.participantId],
       );
-      const sessRes = await client.query(
-        'SELECT id FROM "guest_session" WHERE id = $1 AND "participantId" = $2 AND "revokedAt" IS NULL AND "expiresAt" > clock_timestamp() FOR SHARE',
-        [guest.sessionId, guest.participantId],
-      );
-      if (tpRes.rowCount !== 1 || !['invited', 'active'].includes(tpRes.rows[0].status) || sessRes.rowCount !== 1) {
+      if (tpRes.rowCount !== 1 || !['invited', 'active'].includes(tpRes.rows[0].status) || !await verifyProposalGuestSession(client, guest)) {
         await client.query('ROLLBACK');
         return reply.code(401).send({ error: 'Guest session required' });
       }

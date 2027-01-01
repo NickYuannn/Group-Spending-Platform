@@ -3,6 +3,7 @@ import { fromNodeHeaders } from 'better-auth/node';
 import { hashPassword, verifyPassword } from 'better-auth/crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
+import { z } from 'zod';
 import { idParamsSchema } from '../shared/contracts.js';
 import {
   GROUP_GUEST_SESSION_COOKIE_NAME,
@@ -34,6 +35,15 @@ const GENERIC_THROTTLED_ERROR = 'Too many attempts. Please try again later.';
 const GENERIC_CREDENTIAL_ERROR = 'Unable to verify guest credentials.';
 const MAX_JOIN_ATTEMPTS_PER_CLIENT = 24;
 
+async function lockActiveAccount(client: PoolClient, userId: string): Promise<boolean> {
+  const result = await client.query('SELECT id FROM "user" WHERE id = $1 AND "deletedAt" IS NULL FOR KEY SHARE', [userId]);
+  return result.rowCount === 1;
+}
+
+async function lockAccountAdmission(client: PoolClient, groupId: string, userId: string) {
+  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`private-admission:${groupId}:${userId}`]);
+}
+
 export interface GroupGuestSessionContext {
   id: string;
   groupId: string;
@@ -45,6 +55,22 @@ export interface GroupGuestSessionContext {
   sessionExpiresAt: string;
   sessionTokenHash: string;
 }
+
+export async function getLinkedGroupGuest(
+  db: Pool | PoolClient, userId: string, groupId: string, lock = false,
+) {
+  const result = await db.query<{ id: string; groupId: string; groupName: string; displayName: string }>(
+    `SELECT gm.id, gm."groupId", g.name AS "groupName", gm."displayName"
+     FROM group_guest_member gm JOIN "group" g ON g.id = gm."groupId"
+     JOIN "user" u ON u.id = gm."convertedToUserId" AND u."deletedAt" IS NULL
+     WHERE gm."groupId" = $1 AND gm."convertedToUserId" = $2
+     ${lock ? 'FOR SHARE OF gm' : ''}`,
+    [groupId, userId],
+  );
+  return result.rows[0] ?? null;
+}
+
+export const linkedGroupQuery = z.object({ linkedGroup: z.uuid() });
 
 export function generateGroupInviteToken(): string {
   return randomBytes(32).toString('base64url');
@@ -94,6 +120,7 @@ function buildGroupGuestLink(baseURL: string, token: string): string {
 export async function getAuthenticatedGroupGuest(
   pool: Pool | PoolClient,
   request: FastifyRequest,
+  lock = false,
 ): Promise<GroupGuestSessionContext | null> {
   const cookies = parseCookieHeader(request.headers.cookie);
   const rawToken = cookies.get(GROUP_GUEST_SESSION_COOKIE_NAME);
@@ -117,7 +144,8 @@ export async function getAuthenticatedGroupGuest(
      WHERE gm."sessionTokenHash" = $1
        AND gm."sessionRevokedAt" IS NULL
        AND gm."sessionExpiresAt" > clock_timestamp()
-       AND gm.status IN ('pending_approval', 'active')`,
+       AND gm.status IN ('pending_approval', 'active')
+     ${lock ? 'FOR SHARE OF gm' : ''}`,
     [candidateHash],
   );
   if (res.rowCount !== 1) return null;
@@ -373,7 +401,14 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
       [params.data.id],
     );
 
+    const accountRequests = await pool.query<{ id: string; displayName: string }>(
+      `SELECT r.id, u.name AS "displayName" FROM "private_group_account_request" r
+       JOIN "user" u ON u.id = r."userId" AND u."deletedAt" IS NULL
+       WHERE r."groupId" = $1 ORDER BY r."createdAt", r.id`,
+      [params.data.id],
+    );
     return {
+      accountRequests: accountRequests.rows,
       guestMembers: res.rows.map(row => ({
         id: row.id,
         inviteId: row.inviteId,
@@ -387,6 +422,57 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
       })),
     };
   });
+
+  for (const decision of ['approve', 'reject'] as const) {
+    app.post(`/api/groups/:id/guest-members/account-requests/:guestMemberId/${decision}`, async (request, reply) => {
+      const userId = await actor(request);
+      if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
+      const params = groupGuestMemberParamsSchema.safeParse(request.params);
+      if (!params.success || !(await isOwner(params.data.id, userId))) {
+        return reply.code(404).send({ error: 'Not found' });
+      }
+      const client = await pool.connect();
+      const { id: groupId, guestMemberId: requestId } = params.data;
+      try {
+        await client.query('BEGIN');
+        const requestRow = await client.query<{ userId: string }>(
+          'SELECT "userId" FROM "private_group_account_request" WHERE id = $1 AND "groupId" = $2',
+          [requestId, groupId],
+        );
+        const applicant = requestRow.rows[0];
+        const activeApplicant = applicant && await lockActiveAccount(client, applicant.userId);
+        const locked = await lockGroup(client, groupId, 'FOR SHARE');
+        if (!locked || locked.ownerId !== userId || !activeApplicant) {
+          await client.query('ROLLBACK');
+          return reply.code(404).send({ error: 'Not found' });
+        }
+        if (decision === 'approve' && locked.archivedAt !== null) {
+          await client.query('ROLLBACK');
+          return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR });
+        }
+        await lockAccountAdmission(client, groupId, applicant.userId);
+        const pending = await client.query<{ userId: string }>(
+          'DELETE FROM "private_group_account_request" WHERE id = $1 AND "groupId" = $2 RETURNING "userId"',
+          [requestId, groupId],
+        );
+        if (!pending.rowCount) {
+          await client.query('ROLLBACK');
+          return reply.code(404).send({ error: 'Not found' });
+        }
+        if (decision === 'approve') {
+          await client.query('INSERT INTO "membership" ("groupId", "userId") VALUES ($1,$2) ON CONFLICT DO NOTHING',
+            [groupId, pending.rows[0].userId]);
+        }
+        await client.query('COMMIT');
+        return reply.code(204).send();
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
+    });
+  }
 
   // Organizer explicitly approves a pending group guest member.
   app.post('/api/groups/:id/guest-members/:guestMemberId/approve', async (request, reply) => {
@@ -596,19 +682,27 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
     const input = groupGuestJoinSchema.safeParse(request.body);
     if (!input.success) return reply.code(400).send({ error: 'Invalid join request' });
 
-    const { username, password } = input.data;
-    if (username && request.headers.origin !== expectedOrigin) {
+    const accountJoin = 'useAccount' in input.data;
+    const guestInput = 'displayName' in input.data ? input.data : null;
+    const { username, password } = guestInput ?? {};
+    if ((username || accountJoin) && request.headers.origin !== expectedOrigin) {
       return reply.code(403).send({ error: 'Forbidden origin' });
     }
+    const accountId = accountJoin ? await actor(request) : null;
+    if (accountJoin && !accountId) return reply.code(401).send({ error: 'Sign in to your account first' });
     if (username && !(await reserveAttempt('signup', request.ip, 8))) return throttled(reply);
     const passwordHash = password === undefined ? null : await hashPassword(password);
     const recoveryKey = username === undefined ? null : generateGroupInviteToken();
     const presentedTokenHash = hashGroupInviteToken(input.data.token);
-    const existingGuest = username === undefined ? await getAuthenticatedGroupGuest(pool, request) : null;
+    const existingGuest = guestInput && username === undefined ? await getAuthenticatedGroupGuest(pool, request) : null;
 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      if (accountId && !(await lockActiveAccount(client, accountId))) {
+        await client.query('ROLLBACK');
+        return reply.code(401).send({ error: 'Sign in to your account first' });
+      }
       // Locate candidate invite without locking, then lock group -> invite in canonical order.
       const candidate = await client.query<{ id: string; groupId: string; tokenHash: string }>(
         'SELECT id, "groupId", "tokenHash" FROM "private_group_invite" WHERE "tokenHash" = $1',
@@ -728,6 +822,41 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
         }
       }
 
+      const initialStatus = modeRequiresApproval(invite.mode) ? 'pending_approval' : 'active';
+      if (accountId) {
+        await lockAccountAdmission(client, invite.groupId, accountId);
+        const alreadyMember = await client.query(
+          'SELECT 1 FROM "membership" WHERE "groupId" = $1 AND "userId" = $2',
+          [invite.groupId, accountId],
+        );
+        if (alreadyMember.rowCount) {
+          await client.query('ROLLBACK');
+          return { status: 'active', groupLocator: invite.groupId };
+        }
+        const pending = await client.query(
+          'SELECT 1 FROM "private_group_account_request" WHERE "groupId" = $1 AND "userId" = $2',
+          [invite.groupId, accountId],
+        );
+        if (pending.rowCount) {
+          await client.query('ROLLBACK');
+          return { status: 'pending_approval', groupLocator: invite.groupId };
+        }
+        const admitted = initialStatus === 'pending_approval'
+          ? await client.query(
+            `INSERT INTO "private_group_account_request" (id, "groupId", "userId", "inviteId")
+             VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING id`,
+            [randomUUID(), invite.groupId, accountId, invite.id],
+          )
+          : await client.query(
+            `INSERT INTO "membership" ("groupId", "userId") VALUES ($1,$2)
+             ON CONFLICT DO NOTHING RETURNING "groupId"`,
+            [invite.groupId, accountId],
+          );
+        if (!admitted.rowCount) {
+          await client.query('ROLLBACK');
+          return reply.code(409).send({ error: GENERIC_UNAVAILABLE_ERROR });
+        }
+      }
       await client.query(
         'UPDATE "private_group_invite" SET "useCount" = "useCount" + 1 WHERE id = $1',
         [invite.id],
@@ -738,9 +867,10 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
         [randomUUID(), invite.id, clientIpHash],
       );
 
-      const initialStatus: 'pending_approval' | 'active' = modeRequiresApproval(invite.mode)
-        ? 'pending_approval'
-        : 'active';
+      if (!guestInput) {
+        await client.query('COMMIT');
+        return { status: initialStatus, groupLocator: invite.groupId };
+      }
       const sessionToken = generateGroupInviteToken();
       const sessionTokenHash = hashGroupInviteToken(sessionToken);
       const guestMemberId = randomUUID();
@@ -761,7 +891,7 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
           guestMemberId,
           invite.groupId,
           invite.id,
-          input.data.displayName,
+          guestInput.displayName,
           initialStatus,
           sessionTokenHash,
           GROUP_GUEST_SESSION_TTL_HOURS,
@@ -779,7 +909,7 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
       reply.header('set-cookie', buildGroupGuestSessionCookie(sessionToken, { secure: secureCookie }));
       return reply.code(200).send({
         groupName: invite.groupName,
-        displayName: input.data.displayName,
+        displayName: guestInput.displayName,
         status: initialStatus,
         expiresAt: toIso(inserted.rows[0].sessionExpiresAt),
         resumed: false,
@@ -852,8 +982,116 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
     return { recoveryKey: nextKey };
   });
 
+  app.get('/api/group-guest/account-admission/:id', async (request, reply) => {
+    const userId = await actor(request);
+    if (!userId) return reply.code(401).send({ error: 'Sign in to your account first' });
+    const params = idParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: 'No current admission' });
+    const result = await pool.query<{ status: string }>(
+      `SELECT 'active' AS status FROM membership WHERE "groupId" = $1 AND "userId" = $2
+       UNION ALL
+       SELECT 'pending_approval' FROM private_group_account_request WHERE "groupId" = $1 AND "userId" = $2
+       ORDER BY status LIMIT 1`,
+      [params.data.id, userId],
+    );
+    if (!result.rowCount) return reply.code(404).send({ error: 'No current admission' });
+    return result.rows[0];
+  });
+
+  app.get('/api/group-guest/linked-groups', async (request, reply) => {
+    const userId = await actor(request);
+    if (!userId) return reply.code(401).send({ error: 'Sign in to your account first' });
+    const result = await pool.query(
+      `SELECT g.id, g.name FROM group_guest_member gm JOIN "group" g ON g.id = gm."groupId"
+       JOIN "user" u ON u.id = gm."convertedToUserId" AND u."deletedAt" IS NULL
+       WHERE u.id = $1 ORDER BY g.name, g.id`,
+      [userId],
+    );
+    return { groups: result.rows };
+  });
+
+  app.post('/api/group-guest/convert', async (request, reply) => {
+    if (request.headers.origin !== expectedOrigin) return reply.code(403).send({ error: 'Forbidden origin' });
+    if (!(await reserveAttempt('convert', request.ip, 8))) return throttled(reply);
+    if (!z.strictObject({ confirm: z.literal(true) }).safeParse(request.body).success) {
+      return reply.code(400).send({ error: 'Confirm that you want to link your guest history' });
+    }
+    const userId = await actor(request);
+    const guest = await getAuthenticatedGroupGuest(pool, request);
+    if (!userId || guest?.status !== 'active' || !guest.username) {
+      return reply.code(401).send({ error: 'Both account sessions are required' });
+    }
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const activeAccount = await lockActiveAccount(client, userId);
+      const group = await lockGroup(client, guest.groupId, 'FOR UPDATE');
+      if (!activeAccount || !group) {
+        await client.query('ROLLBACK');
+        return reply.code(401).send({ error: 'Both account sessions are required' });
+      }
+      // Proposal mutations lock proposal before their participant and guest account rows.
+      await client.query(
+        `SELECT p.id FROM proposal p WHERE p."groupId" = $1 AND EXISTS (
+           SELECT 1 FROM transaction_participant tp WHERE tp."subjectType" = 'proposal'
+             AND tp."subjectId" = p.id AND tp."groupGuestMemberId" = $2
+         ) ORDER BY p.id FOR UPDATE`,
+        [group.id, guest.id],
+      );
+      await client.query('SELECT id FROM group_guest_member WHERE id = $1 FOR UPDATE', [guest.id]);
+      const current = await getAuthenticatedGroupGuest(client, request);
+      if (current?.id !== guest.id || current.status !== 'active') {
+        await client.query('ROLLBACK');
+        return reply.code(401).send({ error: 'Guest session required' });
+      }
+      const conflict = await client.query(
+        `SELECT 1 FROM group_guest_member WHERE "groupId" = $1 AND "convertedToUserId" = $3
+         UNION ALL
+         SELECT 1 FROM transaction_participant src JOIN transaction_participant dst
+           ON dst."subjectType" = src."subjectType" AND dst."subjectId" = src."subjectId" AND dst."userId" = $3
+         WHERE src."groupGuestMemberId" = $2
+         UNION ALL
+         SELECT 1 FROM recurring_template t JOIN recurring_revision r
+           ON r."templateId" = t.id AND r.version = t."currentVersion"
+         WHERE t."groupId" = $1 AND (r.terms -> 'participantKeys') ? ('g:' || $2)
+           AND (r.terms -> 'participantKeys') ? ('u:' || $3)
+         LIMIT 1`, [group.id, guest.id, userId],
+      );
+      if (conflict.rowCount) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: 'This account already has a conflicting group identity' });
+      }
+      await client.query(
+        `UPDATE transaction_participant tp
+         SET "userId" = $2, status = 'converted', "updatedAt" = clock_timestamp()
+         FROM proposal p WHERE tp."subjectType" = 'proposal' AND tp."subjectId" = p.id AND p."groupId" = $3
+           AND tp."groupGuestMemberId" = $1 AND tp.status = 'active'`, [guest.id, userId, group.id],
+      );
+      await client.query(
+        `UPDATE group_guest_member SET "convertedToUserId" = $2, status = 'removed',
+          "sessionRevokedAt" = clock_timestamp(), "passwordHash" = NULL, "recoveryKeyHash" = NULL,
+          "updatedAt" = clock_timestamp() WHERE id = $1`, [guest.id, userId],
+      );
+      await client.query('COMMIT');
+      return reply.header('set-cookie', buildClearedGroupGuestSessionCookie({ secure: secureCookie }))
+        .send({ groupLocator: group.id });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
   // Minimal group guest session endpoint (zero member directory, zero historical expenses, zero account access).
   app.get('/api/group-guest/session', async (request, reply) => {
+    const linked = linkedGroupQuery.safeParse(request.query);
+    if (linked.success) {
+      const userId = await actor(request);
+      const guest = userId && await getLinkedGroupGuest(pool, userId, linked.data.linkedGroup);
+      if (!guest) return reply.code(401).send({ error: 'Linked account required' });
+      return { groupName: guest.groupName, displayName: guest.displayName, status: 'active', linked: true };
+    }
     const guest = await getAuthenticatedGroupGuest(pool, request);
     if (!guest) return reply.code(401).send({ error: 'Group guest session required' });
     return {

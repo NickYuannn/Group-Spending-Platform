@@ -21,12 +21,15 @@ export const idParamsSchema = z.object({ id: z.uuid() });
 export const inviteParamsSchema = idParamsSchema.extend({ inviteId: z.uuid() });
 const cents = centsSchema;
 const productUrl = z.url().max(2048).refine(value => ['http:', 'https:'].includes(new URL(value).protocol), 'Expected an HTTP(S) link');
-export const proposalDraftSchema = z.object({
+const proposalContentSchema = z.object({
   item: z.string().trim().min(1).max(200),
   budgetCents: cents,
   requirements: z.string().trim().max(4000),
   productUrl: productUrl.nullable(),
   totalCents: cents.nullable(),
+}).strict();
+export const groupGuestProposalDraftSchema = proposalContentSchema;
+export const proposalDraftSchema = proposalContentSchema.extend({
   participantIds: participantIdsSchema,
   allocation: allocationSchema.optional(),
   offer: offerSelectionSchema.nullable().optional(),

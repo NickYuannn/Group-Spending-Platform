@@ -3,6 +3,8 @@ import type { RecurringInstanceView, RecurringTemplateView } from '../shared/rec
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '../shared/groupInvites.js';
 import { createLatestOnly } from './latest.js';
 import { RecurringAgreement, RecurringInstanceCard } from './RecurringTemplates.js';
+import { GuestActionControls } from './GuestActionControls.js';
+import { parseDollarCents } from './DiscoveryPanel.js';
 
 type GuestSession = {
   groupName: string;
@@ -10,9 +12,11 @@ type GuestSession = {
   status: 'pending_approval' | 'active';
   groupLocator?: string;
   username?: string;
+  linked?: boolean;
 };
 type RecoveryDetails = { groupLocator: string; username: string; recoveryKey: string };
 type Invitation = { groupName: string; requiresCode: boolean; requiresApproval: boolean };
+type ProposalItem = { id: string; item: string; status: string };
 const root = '/api/group-guest';
 
 async function guestRequest<T>(path: string, body?: object): Promise<T> {
@@ -27,11 +31,14 @@ async function guestRequest<T>(path: string, body?: object): Promise<T> {
   return (response.status === 204 ? undefined : await response.json()) as T;
 }
 
-export function GroupGuestRecurringPage({ token, onJoined, onExit }: {
+export function GroupGuestRecurringPage({ token, accountName, onJoined, onExit }: {
   token: string | null;
+  accountName?: string;
   onJoined: () => void;
   onExit: () => void;
 }) {
+  const linkedGroup = new URLSearchParams(window.location.search).get('linkedGroup');
+  const query = linkedGroup ? '?linkedGroup=' + encodeURIComponent(linkedGroup) : '';
   const [session, setSession] = useState<GuestSession | null>(null);
   const [invitation, setInvitation] = useState<Invitation | null>(null);
   const [templates, setTemplates] = useState<RecurringTemplateView[]>([]);
@@ -40,6 +47,13 @@ export function GroupGuestRecurringPage({ token, onJoined, onExit }: {
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(true);
   const [recovering, setRecovering] = useState(false);
+  const [usingAccount, setUsingAccount] = useState(false);
+  const [pendingAccountGroup, setPendingAccountGroup] = useState<string | null>(null);
+  const [accountReady, setAccountReady] = useState(false);
+  const [converting, setConverting] = useState(false);
+  const [creatingAccount, setCreatingAccount] = useState(false);
+  const [proposals, setProposals] = useState<ProposalItem[]>([]);
+  const [selectedProposal, setSelectedProposal] = useState<string | null>(null);
   const [recoveryDetails, setRecoveryDetails] = useState<RecoveryDetails | null>(null);
   const latest = useRef(createLatestOnly());
 
@@ -48,14 +62,16 @@ export function GroupGuestRecurringPage({ token, onJoined, onExit }: {
     return () => req.invalidate();
   }, []);
 
-  async function loadTemplates() {
+  async function loadTemplates(includeProposals = !!session?.username) {
     const result = await latest.current(() => Promise.all([
-      guestRequest<{ templates: RecurringTemplateView[] }>('/recurring-templates'),
-      guestRequest<{ instances: RecurringInstanceView[] }>('/recurring-instances'),
+      guestRequest<{ templates: RecurringTemplateView[] }>('/recurring-templates' + query),
+      guestRequest<{ instances: RecurringInstanceView[] }>('/recurring-instances' + query),
+      includeProposals ? guestRequest<{ proposals: ProposalItem[] }>('/proposals') : Promise.resolve({ proposals: [] }),
     ]));
     if (result) {
       setTemplates(result[0].templates);
       setInstances(result[1].instances);
+      setProposals(result[2].proposals);
     }
   }
 
@@ -68,7 +84,7 @@ export function GroupGuestRecurringPage({ token, onJoined, onExit }: {
   }
 
   async function loadSession() {
-    const result = await fetch(root + '/session', { cache: 'no-store' });
+    const result = await fetch(root + '/session' + query, { cache: 'no-store' });
     if (result.status === 401) return null;
     if (!result.ok) throw new Error('Could not check guest access.');
     return await result.json() as GuestSession;
@@ -85,13 +101,13 @@ export function GroupGuestRecurringPage({ token, onJoined, onExit }: {
       const guest = await loadSession();
       if (!current) return;
       setSession(guest);
-      if (guest?.status === 'active') await loadTemplates();
+      if (guest?.status === 'active') await loadTemplates(!!guest.username);
     };
     void load().catch(cause => {
       if (current) setError(cause instanceof Error ? cause.message : 'Group guest request failed.');
     }).finally(() => { if (current) setChecking(false); });
     return () => { current = false; };
-  }, [token]);
+  }, [token, query]);
 
   function join(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -129,7 +145,66 @@ export function GroupGuestRecurringPage({ token, onJoined, onExit }: {
       form.reset();
       const guest = await loadSession();
       setSession(guest);
-      if (guest?.status === 'active') await loadTemplates();
+      if (guest?.status === 'active') await loadTemplates(!!guest.username);
+    });
+  }
+
+  async function authenticateAccount(fields: FormData, create = false) {
+    const response = await fetch(`/api/auth/${create ? 'sign-up' : 'sign-in'}/email`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        email: fields.get('email'), password: fields.get('accountPassword'),
+        ...(create ? { name: fields.get('accountName') } : {}),
+      }),
+    });
+    if (!response.ok) throw new Error('Could not sign in or create the account. Check your details and try again.');
+    setAccountReady(true);
+  }
+
+  function joinWithAccount(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    void act(async () => {
+      if (pendingAccountGroup) {
+        const current = await guestRequest<{ status: string }>('/account-admission/' + pendingAccountGroup);
+        if (current.status === 'active') window.location.assign('/groups?joinedGroup=' + encodeURIComponent(pendingAccountGroup));
+        return;
+      }
+      if (!accountName && !accountReady) await authenticateAccount(fields);
+      const admission = await guestRequest<{ status: 'active' | 'pending_approval'; groupLocator: string }>('/join', {
+        token, useAccount: true, code: fields.get('code') ?? undefined,
+      });
+      if (admission.status === 'active') window.location.assign('/groups?joinedGroup=' + encodeURIComponent(admission.groupLocator));
+      else setPendingAccountGroup(admission.groupLocator);
+    });
+  }
+
+  function convert(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    void act(async () => {
+      if (!accountName && !accountReady) await authenticateAccount(fields, creatingAccount);
+      await guestRequest('/convert', { confirm: fields.has('confirmConversion') });
+      window.location.assign('/account');
+    });
+  }
+
+  function createProposal(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    void act(async () => {
+      const estimate = fields.get('estimate');
+      const draft = await guestRequest<{ id: string }>('/proposals', {
+        item: fields.get('item'), requirements: fields.get('requirements'),
+        budgetCents: parseDollarCents(fields.get('budget')),
+        productUrl: fields.get('productUrl') || null,
+        totalCents: estimate ? parseDollarCents(estimate) : null,
+      });
+      form.reset();
+      await loadTemplates(true);
+      setSelectedProposal(draft.id);
     });
   }
 
@@ -147,15 +222,26 @@ export function GroupGuestRecurringPage({ token, onJoined, onExit }: {
         if (token) onJoined();
       }}>Continue</button>
     </div>}
-    {invitation && token && !recoveryDetails && <form className="cp-form" onSubmit={join}>
+    {invitation && token && !recoveryDetails && !usingAccount && <form className="cp-form" onSubmit={join}>
       {invitation.requiresApproval && <p>The organizer approves new group guests.</p>}
       <label>Display name<input name="displayName" maxLength={80} required autoComplete="nickname" /></label>
       <label>Guest username<input name="username" minLength={3} maxLength={32} pattern="[A-Za-z0-9][A-Za-z0-9_.\x2d]{2,31}" required autoComplete="username" autoCapitalize="none" /></label>
       <label>Password<input name="password" type="password" minLength={PASSWORD_MIN_LENGTH} maxLength={PASSWORD_MAX_LENGTH} required autoComplete="new-password" /></label>
       {invitation.requiresCode && <label>Group joining code<input name="code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required /></label>}
       <button className="primary-button" disabled={busy}>Join as a group guest</button>
+      <button type="button" className="text-button" disabled={busy} onClick={() => { setUsingAccount(true); setError(''); }}>Use an existing account</button>
     </form>}
-    {!token && !session && !checking && !recoveryDetails && <form className="cp-form" onSubmit={signIn}>
+    {invitation && token && usingAccount && <form className="cp-form" onSubmit={joinWithAccount}>
+      {pendingAccountGroup && <p role="status">The organizer has yet to approve your group membership.</p>}
+      {!accountName && !accountReady && <>
+        <label>Email<input name="email" type="email" autoComplete="email" required /></label>
+        <label>Password<input name="accountPassword" type="password" autoComplete="current-password" required /></label>
+      </>}
+      {invitation.requiresCode && !pendingAccountGroup && <label>Group joining code<input name="code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required /></label>}
+      <button className="primary-button" disabled={busy}>{pendingAccountGroup ? 'Check membership' : 'Join with your account'}</button>
+      <button type="button" className="text-button" disabled={busy} onClick={() => { setUsingAccount(false); setError(''); }}>Join as a guest instead</button>
+    </form>}
+    {!token && !linkedGroup && !session && !checking && !recoveryDetails && <form className="cp-form" onSubmit={signIn}>
       <h2>{recovering ? 'Reset guest password' : 'Guest sign-in'}</h2>
       <label>Group ID<input name="groupLocator" required autoCapitalize="none" maxLength={36} /></label>
       <label>Guest username<input name="username" required autoComplete="username" autoCapitalize="none" maxLength={32} /></label>
@@ -174,12 +260,12 @@ export function GroupGuestRecurringPage({ token, onJoined, onExit }: {
       {templates.length === 0 && <p>No recurring agreements assigned to you.</p>}
       {templates.map(template => <RecurringAgreement key={template.id} template={template} busy={busy}
         onDecision={decision => void act(async () => {
-          await guestRequest('/recurring-templates/' + template.id + '/decision', { decision, expectedVersion: template.version });
+          await guestRequest('/recurring-templates/' + template.id + '/decision' + query, { decision, expectedVersion: template.version });
           await loadTemplates();
         })} />)}
       {instances.map(instance => <RecurringInstanceCard key={instance.id} instance={instance} busy={busy}
         onDecision={decision => void act(async () => {
-          await guestRequest('/recurring-instances/' + instance.id + '/decision', { decision });
+          await guestRequest('/recurring-instances/' + instance.id + '/decision' + query, { decision });
           await loadTemplates();
         })} />)}
     </>}
@@ -188,17 +274,54 @@ export function GroupGuestRecurringPage({ token, onJoined, onExit }: {
       <button type="button" className="ghost-button" disabled={busy} onClick={() => void act(async () => {
         const guest = await loadSession();
         setSession(guest);
-        if (guest?.status === 'active') await loadTemplates();
+        if (guest?.status === 'active') await loadTemplates(!!guest.username);
         else {
           setTemplates([]);
           setInstances([]);
+          setProposals([]);
         }
       })}>Refresh guest access</button>
-      <button type="button" className="ghost-button" disabled={busy} onClick={() => void act(async () => {
+      {!session.linked && <button type="button" className="ghost-button" disabled={busy} onClick={() => void act(async () => {
         await guestRequest('/logout', {});
         onExit();
-      })}>Sign out as group guest</button>
+      })}>Sign out as group guest</button>}
     </div>}
+    {session?.status === 'active' && session.username && <>
+      <h2>Proposals</h2>
+      <div className="cp-actions">
+        {proposals.map(proposal => <button key={proposal.id} type="button" className="ghost-button"
+          aria-pressed={selectedProposal === proposal.id} onClick={() => setSelectedProposal(proposal.id)}>{proposal.item}</button>)}
+      </div>
+      {selectedProposal && <GuestActionControls key={selectedProposal} groupProposalId={selectedProposal}
+        onSessionLost={() => { setSelectedProposal(null); setError('Proposal access ended. Refresh guest access.'); }} />}
+      <details>
+        <summary>Draft a proposal</summary>
+        <form className="cp-form" onSubmit={createProposal}>
+          <label>Item<input name="item" maxLength={200} required /></label>
+          <label>Budget ($)<input name="budget" inputMode="decimal" required /></label>
+          <label>Estimated total ($)<input name="estimate" inputMode="decimal" /></label>
+          <label>Product link<input name="productUrl" type="url" maxLength={2048} /></label>
+          <label>Requirements<textarea name="requirements" maxLength={4000} /></label>
+          <p>The organizer can review this draft and set up the split.</p>
+          <button className="primary-button" disabled={busy}>Save proposal draft</button>
+        </form>
+      </details>
+      {!converting && <button type="button" className="text-button" disabled={busy} onClick={() => setConverting(true)}>Link to a regular account</button>}
+      {converting && <form className="cp-form" onSubmit={convert}>
+        {!accountName && !accountReady && <>
+          {creatingAccount && <label>Name<input name="accountName" autoComplete="name" required /></label>}
+          <label>Email<input name="email" type="email" autoComplete="email" required /></label>
+          <label>Account password<input name="accountPassword" type="password" autoComplete={creatingAccount ? 'new-password' : 'current-password'}
+            minLength={creatingAccount ? PASSWORD_MIN_LENGTH : undefined} required /></label>
+          <button type="button" className="text-button" disabled={busy} onClick={() => setCreatingAccount(!creatingAccount)}>
+            {creatingAccount ? 'Use an existing account' : 'Create a regular account'}
+          </button>
+        </>}
+        {accountName && <p>Link your guest history to {accountName}.</p>}
+        <label><input name="confirmConversion" type="checkbox" required /> Move my guest history to this account and end guest sign-in.</label>
+        <button className="primary-button" disabled={busy}>Link guest history</button>
+      </form>}
+    </>}
     {error && <p className="error-text" role="alert">{error}</p>}
     <button type="button" className="text-button" disabled={busy} onClick={onExit}>Back to home</button>
   </section></main>;
