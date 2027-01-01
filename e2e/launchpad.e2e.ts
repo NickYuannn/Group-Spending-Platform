@@ -328,9 +328,14 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await expect.poll(() => requests).toEqual([url]);
   await expect(page.getByText(/Importing link/)).toBeVisible();
   await page.getByLabel('Item', { exact: true }).fill('My kettle');
+  await page.getByLabel('Shipping ($)').fill('10');
+  await expect(page.getByLabel('Estimated total ($)')).toHaveValue('10.00');
   releaseHandoff();
   await expect(page.getByLabel('Item price ($)')).toHaveValue('39.99');
   await expect(page.getByLabel('Item', { exact: true })).toHaveValue('My kettle');
+  await expect(page.getByLabel('Shipping ($)')).toHaveValue('10');
+  await expect(page.getByLabel('Estimated total ($)')).toHaveValue('');
+  await page.getByLabel('Shipping ($)').fill('');
 
   // Replace the URL during retrieval. The old response cannot affect the new link.
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -372,8 +377,10 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await page.getByLabel('Estimated total ($)').fill('45.01');
   await page.getByLabel('Budget ($)').fill('50');
   await expect(page.getByLabel('Preview estimated total')).toHaveText('$45.01');
+  await field.fill(secondUrl + '#details');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'My kettle', exact: true })).toBeVisible();
+  await expect(page.getByText('Your share', { exact: true }).locator('..')).toContainText('$45.01');
   await page.getByRole('button', { name: 'Offer details' }).click();
   await expect(page.getByRole('region', { name: 'Offer details' })).toContainText('Link import');
 
@@ -387,6 +394,22 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await expect(snapshot).toContainText('Active plans');
   await expect(snapshot).toContainText('$45.01');
   expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await field.click();
+  await page.evaluate(text => navigator.clipboard.writeText(text), secondUrl);
+  await page.keyboard.press('ControlOrMeta+v');
+  await expect(page.getByLabel('Item price ($)')).toHaveValue('49.99');
+  await page.getByLabel('Item', { exact: true }).fill('Mobile kettle');
+  await page.getByLabel('Item price ($)').fill('39.01');
+  await page.getByLabel('Shipping ($)').fill('0');
+  await page.getByLabel('Tax ($)').fill('0');
+  await page.getByLabel('Budget ($)').fill('45');
+  await expect(page.getByRole('list', { name: 'Estimated participant shares' })).toContainText('$39.01');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Mobile kettle', exact: true })).toBeVisible();
+  await expect(page.getByText('Your share', { exact: true }).locator('..')).toContainText('$39.01');
+
+  await discover.click();
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
   // Auto-on-paste of an unsupported link shows a clear inline explanation and keeps manual entry available.
   await page.getByLabel('Product link').click();

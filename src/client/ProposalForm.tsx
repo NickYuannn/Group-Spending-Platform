@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { allocate, allocatePartial, MAX_CENTS, unallocatedCents } from '../shared/allocation.js';
 import { knownOfferSubtotalCents, type ManualOffer, type OfferSelection, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
 import { bookingOfferSourceName, cleanImportUrl, linkImportObservationSchema, sameImportLocation, suggestLinkMerchant, type LinkImportResult } from '../shared/linkImport.js';
@@ -1171,6 +1171,20 @@ export function ProposalForm({
   );
   const booking = knownBooking || bookingLink;
   const bookingUrl = booking ? cleanImportUrl(urlText) : null;
+  const reconcileImportedTotal = useEffectEvent(() => {
+    if (totalText.trim() && !totalIsDerived.current) return;
+    if (booking || breakdown.priceCents === null || breakdown.shippingCents === null || breakdown.taxCents === null || breakdown.totalCents === null) {
+      if (totalIsDerived.current) handleTotalChange('');
+      return;
+    }
+    const nextTotal = dollars(breakdown.totalCents);
+    totalIsDerived.current = true;
+    setTotalText(nextTotal);
+    syncCustomForTotal(nextTotal);
+  });
+  useLayoutEffect(() => {
+    if (imported) reconcileImportedTotal();
+  }, [imported]);
   const bookingNeedsConfirmation = booking && (!bookingConfirmed || parsedTotalCents === null || !bookingUrl);
   const snapshotPrice = booking ? parsedTotalCents : breakdown.priceCents;
   const effectiveSelection: OfferSelection | null | undefined = (imported || bookingUrl) && snapshotPrice !== null
@@ -1179,7 +1193,7 @@ export function ProposalForm({
         offer: {
           title: itemText.trim(),
           merchant: merchantText.trim() || imported?.observation.merchant || bookingUrl?.hostname.slice(0, 100) || '',
-          url: bookingUrl?.href ?? urlText,
+          url: bookingUrl?.href ?? imported?.observation.url ?? urlText,
           priceCents: snapshotPrice,
           currency: 'USD',
           shipping: !booking && breakdown.shippingCents !== null ? { status: 'known', cents: breakdown.shippingCents } : { status: 'unknown' },
