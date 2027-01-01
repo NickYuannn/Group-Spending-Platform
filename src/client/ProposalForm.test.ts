@@ -5,6 +5,9 @@ import {
   autoImportHref,
   computeEstimatedTotalCents,
   computeSplitPreview,
+  computeTaxCentsFromRate,
+  formatTaxRateFromCents,
+  parseTaxRateThousandths,
   reconcileGroupMembers,
   validateProductUrl,
   type ProposalFormMember,
@@ -362,5 +365,42 @@ describe('reviseProposalSchema optional productUrl', () => {
   it('still rejects invalid non-HTTP(S) URLs when a link is provided', () => {
     expect(reviseProposalSchema.safeParse({ ...base, productUrl: 'javascript:alert(1)' }).success).toBe(false);
     expect(reviseProposalSchema.safeParse({ ...base, productUrl: 'not-a-url' }).success).toBe(false);
+  });
+});
+
+describe('percentage tax helpers', () => {
+  it('parses tax percentages into exact thousandths and rejects invalid inputs', () => {
+    expect(parseTaxRateThousandths('')).toBeNull();
+    expect(parseTaxRateThousandths('8.875')).toBe(8875);
+    expect(parseTaxRateThousandths('8.25%')).toBe(8250);
+    expect(parseTaxRateThousandths('0')).toBe(0);
+    expect(parseTaxRateThousandths('100')).toBe(100_000);
+    expect(() => parseTaxRateThousandths('-1')).toThrow();
+    expect(() => parseTaxRateThousandths('100.001')).toThrow();
+    expect(() => parseTaxRateThousandths('8.1234')).toThrow();
+    expect(() => parseTaxRateThousandths('abc')).toThrow();
+  });
+
+  it('computes deterministic half-up integer tax cents and formats rates cleanly', () => {
+    expect(computeTaxCentsFromRate(10000, 8875)).toBe(888);
+    expect(computeTaxCentsFromRate(1000, 8250)).toBe(83);
+    expect(computeTaxCentsFromRate(10000, 0)).toBe(0);
+    expect(formatTaxRateFromCents(10000, 825)).toBe('8.25');
+    expect(formatTaxRateFromCents(10000, 800)).toBe('8');
+    expect(formatTaxRateFromCents(0, 500)).toBe('');
+    expect(formatTaxRateFromCents(100, 200)).toBe('');
+  });
+
+  it('computes estimated totals with percentage tax and flags missing base amounts', () => {
+    const withShipping = computeEstimatedTotalCents('100.00', '10.00', '8.25', 'percent');
+    expect(withShipping).toMatchObject({ valid: true, priceCents: 10000, shippingCents: 1000, taxCents: 908, totalCents: 11908 });
+    const noBase = computeEstimatedTotalCents('', '', '8.25', 'percent');
+    expect(noBase.valid).toBe(false);
+    expect(noBase.error).toMatch(/item price or shipping/i);
+    const badRate = computeEstimatedTotalCents('50.00', '', '150', 'percent');
+    expect(badRate.valid).toBe(false);
+    expect(badRate.error).toMatch(/between 0% and 100%/i);
+    const blankRate = computeEstimatedTotalCents('50.00', '', '', 'percent');
+    expect(blankRate).toMatchObject({ valid: true, priceCents: 5000, taxCents: null, totalCents: 5000 });
   });
 });
