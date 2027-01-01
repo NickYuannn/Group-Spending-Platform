@@ -658,6 +658,8 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
 
   const visibleGroupList = groupList?.groupId === selected?.id ? groupList : null;
   const groupActivityError = visibleGroupList?.error || (selected && members.length === 0 ? loadError : '');
+  const showingGroupProposal = visibleGroupList?.showingProposal === true;
+  const groupDashboardActive = tab === 'groups' && !showingGroupProposal;
 
   async function handleGroupDeleted(groupId: string, groupName: string) {
     if (selectedId.current === groupId) {
@@ -1063,39 +1065,38 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
                 </div>
               )}
 
-              {members.length > 0 && (
-                <GroupSpendingOverview
-                  groupId={selected.id}
-                  active={tab === 'groups'}
-                  refreshKey={`${groupVisit}:${(visibleGroupList?.items ?? []).map(item => `${item.id}:${item.currentVersion}:${item.status}`).join('|')}`}
-                />
-              )}
-
-              {members.length > 0 && (
-                <NetBalancesPanel
-                  groupId={selected.id}
-                  active={tab === 'groups'}
-                  refreshKey={`${groupVisit}:${(visibleGroupList?.items ?? []).map(item => `${item.id}:${item.currentVersion}:${item.status}`).join('|')}`}
-                />
-              )}
-
-              {members.length > 0 && (
-                <RecurringCostsPanel
-                  key={selected.id + ':recurring:' + groupVisit}
-                  groupId={selected.id}
-                  members={members}
-                  userId={userId}
-                  active={tab === 'groups'}
-                />
-              )}
-
-              {selected.ownerId === userId && (
-                <GroupSettingsPanel
-                  group={selected}
-                  onDeleted={handleGroupDeleted}
-                  onArchived={handleGroupArchived}
-                  onRestored={handleGroupRestored}
-                />
+              {(members.length > 0 || selected.ownerId === userId) && (
+                <div hidden={showingGroupProposal} className="space-y-5">
+                  {members.length > 0 && (
+                    <>
+                      <GroupSpendingOverview
+                        groupId={selected.id}
+                        active={groupDashboardActive}
+                        refreshKey={`${groupVisit}:${(visibleGroupList?.items ?? []).map(item => `${item.id}:${item.currentVersion}:${item.status}`).join('|')}`}
+                      />
+                      <NetBalancesPanel
+                        groupId={selected.id}
+                        active={groupDashboardActive}
+                        refreshKey={`${groupVisit}:${(visibleGroupList?.items ?? []).map(item => `${item.id}:${item.currentVersion}:${item.status}`).join('|')}`}
+                      />
+                      <RecurringCostsPanel
+                        key={selected.id + ':recurring:' + groupVisit}
+                        groupId={selected.id}
+                        members={members}
+                        userId={userId}
+                        active={groupDashboardActive}
+                      />
+                    </>
+                  )}
+                  {selected.ownerId === userId && (
+                    <GroupSettingsPanel
+                      group={selected}
+                      onDeleted={handleGroupDeleted}
+                      onArchived={handleGroupArchived}
+                      onRestored={handleGroupRestored}
+                    />
+                  )}
+                </div>
               )}
 
             </div>}

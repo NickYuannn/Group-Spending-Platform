@@ -52,7 +52,14 @@ type Detail = {
   alreadyLinkedAsGuest?: boolean;
 };
 export const PROPOSAL_NOTIFICATIONS_ID = 'proposal-notifications';
-export type PurchaseListSnapshot = { groupId: string; items: PurchaseListItem[]; loading: boolean; error: string; joinNoticeCount: number };
+export type PurchaseListSnapshot = {
+  groupId: string;
+  items: PurchaseListItem[];
+  loading: boolean;
+  error: string;
+  joinNoticeCount: number;
+  showingProposal: boolean;
+};
 export type PendingOffer = {
   nonce: string;
   offer?: SelectedOfferDraft;
@@ -121,6 +128,9 @@ export function Purchases({
   const [creating, setCreating] = useState(Boolean(pendingOffer));
   const [editBase, setEditBase] = useState<Detail | null>(null);
   const editing = editBase !== null;
+  const formVisible = creating || editing;
+  const viewKey = creating ? 'create' : editing ? 'edit' : detail?.proposal.id;
+  const showingProposal = Boolean(viewKey);
   const [stagedOffer, setStagedOffer] = useState<PendingOffer | null>(pendingOffer ?? null);
   const [formKey, setFormKey] = useState('new');
   const [groupGuestState, setGroupGuestState] = useState<{ groupId: string; guests: Array<{ id: string; displayName: string }> } | null>(null);
@@ -162,8 +172,8 @@ export function Purchases({
   }, [listActive, groupId, listRetry]);
 
   useEffect(() => {
-    onListChange?.({ groupId, items: list, loading, error: loadError, joinNoticeCount: joinNotices.length });
-  }, [groupId, list, loading, loadError, joinNotices.length, onListChange]);
+    onListChange?.({ groupId, items: list, loading, error: loadError, joinNoticeCount: joinNotices.length, showingProposal });
+  }, [groupId, list, loading, loadError, joinNotices.length, showingProposal, onListChange]);
 
   useEffect(() => {
     const req = latestGuests.current;
@@ -411,9 +421,6 @@ export function Purchases({
       openHistoryPurchase(historyTarget.id);
     }
   }, [active, historyTarget, loading, loadError]);
-
-  const formVisible = creating || editing;
-  const viewKey = creating ? 'create' : editing ? 'edit' : detail?.proposal.id;
 
   useEffect(() => {
     if (viewKey) {

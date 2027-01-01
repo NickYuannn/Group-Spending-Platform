@@ -67,6 +67,20 @@ test('shows group spending overview and an interactive member balance on mobile'
     const ownShare = overview.locator('.stats-metric', { hasText: 'Your share' });
     await expect(ownShare.getByText('$50.00')).toBeVisible();
 
+    const dashboardPanels = [
+      overview,
+      ownerPage.getByRole('region', { name: 'Net balances', exact: true }),
+      ownerPage.getByRole('region', { name: 'Recurring costs', exact: true }),
+      ownerPage.getByRole('region', { name: 'Group settings', exact: true }),
+    ];
+    for (const panel of dashboardPanels) await expect(panel).toBeVisible();
+    await ownerPage.getByRole('button', { name: 'Couch', exact: true }).click();
+    await expect(ownerPage.getByRole('heading', { name: 'Couch', exact: true })).toBeFocused();
+    for (const panel of dashboardPanels) await expect(panel).toBeHidden();
+    await ownerPage.getByRole('button', { name: 'Proposals', exact: true }).click();
+    for (const panel of dashboardPanels) await expect(panel).toBeVisible();
+    await expect(ownerPage.getByRole('button', { name: 'Couch', exact: true })).toBeFocused();
+
     // Sidebar member row shows Rob owes the owner $50 net, with a keyboard-operable detail.
     // On a 390px viewport the contextual sidebar is collapsed behind a toggle; open it first.
     const sidebar = ownerPage.getByRole('complementary', { name: 'Group summary' });
