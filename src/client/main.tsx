@@ -86,7 +86,7 @@ function App() {
   function renderHeader(navigation?: React.ReactNode, demoCatalog?: boolean, onHome?: React.MouseEventHandler<HTMLAnchorElement>, onAccount?: React.MouseEventHandler<HTMLAnchorElement>) {
     const initial = Array.from(user?.name.trim() ?? '')[0]?.toLocaleUpperCase() ?? '';
     return <header className={user ? 'site-header workspace-header' : 'site-header'}>
-      <a className="brand" href="/" onClick={onHome} aria-label="Buy together home">buy together<span className="brand-dot" aria-hidden="true">.</span></a>
+      <a className="brand" href="/" onClick={onHome} aria-label="Pools home">Pools<span className="brand-dot" aria-hidden="true">.</span></a>
       {navigation}
       {user && <div className="header-account">
         {demoCatalog && <span className="demo-mode-badge" title="No real money or merchant orders occur in demo mode">Demo mode</span>}
@@ -160,7 +160,7 @@ function App() {
       {renderHeader()}
       <main className="welcome">
         {loading ? <p className="loading-message">Checking your session...</p> : <>
-        <div className="welcome-copy"><p className="eyebrow">BUY TOGETHER</p><h1>Make room for shared plans.</h1><p>Decide what to buy, together with your people.</p></div>
+        <div className="welcome-copy"><p className="eyebrow">POOLS</p><h1>Make room for shared plans.</h1><p>Decide what to buy, together with your people.</p></div>
         <form className="auth-card" onSubmit={submit}>
           <h2>{creating ? 'Create your account' : 'Sign in'}</h2>
           <p className="card-description">{creating ? 'Create a space for your group.' : 'Continue to your groups.'}</p>

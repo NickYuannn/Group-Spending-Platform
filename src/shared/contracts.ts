@@ -78,7 +78,18 @@ export type PinView = {
   subjectId: string;
   scope: PinScope;
   pinnedAt: string;
+  position: number;
 };
+// Reorder a single pin list (one scope) to the given subjectId sequence. subjectType stays with
+// each pin, so the client sends compound keys to disambiguate a proposal and a receipt sharing an id.
+export const pinOrderSchema = z.object({
+  scope: z.enum(PIN_SCOPES),
+  order: z.array(z.object({
+    subjectType: z.enum(PIN_SUBJECT_TYPES),
+    subjectId: z.string().min(1).max(128),
+  }).strict()).max(500),
+}).strict();
+export type PinOrderRequest = z.infer<typeof pinOrderSchema>;
 export const reviseProposalSchema = editProposalSchema.safeExtend({ buyerId: z.string().min(1), allocation: allocationSchema }).strict().superRefine((value, context) => {
   if (!value.participantIds.includes(value.buyerId)) context.addIssue({ code: 'custom', message: 'Buyer must be a participant', path: ['buyerId'] });
   if (value.productUrl === null || value.totalCents === null) context.addIssue({ code: 'custom', message: 'Product and total required' });

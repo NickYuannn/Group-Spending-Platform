@@ -13,7 +13,7 @@ Active local MVP development (milestones M1–M5, M7 guest access, M8 receipt ex
 - No AI-driven spending approval, contribution editing, or fund movement.
 - Uses free, open-source, and local development tools only; no paid services are required.
 
-Product branding is not finalized (`index.html` uses "Group purchasing"; some policy docs refer to "Buy Together").
+The product is named **Pools** (`index.html` title and the in-app brand use "Pools"). Some older policy docs may still refer to "Buy Together" or "Group purchasing"; those are the former working names.
 
 ## Example
 

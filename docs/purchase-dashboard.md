@@ -69,6 +69,15 @@ Preserves all existing fields (`id`, `status`, `currentVersion`, `item`, `budget
 
 No emails, payout handles, or guest tokens are exposed.
 
+## Pinned area (#131)
+
+Above the lifecycle sections, the board shows a compact pinned area split into two lists:
+
+- **Your pins** — the viewer's own personal pins, private to them.
+- **Group pins** — pins the group owner set for everyone; all members see the list, but only the owner can add, remove, or reorder it.
+
+Each list reflects a saved display order. Members reorder their own personal list; the owner reorders the group list. Reordering uses drag-and-drop with a keyboard fallback (Move up / Move down buttons), applied optimistically and persisted via `PUT /api/groups/:id/pins/order` (`{ scope, order: [{ subjectType, subjectId }] }`). A personal reorder updates only the actor's rows; a group reorder is owner-only and runs in one transaction with the scope's rows locked `FOR UPDATE`. Order is stored in `item_pin.position`; `GET /api/groups/:id/pins` returns each scope ordered by `position, createdAt, subjectId`, and new pins append after the current maximum. Cancelled, archived, or deleted subjects are suppressed from reads and so drop out of both lists. The two lists sit side by side on wider viewports and stack on narrow/mobile widths. A pinned item still appears once in its normal lifecycle section below; the pinned area is a shortcut, not a duplicate financial card.
+
 ## Future Extensibility (M8 / M10 / M11)
 
 `PurchaseDashboardItem` reserves optional fields so future modules can reuse the same classifier and UI contract without breaking proposals:

@@ -300,6 +300,10 @@ export const itemPin = pgTable('item_pin', {
   userId: text('userId').references(() => user.id),
   createdBy: text('createdBy').notNull().references(() => user.id),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+  // Explicit display order within a (groupId, scope, userId) pin list, set by drag-and-drop
+  // reordering (#131 follow-up). New pins append after the current maximum; reads fall back to
+  // createdAt then subjectId so rows that predate ordering stay stable.
+  position: integer('position').notNull().default(0),
 }, table => [
   uniqueIndex('item_pin_group_scope_user_idx')
     .on(table.subjectType, table.subjectId, table.scope, table.userId)
@@ -308,6 +312,7 @@ export const itemPin = pgTable('item_pin', {
     .on(table.subjectType, table.subjectId, table.scope)
     .where(sql`${table.scope} = 'group'`),
   index('item_pin_lookup_idx').on(table.groupId, table.scope),
+  index('item_pin_order_idx').on(table.groupId, table.scope, table.userId, table.position),
   check('item_pin_subject_type_chk', sql`${table.subjectType} IN ('proposal', 'receipt')`),
   check(
     'item_pin_scope_chk',

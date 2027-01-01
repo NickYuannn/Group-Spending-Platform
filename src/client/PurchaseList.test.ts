@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   PurchaseList,
   isSandboxStatus,
+  moveItem,
   proposalStatusTone,
   settlementBadgeTone,
   type PurchaseListItem,
@@ -43,12 +44,13 @@ describe('PurchaseList rendering', () => {
       makeProposal('p-pinned', 'NEGOTIATING', { approvedCount: 0, participantCount: 2 }),
       makeProposal('p-plain', 'DRAFT'),
     ];
-    const pins = { personal: new Set(['p-pinned']), group: new Set<string>() };
+    const pins = { personal: new Set(['p-pinned']), group: new Set<string>(), personalOrder: ['p-pinned'], groupOrder: [] as string[] };
     const html = renderToStaticMarkup(
       createElement(PurchaseList, { proposals, busy: false, onOpen: () => {}, pins, onTogglePin: () => {} }),
     );
-    // The pinned area exists and references the pinned item.
+    // The pinned area exists and references the pinned item in the personal ("Your pins") list.
     expect(html).toContain('aria-label="Pinned items"');
+    expect(html).toContain('aria-label="Your pins"');
     expect(html).toContain('Unpin');
     // The lifecycle card for the pinned item still appears exactly once in its section (no duplicate card).
     const cardMatches = html.match(/data-proposal-id="p-pinned"/g) ?? [];
@@ -63,6 +65,49 @@ describe('PurchaseList rendering', () => {
       createElement(PurchaseList, { proposals: [makeProposal('d', 'DRAFT')], busy: false, onOpen: () => {} }),
     );
     expect(html).not.toContain('aria-label="Pinned items"');
+  });
+
+  it('renders separate personal and group pin lists with reorder controls in saved order', () => {
+    const proposals = [
+      makeProposal('g1', 'DRAFT'),
+      makeProposal('g2', 'NEGOTIATING', { approvedCount: 0, participantCount: 2 }),
+      makeProposal('mine', 'APPROVED', { isBuyer: false }),
+    ];
+    const pins = {
+      personal: new Set(['mine']),
+      group: new Set(['g1', 'g2']),
+      personalOrder: ['mine'],
+      groupOrder: ['g2', 'g1'],
+    };
+    const html = renderToStaticMarkup(
+      createElement(PurchaseList, {
+        proposals, busy: false, onOpen: () => {}, pins, isGroupOwner: true,
+        onTogglePin: () => {}, onReorderPins: () => {},
+      }),
+    );
+    expect(html).toContain('aria-label="Your pins"');
+    expect(html).toContain('aria-label="Group pins"');
+    // The owner sees reorder controls on the multi-item group list, in the saved order (g2 before g1).
+    expect(html).toContain('aria-label="Move');
+    expect(html.indexOf('g2')).toBeLessThan(html.indexOf('g1'));
+    // Group unpin control uses the "for everyone" label; personal uses "from your dashboard".
+    expect(html).toContain('for everyone');
+    expect(html).toContain('from your dashboard');
+  });
+
+  it('hides group reorder and group-unpin controls from non-owners', () => {
+    const proposals = [makeProposal('g1', 'DRAFT'), makeProposal('g2', 'DRAFT')];
+    const pins = { personal: new Set<string>(), group: new Set(['g1', 'g2']), personalOrder: [] as string[], groupOrder: ['g1', 'g2'] };
+    const html = renderToStaticMarkup(
+      createElement(PurchaseList, {
+        proposals, busy: false, onOpen: () => {}, pins, isGroupOwner: false,
+        onTogglePin: () => {}, onReorderPins: () => {},
+      }),
+    );
+    // Members still see the group list, but it is read-only: no reorder move buttons, no unpin-for-everyone.
+    expect(html).toContain('aria-label="Group pins"');
+    expect(html).not.toContain('Move ');
+    expect(html).not.toContain('for everyone');
   });
 
   it('groups items into non-overlapping sections and omits empty sections', () => {
@@ -195,5 +240,18 @@ describe('resolveLocalOfferImagePath', () => {
     expect(resolveLocalOfferImagePath('https://evil.example/track.png')).toBeNull();
     expect(resolveLocalOfferImagePath('synth-electronics-001-../secret')).toBeNull();
     expect(resolveLocalOfferImagePath('manual-offer-123')).toBeNull();
+  });
+});
+
+describe('moveItem', () => {
+  it('moves an item forward and backward, clamping out-of-range targets', () => {
+    expect(moveItem(['a', 'b', 'c'], 0, 2)).toEqual(['b', 'c', 'a']);
+    expect(moveItem(['a', 'b', 'c'], 2, 0)).toEqual(['c', 'a', 'b']);
+    // A target past the end clamps to the last index rather than dropping the item.
+    expect(moveItem(['a', 'b', 'c'], 0, 9)).toEqual(['b', 'c', 'a']);
+    // A target before the start clamps to 0.
+    expect(moveItem(['a', 'b', 'c'], 2, -5)).toEqual(['c', 'a', 'b']);
+    // An out-of-range source is a no-op copy.
+    expect(moveItem(['a', 'b'], 5, 0)).toEqual(['a', 'b']);
   });
 });
