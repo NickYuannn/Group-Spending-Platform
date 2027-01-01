@@ -39,7 +39,7 @@ async function signup(index: number) {
   return { id, cookie, headers: { cookie, origin: baseURL } };
 }
 
-async function createApprovedProposal(seed: number, totalCents = 10000, buyerShare = 3000, offer?: OfferSelection, productUrl = 'https://merchant.example/microwave') {  const buyer = await signup(seed * 10 + 1);
+async function createApprovedProposal(seed: number, totalCents = 10000, buyerShare = 3000, offer?: OfferSelection, productUrl: string | null = 'https://merchant.example/microwave') {  const buyer = await signup(seed * 10 + 1);
   const member = await signup(seed * 10 + 2);
   const outsider = await signup(seed * 10 + 3);
   const groupRes = await app.inject({ method: 'POST', url: '/api/groups', headers: buyer.headers, payload: { name: 'Checkout Group' } });
@@ -372,5 +372,37 @@ describe('manual merchant checkout and purchase confirmation (#13)', () => {
     expect(versions[3].offer.id).not.toBe(versions[2].offer.id);
     expect(versions[3]).toMatchObject({ totalCents: 11001, offer: { priceCents: 11001, provenance: { sourceUrl: url, verified: false } }, approvals: [] });
     expect(versions[3].allocation.shares.map((share: { amountCents: number }) => share.amountCents).sort()).toEqual([5500, 5501]);
+  });
+
+  it('supports linkless proposals (e.g. Uber rides) through submit, revise, approve, pilot checkout, and confirmation', async () => {
+    const ride = await createApprovedProposal(13, 4800, 2400, undefined, null);
+    const summaryRes = await app.inject({ method: 'GET', url: `${ride.base}/checkout`, headers: ride.buyer.headers });
+    expect(summaryRes.statusCode).toBe(200);
+    expect(summaryRes.json()).toMatchObject({
+      merchantUrl: null,
+      affiliateLink: null,
+      canOpenPilot: true,
+      canOpenSandbox: false,
+    });
+
+    const open = await app.inject({
+      method: 'POST', url: `${ride.base}/checkout/open`, headers: ride.buyer.headers,
+      payload: { mode: 'pilot', expectedVersion: 3, idempotencyKey: `uber-open-${randomUUID()}` },
+    });
+    expect(open.statusCode).toBe(200);
+    expect(open.json()).toMatchObject({ status: 'CHECKOUT_OPENED', mode: 'pilot', merchantUrl: null, affiliateLink: null });
+
+    const confirm = await app.inject({
+      method: 'POST', url: `${ride.base}/checkout/confirm`, headers: ride.buyer.headers,
+      payload: { mode: 'pilot', expectedVersion: 3, finalTotalCents: 4800, receiptReference: 'UBER-987', idempotencyKey: `uber-conf-${randomUUID()}` },
+    });
+    expect(confirm.statusCode).toBe(201);
+    expect(confirm.json()).toMatchObject({
+      status: 'PURCHASE_REPORTED',
+      mode: 'pilot',
+      merchantUrl: null,
+      purchaseRecord: { merchantUrl: null, receiptReference: 'UBER-987' },
+      purchaseSummary: { merchant: 'Manual purchase', totalCents: 4800 },
+    });
   });
 });

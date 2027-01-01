@@ -65,7 +65,7 @@ type PurchaseRecordDbRow = {
   approvedTotalCents: number;
   finalTotalCents: number;
   currency: 'USD';
-  merchantUrl: string;
+  merchantUrl: string | null;
   receiptReference: string;
   isSimulated: boolean;
   verifiedFunds: boolean;
@@ -282,8 +282,8 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
     const affiliate = merchantUrl && version.buyerId === userId && mode === 'pilot' && proposal.status === 'CHECKOUT_OPENED'
       ? resolveAffiliateLink(merchantUrl, programs)
       : null;
-    const canOpenPilot = proposal.status === 'APPROVED' && !!version.buyerId && version.totalCents !== null && merchantUrl !== null;
-    const canOpenSandbox = sandboxEnabled && sandboxReady && !!version.buyerId && version.totalCents !== null && isValidMerchantUrl(version.productUrl);
+    const canOpenPilot = proposal.status === 'APPROVED' && !!version.buyerId && version.totalCents !== null && !version.demoMerchant;
+    const canOpenSandbox = sandboxEnabled && sandboxReady && !!version.buyerId && version.totalCents !== null && (version.productUrl === null || isValidMerchantUrl(version.productUrl));
     const isSimulated = mode === 'sandbox' || (mode === null && proposal.status === 'READY_FOR_CHECKOUT');
     // Pilot mode MUST NEVER claim verified funds.
     const verifiedFunds = mode === 'sandbox' ? sandboxEligible : false;
@@ -371,9 +371,9 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         await client.query('ROLLBACK');
         return reply.code(403).send({ error: 'Only the designated buyer can open merchant checkout' });
       }
-      if (version.totalCents === null || !isValidMerchantUrl(version.productUrl)) {
+      if (version.totalCents === null || (version.productUrl !== null && !isValidMerchantUrl(version.productUrl))) {
         await client.query('ROLLBACK');
-        return reply.code(409).send({ error: 'Approved total and valid HTTP(S) merchant link are required' });
+        return reply.code(409).send({ error: 'Approved total and a valid HTTP(S) merchant link (when provided) are required' });
       }
 
       if (input.data.mode === 'pilot' && version.demoMerchant) {
@@ -534,9 +534,9 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
         await client.query('ROLLBACK');
         return reply.code(403).send({ error: 'Only the designated buyer can confirm purchase' });
       }
-      if (version.totalCents === null || !isValidMerchantUrl(version.productUrl)) {
+      if (version.totalCents === null || (version.productUrl !== null && !isValidMerchantUrl(version.productUrl))) {
         await client.query('ROLLBACK');
-        return reply.code(409).send({ error: 'Approved total and valid HTTP(S) merchant link are required' });
+        return reply.code(409).send({ error: 'Approved total and a valid HTTP(S) merchant link (when provided) are required' });
       }
 
       const requestHash = hashIdempotencyPayload({

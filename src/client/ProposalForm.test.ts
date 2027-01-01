@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { reviseProposalSchema } from '../shared/contracts.js';
 import { MAX_CENTS } from '../shared/allocation.js';
 import {
   autoImportHref,
@@ -339,5 +340,27 @@ describe('autoImportHref (auto-on-paste trigger decision)', () => {
     // A different link still imports even if another was imported before.
     expect(autoImportHref('https://vendor.example/products/mug', productUrl))
       .toBe('https://vendor.example/products/mug');
+  });
+});
+
+describe('reviseProposalSchema optional productUrl', () => {
+  const base = {
+    expectedVersion: 2,
+    item: 'Uber to airport',
+    budgetCents: 6000,
+    requirements: 'Terminal 2 pickup',
+    totalCents: 4800,
+    participantIds: ['u1', 'u2'],
+    buyerId: 'u1',
+    allocation: { mode: 'equal' as const },
+  };
+
+  it('accepts null productUrl for linkless shared plans', () => {
+    expect(reviseProposalSchema.safeParse({ ...base, productUrl: null }).success).toBe(true);
+  });
+
+  it('still rejects invalid non-HTTP(S) URLs when a link is provided', () => {
+    expect(reviseProposalSchema.safeParse({ ...base, productUrl: 'javascript:alert(1)' }).success).toBe(false);
+    expect(reviseProposalSchema.safeParse({ ...base, productUrl: 'not-a-url' }).success).toBe(false);
   });
 });

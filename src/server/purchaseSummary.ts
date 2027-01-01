@@ -6,7 +6,7 @@ export async function loadPurchaseSummary(
 ): Promise<PurchaseSummaryView | undefined> {
   type Row = Omit<PurchaseSummaryView, 'merchant' | 'recordedAt' | 'contributionsCents' | 'offerEstimate'> & {
     merchant: string | null;
-    merchantUrl: string;
+    merchantUrl: string | null;
     recordedAt: Date;
     buyerShareCents: number;
     offerPriceCents: number | null;
@@ -33,7 +33,7 @@ export async function loadPurchaseSummary(
   if (!row) return undefined;
   return {
     item: row.item,
-    merchant: row.merchant ?? new URL(row.merchantUrl).hostname,
+    merchant: row.merchant ?? (row.merchantUrl ? new URL(row.merchantUrl).hostname : 'Manual purchase'),
     buyerName: row.buyerName,
     purchasedOn: row.purchasedOn,
     recordedAt: row.recordedAt.toISOString(),

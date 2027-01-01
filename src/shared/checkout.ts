@@ -76,7 +76,7 @@ export type PurchaseRecordView = {
   approvedTotalCents: number;
   finalTotalCents: number;
   currency: 'USD';
-  merchantUrl: string;
+  merchantUrl: string | null;
   receiptReference: string;
   isSimulated: boolean;
   verifiedFunds: boolean;

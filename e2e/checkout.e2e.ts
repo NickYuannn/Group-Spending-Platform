@@ -197,3 +197,55 @@ test('completes pilot price reapproval and simulated settlement from the purchas
     await Promise.all([buyer.context.close(), member.context.close()]);
   }
 });
+
+test('supports linkless proposal (Uber ride) through submit, approve, and manual pilot checkout', async ({ browser }) => {
+  await new Promise(resolve => setTimeout(resolve, 11_000));
+  const rider = await openSession(browser, 'Rider');
+  const page = rider.page;
+  try {
+    const api = rider.context.request;
+    const groupRes = await api.post('/api/groups', { data: { name: 'Airport Trip' } });
+    expect(groupRes.status()).toBe(201);
+    const group = await groupRes.json();
+
+    const created = await api.post(`/api/groups/${group.id}/proposals`, {
+      data: {
+        item: 'Uber to airport',
+        budgetCents: 6000,
+        requirements: 'Leave at 6am',
+        productUrl: null,
+        totalCents: 4800,
+        participantIds: [rider.id],
+      },
+    });
+    expect(created.status()).toBe(201);
+    const proposal = await created.json();
+    const base = `/api/proposals/${proposal.id}`;
+    expect((await api.post(`${base}/submit`, { data: { expectedVersion: 1 } })).status()).toBe(200);
+    expect((await api.put(`${base}/revision`, {
+      data: {
+        expectedVersion: 2,
+        item: 'Uber to airport',
+        budgetCents: 6000,
+        requirements: 'Leave at 6am',
+        productUrl: null,
+        totalCents: 4800,
+        participantIds: [rider.id],
+        buyerId: rider.id,
+        allocation: { mode: 'equal' },
+      },
+    })).status()).toBe(200);
+    expect((await api.post(`${base}/approve`, { data: { expectedVersion: 3 } })).status()).toBe(200);
+
+    await page.goto('/groups');
+    await page.getByRole('button', { name: /^Uber to airport/ }).click();
+    await page.getByRole('button', { name: 'Start pilot checkout (unverified funds)' }).click();
+    await expect(page.getByRole('link', { name: 'Open merchant page manually' })).toHaveCount(0);
+    await page.getByLabel('Receipt / order reference').fill('UBER-TRIP-42');
+    await page.getByRole('button', { name: 'Report real purchase (unverified)' }).click();
+    await expect(page.getByRole('region', { name: 'Purchase summary' })).toContainText('Manual purchase');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  } finally {
+    await rider.context.close();
+  }
+});

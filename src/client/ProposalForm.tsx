@@ -693,7 +693,7 @@ export function ProposalForm({
   const activeParticipants = allSelectableMembers.filter(member => participants.includes(member.id));
   const breakdown = computeEstimatedTotalCents(itemPriceText, shippingText, taxText);
   const parsedTotalCents = tryParseCents(totalText);
-  const urlError = validateProductUrl(urlText, revision);
+  const urlError = validateProductUrl(urlText, false);
   let budgetError: string | null = null;
   if (budgetText.trim() !== '') {
     try {
@@ -1176,7 +1176,7 @@ export function ProposalForm({
           <div className="space-y-2">
             <div className={linkAutofillEnabled ? 'proposal-link-row' : undefined}>
               <label className="proposal-field">
-                <span>Product link <span className="proposal-optional">(product or booking)</span></span>
+                <span>Product link <span className="proposal-optional">(optional)</span></span>
                 <input name="url" type="url" value={urlText}
                   onChange={event => {
                     cancelAutoImport();
@@ -1192,7 +1192,7 @@ export function ProposalForm({
                     // Pasting a complete supported link auto-initiates one debounced import; typing never does.
                     if (pasted) scheduleAutoImport(nextValue);
                   }}
-                  placeholder="https://merchant.example/item" maxLength={2048} required={revision}
+                  placeholder="https://merchant.example/item" maxLength={2048} required={false}
                   aria-invalid={urlError ? true : undefined} />
               </label>
               {linkAutofillEnabled && <button type="button" className="ghost-button" disabled={!urlText.trim() || importBusy || busy} onClick={() => void importLink()}>

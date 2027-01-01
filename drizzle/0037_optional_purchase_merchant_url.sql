@@ -1,0 +1,1 @@
+ALTER TABLE "purchase_record" ALTER COLUMN "merchantUrl" DROP NOT NULL;
