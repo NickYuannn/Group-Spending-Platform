@@ -216,6 +216,19 @@ describe('manual beta password reset flow', () => {
     expect([a.statusCode, b.statusCode].sort()).toEqual([200, 400]);
   });
 
+  it('serializes concurrent mint and redemption without deadlocking', async () => {
+    const user = await signup(5);
+    const initial = await createPasswordResetLink(pool, user.email, baseURL);
+    const oldToken = tokenFromUrl(initial.resetUrl);
+    const [mintResult, resetRes] = await Promise.all([
+      createPasswordResetLink(pool, user.email, baseURL),
+      app.inject({ method: 'POST', url: '/api/auth/reset-password', remoteAddress: '203.0.113.40', headers: { origin: baseURL }, payload: { token: oldToken, newPassword: 'serialized-password-one-789' } }),
+    ]);
+    expect(mintResult.resetUrl).toContain('/reset-password?token=');
+    // Whichever acquired the user lock first succeeds cleanly; no 500/40P01 deadlock.
+    expect([200, 400]).toContain(resetRes.statusCode);
+  });
+
   it('rate limits repeated reset-password requests per client IP', async () => {
     const Fastify = (await import('fastify')).default;
     const limitedApp = Fastify();

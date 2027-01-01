@@ -155,27 +155,43 @@ export function registerPasswordReset(
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      // Compare expiry against clock_timestamp() rather than transaction-start NOW().
-      const consumed = await client.query<{ userId: string }>(
-        `UPDATE "password_reset_tokens"
-         SET "usedAt" = clock_timestamp()
+      // Discover userId without locking password_reset_tokens so we always lock
+      // "user" before "password_reset_tokens" (matches createPasswordResetLink order).
+      const lookup = await client.query<{ userId: string }>(
+        `SELECT "userId"
+         FROM "password_reset_tokens"
          WHERE "tokenHash" = $1
            AND "usedAt" IS NULL
-           AND "expiresAt" > clock_timestamp()
-         RETURNING "userId"`,
+           AND "expiresAt" > clock_timestamp()`,
         [tokenHash],
       );
-      if (consumed.rowCount !== 1) {
+      if (lookup.rowCount !== 1) {
         await client.query('ROLLBACK');
         return reply.code(400).send({ error: INVALID_RESET_LINK_MESSAGE });
       }
-      const userId = consumed.rows[0].userId;
+      const userId = lookup.rows[0].userId;
 
       const activeUser = await client.query(
         'SELECT id FROM "user" WHERE id = $1 AND "deletedAt" IS NULL FOR UPDATE',
         [userId],
       );
       if (activeUser.rowCount !== 1) {
+        await client.query('ROLLBACK');
+        return reply.code(400).send({ error: INVALID_RESET_LINK_MESSAGE });
+      }
+
+      // Re-check expiry against fresh clock_timestamp() after acquiring the user lock.
+      const consumed = await client.query<{ userId: string }>(
+        `UPDATE "password_reset_tokens"
+         SET "usedAt" = clock_timestamp()
+         WHERE "tokenHash" = $1
+           AND "userId" = $2
+           AND "usedAt" IS NULL
+           AND "expiresAt" > clock_timestamp()
+         RETURNING "userId"`,
+        [tokenHash, userId],
+      );
+      if (consumed.rowCount !== 1) {
         await client.query('ROLLBACK');
         return reply.code(400).send({ error: INVALID_RESET_LINK_MESSAGE });
       }
