@@ -4,6 +4,8 @@
 
 An AI-assisted group shopping and shared-expense platform for roommates, friends, and families. Instead of buying first and chasing reimbursements later, groups decide what to buy, negotiate contributions, and approve a shared purchase before checkout—and can also split existing receipts, manage recurring shared bills, and track reported reimbursements.
 
+**Live app:** [group-spending-platform.vercel.app](https://group-spending-platform.vercel.app/)
+
 ## Status
 
 Active local MVP development (milestones M1–M5, M7 guest access, M8 receipt expenses, account management, recurring costs, and net balances are implemented in this repository). **Live pilot validation has not yet run**, and the following remain explicitly unimplemented:
