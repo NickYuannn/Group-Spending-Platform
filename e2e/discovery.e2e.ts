@@ -350,7 +350,7 @@ test('browses the demo catalog and sends a compared offer into a group proposal'
       await expect(importButton).toHaveCount(0);
     }
     await expect(page.getByLabel('Item', { exact: true })).toHaveValue('My replacement item');
-    await expect(page.getByLabel(/^Merchant/)).toHaveValue('');
+    await expect(page.getByLabel(/^Merchant/)).toHaveValue('replacement.example');
     await expect(page.getByLabel('Item price ($)')).toHaveValue('');
     await expect(page.getByLabel('Estimated total ($)')).toHaveValue('');
   } finally {

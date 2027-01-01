@@ -31,6 +31,67 @@ export function sameImportLocation(left: string, right: string): boolean {
   return !!a && !!b && a.origin === b.origin && a.pathname === b.pathname;
 }
 
+const merchantNames = new Map([
+  ['amazon.com', 'Amazon'], ['www.amazon.com', 'Amazon'],
+  ['amazon.ca', 'Amazon'], ['www.amazon.ca', 'Amazon'],
+  ['amazon.co.uk', 'Amazon'], ['www.amazon.co.uk', 'Amazon'],
+  ['bestbuy.com', 'Best Buy'], ['www.bestbuy.com', 'Best Buy'],
+  ['walmart.com', 'Walmart'], ['www.walmart.com', 'Walmart'],
+  ['ikea.com', 'IKEA'], ['www.ikea.com', 'IKEA'],
+  ['target.com', 'Target'], ['www.target.com', 'Target'],
+]);
+
+const shortLinkHosts = new Set(['a.co', 'amzn.to', 'bit.ly', 'goo.gl', 'ow.ly', 'shorturl.at', 't.co', 'tinyurl.com']);
+const productRoutes = new Set(['product', 'products', 'item', 'items', 'p']);
+const nonProductToken = /^(?:account|auth|cart|checkout|collection|collections|forgot|login|logout|orders?|password|recovery|redirect|ref|referrer|register|reset|search|session|share|signin|signup|sku|token|track|tracking|utm)$/i;
+
+function productSlug(url: URL, merchant: string | undefined): string | undefined {
+  const path = url.pathname.replace(/^\/|\/$/g, '').split('/');
+  if (merchant === 'Amazon') {
+    const [slug, route, asin] = path;
+    return path.length === 3 && route === 'dp' && /^[A-Z0-9]{10}$/i.test(asin) ? slug : undefined;
+  }
+  if (merchant === 'Target') {
+    const [route, slug, divider, id] = path;
+    return path.length === 4 && route === 'p' && divider === '-' && /^A-\d{5,12}$/.test(id) ? slug : undefined;
+  }
+  if (merchant === 'IKEA') {
+    const [country, language, route, slug] = path;
+    return path.length === 4 && /^[a-z]{2}$/.test(country) && /^[a-z]{2}$/.test(language) && route === 'p'
+      ? slug.match(/^(.+)-s?\d{8}$/i)?.[1] : undefined;
+  }
+  return path.length === 2 && productRoutes.has(path[0]) ? path[1] : undefined;
+}
+
+function titleFromSlug(slug: string | undefined): string {
+  if (!slug) return '';
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(slug).normalize('NFC');
+  } catch {
+    return '';
+  }
+  if (decoded.length > 200 || !/^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} ._'-]*$/u.test(decoded)) return '';
+  const words = decoded.split(/[ _-]+/);
+  if (words.some(word => !word || nonProductToken.test(word) || /^[a-f\d]{8,}$/i.test(word) && /\d/.test(word))) return '';
+  if (words.length < 2 || !words.some(word => /\p{L}{2,}/u.test(word) && !/\d/.test(word))) return '';
+  // Preserve the separator in familiar model names such as WH-1000XM5.
+  const title = decoded.replace(/\b([A-Z]{2,5})-(\d+[A-Z][A-Z0-9]*)\b/g, '$1\u2011$2')
+    .split(/[ _-]+/).join(' ').replaceAll('\u2011', '-');
+  return title.replace(/^\p{Ll}/u, letter => letter.toUpperCase());
+}
+
+export function suggestLinkDetails(input: string): { item: string; merchant: string } {
+  const url = parsePublicHttpsUrl(input);
+  const displayHost = url?.hostname.replace(/^www\./, '');
+  if (!url || !displayHost || shortLinkHosts.has(displayHost)) return { item: '', merchant: '' };
+  const knownMerchant = merchantNames.get(url.hostname);
+  return {
+    item: titleFromSlug(productSlug(url, knownMerchant)),
+    merchant: (knownMerchant ?? displayHost).slice(0, 100),
+  };
+}
+
 export const linkImportRequestSchema = z.object({ url: z.string().max(2048) }).strict();
 export const linkImportObservationSchema = z.object({
   title: manualOfferSchema.shape.title.optional(),

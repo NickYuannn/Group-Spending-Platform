@@ -1,0 +1,59 @@
+import { describe, expect, it } from 'vitest';
+import { suggestLinkDetails } from './linkImport.js';
+
+describe('local merchant suggestions', () => {
+  it.each([
+    ['https://www.amazon.com/dp/B000000001?ref=share', 'Amazon'],
+    ['https://bestbuy.com/site/whatever', 'Best Buy'],
+    ['https://www.small-shop.example/product/cup', 'small-shop.example'],
+    ['https://www.amazon.com.attacker.example/product/cup', 'amazon.com.attacker.example'],
+    ['https://attacker.amazon.com/product/cup', 'attacker.amazon.com'],
+    ['https://www.amazon.com@attacker.example/product/cup', ''],
+    ['http://www.amazon.com/product/cup', ''],
+    ['https://127.0.0.1/example', ''],
+    ['https://amzn.to/3yeHF7L', ''],
+    ['https://www.bit.ly/p/steel-kettle', ''],
+  ])('maps %s to %s using only its validated hostname', (input, merchant) => {
+    expect(suggestLinkDetails(input).merchant).toBe(merchant);
+  });
+});
+
+describe('local product title suggestions', () => {
+  it.each([
+    ['https://www.amazon.com/Hamilton-Beach-Microwave/dp/B07BMLFL3Q?ref_=abc', 'Hamilton Beach Microwave'],
+    ['https://www.amazon.co.uk/Sony-WH-1000XM5-Headphones/dp/B09Y2MYL5C', 'Sony WH-1000XM5 Headphones'],
+    ['https://www.target.com/p/6-person-camping-tent/-/A-91234567', '6 person camping tent'],
+    ['https://www.ikea.com/us/en/p/kivik-sofa-39384149/', 'Kivik sofa'],
+    ['https://www.ikea.com/gb/en/p/kivik-3-seat-sofa-s39384149/', 'Kivik 3 seat sofa'],
+    ['https://merchant.example/products/caf%C3%A9_12-oz-mug?title=Wrong#section', 'Caf\u00e9 12 oz mug'],
+    ['https://merchant.example/item/2.5-liter-water-bottle', '2.5 liter water bottle'],
+    ['https://merchant.example/p/stainless%20steel%20kettle', 'Stainless steel kettle'],
+    ['https://merchant.example/products/kettle-5000', 'Kettle 5000'],
+  ])('suggests a title from %s', (input, item) => {
+    expect(suggestLinkDetails(input).item).toBe(item);
+  });
+
+  it.each([
+    'https://www.amazon.com/dp/B07BMLFL3Q',
+    'https://www.amazon.com/checkout/dp/B07BMLFL3Q',
+    'https://www.amazon.com.attacker.example/Hamilton-Beach-Microwave/dp/B07BMLFL3Q',
+    'https://www.target.com/p/-/A-91234567',
+    'https://www.ikea.com/us/en/p/39384149/',
+    'https://www.ikea.com/us/en/p/sofa-model-3938414/',
+    'https://merchant.example/products/kettle',
+    'https://merchant.example/products/12345?title=Useful-name',
+    'https://merchant.example/products/sku-12345',
+    'https://merchant.example/products/550e8400-e29b-41d4-a716-446655440000',
+    'https://merchant.example/account/recovery/my-product',
+    'https://merchant.example/products/checkout-recovery',
+    'https://merchant.example/products/track-foo',
+    'https://merchant.example/products/kettle%2Fproduct',
+    'https://merchant.example/products/encoded%ZZ-kettle',
+    'https://merchant.example/products/control%0A-kettle',
+    'https://merchant.example/products/noisy-slug/category',
+    'https://bit.ly/p/steel-kettle',
+    'https://amzn.to/3yeHF7L',
+  ])('leaves the item blank for %s', input => {
+    expect(suggestLinkDetails(input).item).toBe('');
+  });
+});
