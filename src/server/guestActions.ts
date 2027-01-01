@@ -5,7 +5,7 @@ import { fromNodeHeaders } from 'better-auth/node';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
-import { allocate, allocatePartial, centsSchema, unallocatedCents } from '../shared/allocation.js';
+import { allocate, allocatePartial, centsSchema, maxCounterofferCents, unallocatedCents } from '../shared/allocation.js';
 import { isProposalLockedStatus } from '../shared/checkout.js';
 import { idParamsSchema } from '../shared/contracts.js';
 import { isProposalOpenForGuestInvites, guestParticipantParamsSchema } from '../shared/guest.js';
@@ -705,6 +705,19 @@ export function registerGuestActions(app: FastifyInstance, auth: Auth, pool: Poo
 
         const decision = 'type' in input.data ? input.data.type : 'approve';
         const amount = 'amountCents' in input.data ? input.data.amountCents : null;
+        if (decision === 'counteroffer' && totalCents !== null && typeof amount === 'number') {
+          const maxAllowed = maxCounterofferCents(
+            totalCents,
+            partsRes.rows.map(r => ({ participantId: r.participantId, amountCents: Number(r.amountCents ?? 0) })),
+            guest.participantId,
+          );
+          if (amount > maxAllowed) {
+            await client.query('ROLLBACK');
+            return reply.code(400).send({
+              error: `Counteroffer cannot exceed $${(maxAllowed / 100).toFixed(2)} with the other current shares.`,
+            });
+          }
+        }
         await client.query(
           `INSERT INTO "proposal_decision" ("versionId", "participantId", "userId", type, "amountCents")
            VALUES ($1, $2, NULL, $3, $4)

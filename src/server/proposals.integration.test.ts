@@ -519,8 +519,17 @@ describe('purchase proposals', () => {
     expect(claim2.statusCode).toBe(200);
     expect(claim2.json()).toMatchObject({ version: 6, status: 'NEGOTIATING', unallocatedCents: 0 });
 
-    // Counteroffer exceeding remaining total returns 409 (owner is at $70, member tries $40 -> $110 > $100)
-    await app.inject({ method: 'POST', url: `${url}/respond`, headers: memberHeaders, payload: { expectedVersion: 6, type: 'counteroffer', amountCents: 4000 } });
+    // Counteroffer exceeding remaining total is rejected at submission (400) (owner is at $70, member tries $40 -> $110 > $100)
+    const rejectedCounter = await app.inject({ method: 'POST', url: `${url}/respond`, headers: memberHeaders, payload: { expectedVersion: 6, type: 'counteroffer', amountCents: 4000 } });
+    expect(rejectedCounter.statusCode).toBe(400);
+    expect(rejectedCounter.json()).toEqual({ error: 'Counteroffer cannot exceed $30.00 with the other current shares.' });
+    // Defense-in-depth: accept-counteroffer still returns 409 if a stored decision exceeds remaining total.
+    const v6 = await pool.query<{ id: string }>('SELECT id FROM "proposal_version" WHERE "proposalId" = $1 AND version = 6', [created.json().id]);
+    const memberPid = await pool.query<{ participantId: string }>('SELECT "participantId" FROM "proposal_participant" WHERE "versionId" = $1 AND "userId" = $2', [v6.rows[0].id, member.id]);
+    await pool.query(
+      'INSERT INTO "proposal_decision" ("versionId", "participantId", "userId", type, "amountCents") VALUES ($1, $2, $3, \'counteroffer\', 4000) ON CONFLICT ("versionId", "userId") DO UPDATE SET type = \'counteroffer\', "amountCents" = 4000',
+      [v6.rows[0].id, memberPid.rows[0].participantId, member.id],
+    );
     expect((await app.inject({ method: 'POST', url: `${url}/accept-counteroffer`, headers: ownerHeaders, payload: { expectedVersion: 6, userId: member.id } })).statusCode).toBe(409);
 
     // Once unallocated is $0, unanimous approval succeeds
@@ -668,5 +677,99 @@ describe('purchase proposals', () => {
     const hugeDetail = await app.inject({ method: 'GET', url: `/api/proposals/${hugeDraft.json().id}`, headers: ownerHeaders });
     expect(hugeDetail.statusCode).toBe(200);
     expect(hugeDetail.json().versions[0].unallocatedCents).toBe(20000 - 2147483647 * 2);
+  });
+
+  it('rejects counteroffers that push combined shares past the proposal total (e.g. $26 on a 4-way $100 split)', async () => {
+    const users = [await signup(50), await signup(51), await signup(52), await signup(53)];
+    const headers = (u: { cookie: string }) => ({ cookie: u.cookie, origin: baseURL });
+    const groupRes = await app.inject({ method: 'POST', url: '/api/groups', headers: headers(users[0]), payload: { name: 'Even Split Group' } });
+    const groupId = groupRes.json().id as string;
+    for (const u of users.slice(1)) {
+      await pool.query('INSERT INTO "membership" ("groupId", "userId") VALUES ($1, $2)', [groupId, u.id]);
+    }
+    const created = await app.inject({
+      method: 'POST',
+      url: `/api/groups/${groupId}/proposals`,
+      headers: headers(users[0]),
+      payload: {
+        item: 'Shared Dinner',
+        budgetCents: 12000,
+        requirements: '',
+        productUrl: null,
+        totalCents: 10000,
+        participantIds: users.map(u => u.id),
+      },
+    });
+    expect(created.statusCode).toBe(201);
+    const url = `/api/proposals/${created.json().id}`;
+    expect((await app.inject({ method: 'POST', url: `${url}/submit`, headers: headers(users[0]), payload: { expectedVersion: 1 } })).statusCode).toBe(200);
+
+    // On a $100 split evenly ($25 each), the other 3 shares sum to $75, so max counteroffer is $25.00.
+    const overByDollar = await app.inject({
+      method: 'POST',
+      url: `${url}/respond`,
+      headers: headers(users[1]),
+      payload: { expectedVersion: 2, type: 'counteroffer', amountCents: 2600 },
+    });
+    expect(overByDollar.statusCode).toBe(400);
+    expect(overByDollar.json()).toEqual({ error: 'Counteroffer cannot exceed $25.00 with the other current shares.' });
+
+    const overByCent = await app.inject({
+      method: 'POST',
+      url: `${url}/respond`,
+      headers: headers(users[1]),
+      payload: { expectedVersion: 2, type: 'counteroffer', amountCents: 2501 },
+    });
+    expect(overByCent.statusCode).toBe(400);
+
+    const exact = await app.inject({
+      method: 'POST',
+      url: `${url}/respond`,
+      headers: headers(users[1]),
+      payload: { expectedVersion: 2, type: 'counteroffer', amountCents: 2500 },
+    });
+    expect(exact.statusCode).toBe(200);
+
+    // With $10 unallocated ($20 / $25 / $25 / $20), user 1 may counter up to $35.00 ($100 - $65), not $35.01.
+    const partialRev = await app.inject({
+      method: 'PUT',
+      url: `${url}/revision`,
+      headers: headers(users[0]),
+      payload: {
+        expectedVersion: 2,
+        item: 'Shared Dinner',
+        budgetCents: 12000,
+        requirements: '',
+        productUrl: null,
+        totalCents: 10000,
+        participantIds: users.map(u => u.id),
+        buyerId: users[0].id,
+        allocation: {
+          mode: 'custom',
+          shares: [
+            { userId: users[0].id, amountCents: 2000 },
+            { userId: users[1].id, amountCents: 2500 },
+            { userId: users[2].id, amountCents: 2500 },
+            { userId: users[3].id, amountCents: 2000 },
+          ],
+        },
+      },
+    });
+    expect(partialRev.statusCode).toBe(200);
+    const partialOver = await app.inject({
+      method: 'POST',
+      url: `${url}/respond`,
+      headers: headers(users[1]),
+      payload: { expectedVersion: 3, type: 'counteroffer', amountCents: 3501 },
+    });
+    expect(partialOver.statusCode).toBe(400);
+    expect(partialOver.json()).toEqual({ error: 'Counteroffer cannot exceed $35.00 with the other current shares.' });
+    const partialExact = await app.inject({
+      method: 'POST',
+      url: `${url}/respond`,
+      headers: headers(users[1]),
+      payload: { expectedVersion: 3, type: 'counteroffer', amountCents: 3500 },
+    });
+    expect(partialExact.statusCode).toBe(200);
   });
 });

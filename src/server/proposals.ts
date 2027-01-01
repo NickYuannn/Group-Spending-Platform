@@ -9,7 +9,7 @@ import { recordAnalyticsEvent } from './analytics.js';
 import type { Auth } from './auth.js';
 import { ensureRegisteredParticipant, ensureRegisteredParticipants } from './guests.js';
 import { GROUP_ARCHIVED_ERROR, checkProposalDeletable, deleteDraftProposals, lockGroup } from './deletionGuards.js';
-import { allocate, allocateNegotiation, allocatePartial, unallocatedCents } from '../shared/allocation.js';
+import { allocate, allocateNegotiation, allocatePartial, maxCounterofferCents, unallocatedCents } from '../shared/allocation.js';
 import { isFundingLockedStatus } from '../shared/sandbox.js';
 import { isProposalLockedStatus } from '../shared/checkout.js';
 import { DiscoveryService } from './discovery.js';
@@ -792,6 +792,15 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       const decision = 'type' in input.data ? input.data.type : 'approve';
       const amount = 'amountCents' in input.data ? input.data.amountCents : null;
       const decisionParticipantId = await ensureRegisteredParticipant(client, 'proposal', proposal.id, userId, userId);
+      if (decision === 'counteroffer' && currentTotal !== null && typeof amount === 'number') {
+        const maxAllowed = maxCounterofferCents(currentTotal, currentShares, decisionParticipantId);
+        if (amount > maxAllowed) {
+          await client.query('ROLLBACK');
+          return reply.code(400).send({
+            error: `Counteroffer cannot exceed $${(maxAllowed / 100).toFixed(2)} with the other current shares.`,
+          });
+        }
+      }
       await client.query('INSERT INTO "proposal_decision" ("versionId", "participantId", "userId", type, "amountCents") VALUES ($1,$2,$3,$4,$5) ON CONFLICT ("versionId", "userId") DO UPDATE SET type = EXCLUDED.type, "amountCents" = EXCLUDED."amountCents", "createdAt" = NOW()', [proposal.versionId, decisionParticipantId, userId, decision, amount]);
       const pending = await client.query('SELECT 1 FROM "proposal_participant" pp LEFT JOIN "proposal_decision" d ON d."versionId" = pp."versionId" AND d."participantId" = pp."participantId" AND d.type = \'approve\' WHERE pp."versionId" = $1 AND d."participantId" IS NULL LIMIT 1', [proposal.versionId]);
       const status = (pending.rowCount || currentTotal === null || remaining !== 0) ? 'NEGOTIATING' : 'APPROVED';
