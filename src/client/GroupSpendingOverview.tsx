@@ -19,10 +19,12 @@ export function GroupSpendingOverview({
   groupId,
   active,
   refreshKey = '',
+  sandboxEnabled = import.meta.env.VITE_ENABLE_SANDBOX === 'true',
 }: {
   groupId: string;
   active: boolean;
   refreshKey?: string;
+  sandboxEnabled?: boolean;
 }) {
   const [mode, setMode] = useState<Mode>('reported');
   const [period, setPeriod] = useState<PersonalStatsPeriod>('all');
@@ -59,7 +61,7 @@ export function GroupSpendingOverview({
   useRevalidate(active, () => load(groupId, mode, period).catch(() => {}));
 
   const visible = data && data.groupId === groupId ? data : null;
-  const sandbox = mode === 'sandbox';
+  const sandbox = sandboxEnabled && mode === 'sandbox';
 
   return (
     <section className="group-spending-panel net-balances-panel space-y-4" aria-labelledby="group-spending-heading">
@@ -73,12 +75,12 @@ export function GroupSpendingOverview({
           </p>
         </div>
         <div className="net-balances-controls">
-          <div className="discovery-mode-switch stats-mode-switch" role="group" aria-label="Spending mode">
+          {sandboxEnabled && <div className="discovery-mode-switch stats-mode-switch" role="group" aria-label="Spending mode">
             <button type="button" className={mode === 'reported' ? 'mode-tab is-active' : 'mode-tab'}
               aria-pressed={mode === 'reported'} onClick={() => setMode('reported')}>Reported</button>
             <button type="button" className={mode === 'sandbox' ? 'mode-tab is-active' : 'mode-tab'}
               aria-pressed={mode === 'sandbox'} onClick={() => setMode('sandbox')}>Sandbox</button>
-          </div>
+          </div>}
           <label className="group-spending-period">
             <span className="context-subtle">Period</span>
             <select value={period} onChange={event => setPeriod(event.target.value as PersonalStatsPeriod)}>

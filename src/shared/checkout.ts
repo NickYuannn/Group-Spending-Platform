@@ -164,11 +164,11 @@ export function isValidMerchantUrl(rawUrl: string | null | undefined): rawUrl is
   }
 }
 
-export function checkoutModeWarning(mode: CheckoutMode | null): string {
+export function checkoutModeWarning(mode: CheckoutMode | null, sandboxEnabled = true): string {
   if (mode === 'sandbox') {
     return 'Sandbox simulation — no real money, cards, or merchant purchases occur.';
   }
-  if (mode === 'pilot') {
+  if (mode === 'pilot' || !sandboxEnabled) {
     return 'Real shopping pilot — funds are NOT verified or guaranteed by the app. Open the merchant link manually and arrange payment outside the app.';
   }
   return 'Choose sandbox mode (simulated ledger) or real-shopping pilot mode (manual, unverified funds).';

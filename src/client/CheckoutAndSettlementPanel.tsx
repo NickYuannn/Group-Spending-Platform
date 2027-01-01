@@ -17,9 +17,9 @@ import { PurchaseSummary, purchaseContributionLabel } from './PurchaseSummary.js
 import { useRevalidate } from './revalidate.js';
 import './checkoutPanel.css';
 
-export function checkoutModeLabel(mode: 'sandbox' | 'pilot' | null): string {
+export function checkoutModeLabel(mode: 'sandbox' | 'pilot' | null, sandboxEnabled = true): string {
   if (mode === 'sandbox') return 'Sandbox · Simulated';
-  if (mode === 'pilot') return 'Pilot · Unverified funds';
+  if (mode === 'pilot' || !sandboxEnabled) return 'Pilot · Unverified funds';
   return 'Choose checkout mode';
 }
 
@@ -27,6 +27,18 @@ export function settlementStatusLabel(status: 'settled' | 'self_reported_unverif
   return status === 'settled'
     ? 'Simulated reimbursement settled'
     : 'Self-reported (UNVERIFIED)';
+}
+
+export function canShowPurchaseConfirmForm(
+  checkout: Pick<CheckoutSummary, 'mode' | 'status'>,
+  isBuyer: boolean,
+  demoOffer: boolean,
+  sandboxEnabled = true,
+): boolean {
+  if (!isBuyer) return false;
+  if (demoOffer && checkout.mode !== 'sandbox') return false;
+  if (checkout.mode === 'sandbox' && !sandboxEnabled) return false;
+  return checkout.status === 'CHECKOUT_OPENED' || (checkout.status === 'READY_FOR_CHECKOUT' && checkout.mode === 'sandbox');
 }
 
 export function canShowCheckoutPanel(status: string): boolean {
@@ -86,6 +98,7 @@ export function CheckoutAndSettlementPanel({
   userId,
   isParticipant,
   demoOffer = false,
+  sandboxEnabled = import.meta.env.VITE_ENABLE_SANDBOX === 'true',
   active,
   onStatusChange,
 }: {
@@ -95,6 +108,7 @@ export function CheckoutAndSettlementPanel({
   userId: string;
   isParticipant: boolean;
   demoOffer?: boolean;
+  sandboxEnabled?: boolean;
   active: boolean;
   onStatusChange?: () => Promise<void> | void;
 }) {
@@ -186,7 +200,10 @@ export function CheckoutAndSettlementPanel({
   if (!visible) return null;
 
   const isBuyer = !!checkout?.buyerId && checkout.buyerId === userId;
-  const activeMode = checkout?.mode ?? (proposalStatus === 'READY_FOR_CHECKOUT' ? 'sandbox' : 'pilot');
+  const displayMode: 'sandbox' | 'pilot' | null = checkout
+    ? (checkout.isSimulated ? 'sandbox' : checkout.mode)
+    : (proposalStatus === 'READY_FOR_CHECKOUT' ? 'sandbox' : null);
+  const activeMode = displayMode ?? 'pilot';
   const ownObligation: ReimbursementObligationView | null =
     settlement?.obligations?.find(o => o.userId === userId) ?? null;
 
@@ -480,7 +497,7 @@ export function CheckoutAndSettlementPanel({
     <section className="cp-root" aria-labelledby={`cp-heading-${proposalId}`}>
       <div className={activeMode === 'sandbox' ? 'cp-banner cp-banner-sandbox' : 'cp-banner cp-banner-pilot'} role="note">
         <span className={activeMode === 'sandbox' ? 'cp-badge cp-badge-sandbox' : 'cp-badge cp-badge-pilot'}>
-          {checkoutModeLabel(checkout?.mode ?? null)}
+          {checkoutModeLabel(displayMode, sandboxEnabled)}
         </span>
         <span>{checkout?.warning ?? 'Loading checkout mode…'}</span>
       </div>
@@ -495,7 +512,7 @@ export function CheckoutAndSettlementPanel({
             <dl className="cp-meta-grid">
               <div className="cp-meta-item">
                 <dt>Mode</dt>
-                <dd>{checkoutModeLabel(checkout.mode)}</dd>
+                <dd>{checkoutModeLabel(displayMode, sandboxEnabled)}</dd>
               </div>
               <div className="cp-meta-item">
                 <dt>Approved total</dt>
@@ -526,7 +543,7 @@ export function CheckoutAndSettlementPanel({
               </div>
             )}
 
-            {demoOffer && isBuyer && checkout.status === 'APPROVED' && <p className="cp-notice">Demo offer. Use simulated checkout after sandbox funding.</p>}
+            {demoOffer && isBuyer && checkout.status === 'APPROVED' && <p className="cp-notice">{sandboxEnabled ? 'Demo offer. Use simulated checkout after sandbox funding.' : 'Demo offer. Simulated checkout is disabled on this server.'}</p>}
             {!demoOffer && isBuyer && checkout.canOpenPilot && (
               <div className="cp-actions">
                 <button type="button" className="ghost-button" disabled={busy} onClick={() => void openCheckout('pilot')}>
@@ -535,7 +552,7 @@ export function CheckoutAndSettlementPanel({
               </div>
             )}
 
-            {isBuyer && checkout.canOpenSandbox && !checkout.checkoutOpenedAt && (
+            {sandboxEnabled && isBuyer && checkout.canOpenSandbox && !checkout.checkoutOpenedAt && (
               <div className="cp-actions">
                 <button type="button" className="ink-button-small" disabled={busy} onClick={() => void openCheckout('sandbox')}>
                   Open sandbox checkout (simulated)
@@ -543,7 +560,11 @@ export function CheckoutAndSettlementPanel({
               </div>
             )}
 
-            {isBuyer && (!demoOffer || checkout.mode === 'sandbox') && (checkout.status === 'CHECKOUT_OPENED' || (checkout.status === 'READY_FOR_CHECKOUT' && checkout.mode === 'sandbox')) && (
+            {!sandboxEnabled && isBuyer && checkout.isSimulated && !checkout.purchaseRecord && (checkout.status === 'READY_FOR_CHECKOUT' || (checkout.mode === 'sandbox' && checkout.status === 'CHECKOUT_OPENED')) && (
+              <p className="cp-notice">Sandbox simulation is disabled on this server. Cancel and refund simulated funding above to unlock this proposal.</p>
+            )}
+
+            {canShowPurchaseConfirmForm(checkout, isBuyer, demoOffer, sandboxEnabled) && (
               <form className="cp-form" onSubmit={e => void confirmPurchase(e, checkout.mode ?? 'sandbox')}>
                 <p className="prompt-label">Confirm final purchase ({checkout.mode === 'sandbox' ? 'simulated' : 'pilot report'})</p>
                 <label className="block">
@@ -661,7 +682,7 @@ export function CheckoutAndSettlementPanel({
               )}
             </dl>
 
-            {isBuyer && settlement.status === 'PURCHASE_RECORDED' && settlement.mode === 'sandbox' && (
+            {sandboxEnabled && isBuyer && settlement.status === 'PURCHASE_RECORDED' && settlement.mode === 'sandbox' && (
               <div className="cp-actions">
                 <button type="button" className="ink-button-small" disabled={busy} onClick={() => void settleSandbox()}>
                   Simulate buyer reimbursement (${formatDollars(settlement.nonBuyerRequiredCents)})

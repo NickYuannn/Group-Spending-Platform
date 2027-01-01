@@ -248,4 +248,69 @@ describe('funding eligibility, cancellation and expiry', () => {
     const summary = await app.inject({ method: 'GET', url: `${base}/funding`, headers: buyer.headers });
     expect(summary.json()).toMatchObject({ status: 'EXPIRED', availableCents: 0, refundedCents: 7500, checkoutEligible: false });
   });
+
+  it('blocks new sandbox actions when enabled is false while preserving reads and refund unwinds', async () => {
+    const disabledApp = buildApp(
+      createAuth(pool, { baseURL, secret: 'test-only-secret-123456789012345678901234567890' }),
+      baseURL,
+      pool,
+      undefined,
+      { enabled: false },
+    );
+    await disabledApp.ready();
+    try {
+      const fresh = await createApprovedProposal(6, [4000, 6000], 0);
+      expect((await disabledApp.inject({ method: 'POST', url: `${fresh.base}/funding/start`, payload: { expectedVersion: 3, idempotencyKey: `dis-anon-${randomUUID()}` } })).statusCode).toBe(401);
+      expect((await disabledApp.inject({ method: 'POST', url: `${fresh.base}/funding/start`, headers: fresh.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `dis-st-${randomUUID()}` } })).statusCode).toBe(403);
+      expect((await disabledApp.inject({ method: 'POST', url: `${fresh.base}/checkout/open`, headers: fresh.buyer.headers, payload: { mode: 'sandbox', expectedVersion: 3, idempotencyKey: `dis-co-${randomUUID()}` } })).statusCode).toBe(403);
+      expect((await disabledApp.inject({ method: 'POST', url: `${fresh.base}/checkout/confirm`, headers: fresh.buyer.headers, payload: { mode: 'sandbox', expectedVersion: 3, finalTotalCents: 10000, receiptReference: 'SIM-1', idempotencyKey: `dis-cc-${randomUUID()}` } })).statusCode).toBe(403);
+      expect((await disabledApp.inject({ method: 'POST', url: `${fresh.base}/settlement/sandbox`, headers: fresh.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `dis-ss-${randomUUID()}` } })).statusCode).toBe(403);
+
+      const checkoutSummary = await disabledApp.inject({ method: 'GET', url: `${fresh.base}/checkout`, headers: fresh.buyer.headers });
+      expect(checkoutSummary.statusCode).toBe(200);
+      expect(checkoutSummary.json()).toMatchObject({ canOpenSandbox: false, canOpenPilot: true });
+      expect(checkoutSummary.json().warning).not.toMatch(/sandbox/i);
+
+      // Existing sandbox funding remains readable and refundable after sandbox is turned off.
+      const existing = await createApprovedProposal(7, [4000, 6000], 0);
+      expect((await app.inject({ method: 'POST', url: `${existing.base}/funding/start`, headers: existing.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `ex-st-${randomUUID()}` } })).statusCode).toBe(201);
+      const pendingDep = await app.inject({ method: 'POST', url: `${existing.base}/funding/contributions`, headers: existing.participants[1].headers, payload: { expectedVersion: 3, outcome: 'pending', idempotencyKey: `ex-dep-${randomUUID()}` } });
+      expect(pendingDep.statusCode).toBe(201);
+      const contribId = pendingDep.json().members.find((m: { userId: string }) => m.userId === existing.participants[1].id).activeContributionId as string;
+
+      expect((await disabledApp.inject({ method: 'POST', url: `${existing.base}/funding/contributions`, headers: existing.participants[1].headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: `dis-c-${randomUUID()}` } })).statusCode).toBe(403);
+      expect((await disabledApp.inject({ method: 'POST', url: `${existing.base}/funding/contributions/${contribId}/settle-pending`, headers: existing.participants[1].headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: `dis-sp-${randomUUID()}` } })).statusCode).toBe(403);
+
+      const readExisting = await disabledApp.inject({ method: 'GET', url: `${existing.base}/funding`, headers: existing.buyer.headers });
+      expect(readExisting.statusCode).toBe(200);
+      expect(readExisting.json()).toMatchObject({ status: 'AWAITING_FUNDING', isSimulated: true, environment: 'sandbox' });
+
+      const cancelled = await disabledApp.inject({ method: 'POST', url: `${existing.base}/funding/cancel`, headers: existing.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `dis-can-${randomUUID()}` } });
+      expect(cancelled.statusCode).toBe(200);
+      expect(cancelled.json()).toMatchObject({ status: 'CANCELLED', availableCents: 0, pendingCents: 0 });
+
+      // Existing READY_FOR_CHECKOUT proposal (mode=null) must retain simulated warning labels when disabled.
+      const ready = await createApprovedProposal(9, [4000, 6000], 0);
+      expect((await app.inject({ method: 'POST', url: `${ready.base}/funding/start`, headers: ready.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `rd-st-${randomUUID()}` } })).statusCode).toBe(201);
+      expect((await app.inject({ method: 'POST', url: `${ready.base}/funding/contributions`, headers: ready.participants[1].headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: `rd-dep-${randomUUID()}` } })).statusCode).toBe(201);
+      const readyCheckout = await disabledApp.inject({ method: 'GET', url: `${ready.base}/checkout`, headers: ready.buyer.headers });
+      expect(readyCheckout.statusCode).toBe(200);
+      expect(readyCheckout.json()).toMatchObject({ status: 'READY_FOR_CHECKOUT', mode: null, isSimulated: true, canOpenSandbox: false, canOpenPilot: false });
+      expect(readyCheckout.json().warning).toMatch(/Sandbox simulation/i);
+      expect(readyCheckout.json().warning).not.toMatch(/Real shopping pilot/i);
+
+      // Existing succeeded deposits can still be refunded to completion when sandbox is disabled.
+      const funded = await createApprovedProposal(8, [4000, 6000], 0);
+      expect((await app.inject({ method: 'POST', url: `${funded.base}/funding/start`, headers: funded.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `fn-st-${randomUUID()}` } })).statusCode).toBe(201);
+      expect((await app.inject({ method: 'POST', url: `${funded.base}/funding/contributions`, headers: funded.participants[1].headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: `fn-dep-${randomUUID()}` } })).statusCode).toBe(201);
+      const delayed = await disabledApp.inject({ method: 'POST', url: `${funded.base}/funding/cancel`, headers: funded.buyer.headers, payload: { expectedVersion: 3, simulateDelayedRefund: true, idempotencyKey: `dis-del-${randomUUID()}` } });
+      expect(delayed.statusCode).toBe(200);
+      expect(delayed.json()).toMatchObject({ status: 'REFUND_PENDING' });
+      const completed = await disabledApp.inject({ method: 'POST', url: `${funded.base}/funding/refunds/complete`, headers: funded.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `dis-cmp-${randomUUID()}` } });
+      expect(completed.statusCode).toBe(200);
+      expect(completed.json()).toMatchObject({ status: 'REFUNDED', availableCents: 0, refundedCents: 6000 });
+    } finally {
+      await disabledApp.close();
+    }
+  }, 20_000);
 });

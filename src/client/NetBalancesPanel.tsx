@@ -84,7 +84,8 @@ export function NetBalancesPanel({
     setMode(nextMode);
   }
 
-  const sandbox = mode === 'sandbox';
+  const sandboxEnabled = import.meta.env.VITE_ENABLE_SANDBOX === 'true';
+  const sandbox = sandboxEnabled && mode === 'sandbox';
   const visible = data && data.groupId === groupId && data.mode === mode ? data : null;
   const memberName = (userId: string) =>
     visible?.members.find(m => m.userId === userId)?.displayName ?? 'Former member';
@@ -111,7 +112,7 @@ export function NetBalancesPanel({
           </p>
         </div>
         <div className="net-balances-controls">
-          <div className="discovery-mode-switch stats-mode-switch" role="group" aria-label="Net balance mode">
+          {sandboxEnabled && <div className="discovery-mode-switch stats-mode-switch" role="group" aria-label="Net balance mode">
             <button
               type="button"
               className={mode === 'reported' ? 'mode-tab is-active' : 'mode-tab'}
@@ -128,7 +129,7 @@ export function NetBalancesPanel({
             >
               Sandbox (simulated)
             </button>
-          </div>
+          </div>}
           <button
             type="button"
             className="ghost-button net-balances-refresh"

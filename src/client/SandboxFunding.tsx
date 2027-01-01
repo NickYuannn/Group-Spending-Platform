@@ -111,6 +111,19 @@ function formatEventType(eventType: string): string {
   }
 }
 
+export function shouldLoadSandboxFunding(
+  proposalStatus: string,
+  sandboxEnabled = true,
+  hasFundingHistory = true,
+): boolean {
+  const purchaseRecorded = proposalStatus === 'PURCHASE_RECORDED' || proposalStatus === 'SETTLED';
+  if (proposalStatus === 'APPROVED') return sandboxEnabled;
+  if (['CANCELLED', 'EXPIRED', 'REFUNDED'].includes(proposalStatus)) {
+    return hasFundingHistory;
+  }
+  return purchaseRecorded || isFundingLockedStatus(proposalStatus);
+}
+
 export function SandboxFunding({
   proposalId,
   proposalStatus,
@@ -119,6 +132,8 @@ export function SandboxFunding({
   userId,
   isParticipant,
   active,
+  sandboxEnabled = import.meta.env.VITE_ENABLE_SANDBOX === 'true',
+  hasFundingHistory = true,
   onStatusChange,
 }: {
   proposalId: string;
@@ -128,10 +143,12 @@ export function SandboxFunding({
   userId: string;
   isParticipant: boolean;
   active: boolean;
+  sandboxEnabled?: boolean;
+  hasFundingHistory?: boolean;
   onStatusChange?: () => Promise<void> | void;
 }) {
   const purchaseRecorded = proposalStatus === 'PURCHASE_RECORDED' || proposalStatus === 'SETTLED';
-  const shouldLoad = purchaseRecorded || proposalStatus === 'APPROVED' || isFundingLockedStatus(proposalStatus);
+  const shouldLoad = shouldLoadSandboxFunding(proposalStatus, sandboxEnabled, hasFundingHistory);
   const [summary, setSummary] = useState<FundingSummary | null>(null);
   const [loading, setLoading] = useState(shouldLoad);
   const [busy, setBusy] = useState(false);
@@ -347,7 +364,7 @@ export function SandboxFunding({
             </div>
 
             <div className="sf-controls">
-              {!purchaseRecorded && canStartFunding(summary.status, isParticipant) && (
+              {!purchaseRecorded && sandboxEnabled && canStartFunding(summary.status, isParticipant) && (
                 <div className="sf-action-row">
                   <button
                     type="button"
@@ -367,7 +384,7 @@ export function SandboxFunding({
                 </div>
               )}
 
-              {!purchaseRecorded && canSimulateDeposit(summary, userId) && (
+              {!purchaseRecorded && sandboxEnabled && canSimulateDeposit(summary, userId) && (
                 <div className="sf-action-row">
                   <label className="sf-select-label">
                     Simulated outcome
@@ -399,7 +416,7 @@ export function SandboxFunding({
                 </div>
               )}
 
-              {!purchaseRecorded && canSettlePending(summary, userId) && ownStatus?.activeContributionId && (
+              {!purchaseRecorded && sandboxEnabled && canSettlePending(summary, userId) && ownStatus?.activeContributionId && (
                 <div className="sf-action-row">
                   <button
                     type="button"
