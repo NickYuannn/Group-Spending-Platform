@@ -10,6 +10,7 @@ export const PASSWORD_RESET_TOKEN_REGEX = /^[a-f0-9]{64}$/;
 export const INVALID_RESET_LINK_MESSAGE = 'Invalid or expired reset link.';
 const DEFAULT_RATE_WINDOW_MS = 15 * 60 * 1000;
 const DEFAULT_RATE_MAX = 10;
+const MAX_RATE_LIMIT_BUCKETS = 10_000;
 
 export function hashPasswordResetToken(rawToken: string): string {
   return createHash('sha256').update(rawToken, 'utf8').digest('hex');
@@ -38,7 +39,7 @@ export async function createPasswordResetLink(
   if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
     throw new Error('APP_URL must use http or https.');
   }
-  const origin = appUrl.replace(/\/+$/, '');
+  const origin = parsedUrl.origin;
 
   const client = await pool.connect();
   try {
@@ -57,7 +58,7 @@ export async function createPasswordResetLink(
     }
     const target = found.rows[0];
     const credAccount = await client.query(
-      `SELECT id FROM "account" WHERE "userId" = $1 AND "providerId" = 'credential' LIMIT 1`,
+      `SELECT id FROM "account" WHERE "userId" = $1 AND "providerId" = 'credential' AND password IS NOT NULL LIMIT 1`,
       [target.id],
     );
     if (credAccount.rowCount !== 1) {
@@ -116,6 +117,10 @@ export function registerPasswordReset(
     }
     const recent = attemptsByIp.get(ip) ?? [];
     if (recent.length >= rateLimitMax) return false;
+    if (!attemptsByIp.has(ip) && attemptsByIp.size >= MAX_RATE_LIMIT_BUCKETS) {
+      const oldestKey = attemptsByIp.keys().next().value;
+      if (oldestKey !== undefined) attemptsByIp.delete(oldestKey);
+    }
     recent.push(now);
     attemptsByIp.set(ip, recent);
     return true;
@@ -167,7 +172,7 @@ export function registerPasswordReset(
       const userId = consumed.rows[0].userId;
 
       const activeUser = await client.query(
-        'SELECT id FROM "user" WHERE id = $1 AND "deletedAt" IS NULL',
+        'SELECT id FROM "user" WHERE id = $1 AND "deletedAt" IS NULL FOR UPDATE',
         [userId],
       );
       if (activeUser.rowCount !== 1) {
@@ -179,7 +184,7 @@ export function registerPasswordReset(
       const updated = await client.query(
         `UPDATE "account"
          SET password = $2, "updatedAt" = clock_timestamp()
-         WHERE "userId" = $1 AND "providerId" = 'credential'`,
+         WHERE "userId" = $1 AND "providerId" = 'credential' AND password IS NOT NULL`,
         [userId, passwordHash],
       );
       if (updated.rowCount !== 1) {

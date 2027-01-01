@@ -51,8 +51,11 @@ describe('manual beta password reset flow', () => {
 
   it('mints hashed tokens, resets password, rejects old password, and revokes active sessions', async () => {
     const user = await signup(1);
-    const minted = await createPasswordResetLink(pool, `  ${user.email.toUpperCase()}  `, 'https://app.example.test/');
+    const minted = await createPasswordResetLink(pool, `  ${user.email.toUpperCase()}  `, 'https://user:pass@app.example.test/subpath?foo=bar#hash');
     expect(minted.resetUrl.startsWith('https://app.example.test/reset-password?token=')).toBe(true);
+    expect(minted.resetUrl).not.toContain('user:pass');
+    expect(minted.resetUrl).not.toContain('subpath');
+    expect(minted.resetUrl).not.toContain('foo=bar');
     const rawToken = tokenFromUrl(minted.resetUrl);
     expect(rawToken).toMatch(/^[a-f0-9]{64}$/);
 
@@ -136,13 +139,25 @@ describe('manual beta password reset flow', () => {
     expect(firstAttempt.statusCode).toBe(400);
     expect(firstAttempt.json()).toEqual({ error: INVALID_RESET_LINK_MESSAGE });
 
-    // Expire second token past clock_timestamp() (check across non-UTC session time zone too).
-    await pool.query(
-      `UPDATE "password_reset_tokens"
-       SET "expiresAt" = clock_timestamp() - INTERVAL '5 seconds'
-       WHERE "tokenHash" = $1`,
-      [hashPasswordResetToken(secondToken)],
-    );
+    // Expire second token past clock_timestamp() and verify under a non-UTC session time zone.
+    const tzClient = await pool.connect();
+    try {
+      await tzClient.query("SET TIME ZONE 'America/New_York'");
+      await tzClient.query(
+        `UPDATE "password_reset_tokens"
+         SET "expiresAt" = clock_timestamp() - INTERVAL '5 seconds'
+         WHERE "tokenHash" = $1`,
+        [hashPasswordResetToken(secondToken)],
+      );
+      const checkExpired = await tzClient.query<{ expired: boolean }>(
+        `SELECT ("expiresAt" <= clock_timestamp()) AS expired FROM "password_reset_tokens" WHERE "tokenHash" = $1`,
+        [hashPasswordResetToken(secondToken)],
+      );
+      expect(checkExpired.rows[0].expired).toBe(true);
+    } finally {
+      await tzClient.query('RESET TIME ZONE').catch(() => {});
+      tzClient.release();
+    }
     const expired = await app.inject({
       method: 'POST',
       url: '/api/auth/reset-password',
@@ -152,6 +167,11 @@ describe('manual beta password reset flow', () => {
     });
     expect(expired.statusCode).toBe(400);
     expect(expired.json()).toEqual({ error: INVALID_RESET_LINK_MESSAGE });
+
+    // Deleted users cannot mint reset links.
+    const deletedUser = await signup(3);
+    await pool.query('UPDATE "user" SET "deletedAt" = clock_timestamp() WHERE id = $1', [deletedUser.id]);
+    await expect(createPasswordResetLink(pool, deletedUser.email, baseURL)).rejects.toThrow(/No active user found/);
 
     // Origin mismatch returns 403.
     const badOrigin = await app.inject({
@@ -183,6 +203,17 @@ describe('manual beta password reset flow', () => {
     });
     expect(malformed.statusCode).toBe(400);
     expect(malformed.json()).toEqual({ error: INVALID_RESET_LINK_MESSAGE });
+  });
+
+  it('allows only one concurrent redemption of the same reset token', async () => {
+    const user = await signup(4);
+    const minted = await createPasswordResetLink(pool, user.email, baseURL);
+    const rawToken = tokenFromUrl(minted.resetUrl);
+    const [a, b] = await Promise.all([
+      app.inject({ method: 'POST', url: '/api/auth/reset-password', remoteAddress: '203.0.113.30', headers: { origin: baseURL }, payload: { token: rawToken, newPassword: 'concurrent-password-one-123' } }),
+      app.inject({ method: 'POST', url: '/api/auth/reset-password', remoteAddress: '203.0.113.31', headers: { origin: baseURL }, payload: { token: rawToken, newPassword: 'concurrent-password-two-456' } }),
+    ]);
+    expect([a.statusCode, b.statusCode].sort()).toEqual([200, 400]);
   });
 
   it('rate limits repeated reset-password requests per client IP', async () => {

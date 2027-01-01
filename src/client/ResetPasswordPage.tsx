@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '../shared/groupInvites.js';
 
 export function ResetPasswordPage({
   token,
@@ -21,8 +22,8 @@ export function ResetPasswordPage({
       setError('Invalid or expired reset link.');
       return;
     }
-    if (newPassword.length < 12) {
-      setError('Password must be at least 12 characters.');
+    if (newPassword.length < PASSWORD_MIN_LENGTH) {
+      setError(`Password must be at least ${PASSWORD_MIN_LENGTH} characters.`);
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -71,17 +72,17 @@ export function ResetPasswordPage({
           </>
         ) : (
           <form onSubmit={event => void submit(event)}>
-            <p className="card-description">Enter a new password with at least 12 characters.</p>
+            <p className="card-description">Enter a new password with at least {PASSWORD_MIN_LENGTH} characters.</p>
             <label>
               New password
               <input
                 name="newPassword"
                 type="password"
-                minLength={12}
-                maxLength={128}
+                minLength={PASSWORD_MIN_LENGTH}
+                maxLength={PASSWORD_MAX_LENGTH}
                 required
                 autoComplete="new-password"
-                placeholder="At least 12 characters"
+                placeholder={`At least ${PASSWORD_MIN_LENGTH} characters`}
                 value={newPassword}
                 onChange={event => setNewPassword(event.target.value)}
               />
@@ -91,8 +92,8 @@ export function ResetPasswordPage({
               <input
                 name="confirmPassword"
                 type="password"
-                minLength={12}
-                maxLength={128}
+                minLength={PASSWORD_MIN_LENGTH}
+                maxLength={PASSWORD_MAX_LENGTH}
                 required
                 autoComplete="new-password"
                 placeholder="Re-enter your new password"

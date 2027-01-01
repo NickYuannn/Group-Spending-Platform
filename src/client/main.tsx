@@ -53,12 +53,12 @@ function App() {
       }
     } else if (response.status === 401) {
       setUser(null);
-      if (!readGuestModeFromHash()) {
+      if (!readResetPasswordMode() && !readGuestModeFromHash()) {
         const guestRes = await fetch('/api/guest/session');
         if (guestRes.ok) setGuestMode({ kind: 'session' });
         else if (!readGroupGuestMode()) {
           const groupGuestRes = await fetch('/api/group-guest/session', { cache: 'no-store' });
-          if (groupGuestRes.ok && !readGuestModeFromHash() && !readGroupGuestMode()) {
+          if (groupGuestRes.ok && !readResetPasswordMode() && !readGuestModeFromHash() && !readGroupGuestMode()) {
             window.history.replaceState(null, '', '/group-guest');
             setGroupGuestMode({ token: null });
           }
