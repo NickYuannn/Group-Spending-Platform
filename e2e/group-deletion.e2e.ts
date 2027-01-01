@@ -95,6 +95,7 @@ test('two-layer deletion for empty group, archive/restore for used group, and ow
     await expect(owner.locator('.proposal-overview [data-proposal-status]').filter({ hasText: /^Negotiating$/ })).toBeVisible();
 
     // Layer 1 shows only archiving is available (no permanent delete button)
+    await owner.getByRole('button', { name: 'Proposals', exact: true }).click();
     await owner.getByRole('button', { name: 'Delete group' }).click();
     const protectedReview = owner.getByRole('region', { name: 'Group deletion eligibility' });
     await expect(protectedReview.getByText(/Only archiving is available/)).toBeVisible();

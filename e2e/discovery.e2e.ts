@@ -131,8 +131,9 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
 
     // Verify persistence across reload and no horizontal overflow at mobile viewport
     await alice.reload();
-    await alice.getByRole('button', { name: 'Kitchen67', exact: true }).click();
-    await alice.getByRole('button', { name: 'Manual Compact Microwave', exact: true }).click();
+    const restoredProposal = alice.getByRole('region', { name: 'Discover proposal' });
+    await expect(restoredProposal.getByText('Kitchen67', { exact: true })).toBeVisible();
+    await expect(restoredProposal.getByRole('heading', { name: 'Manual Compact Microwave', exact: true })).toBeVisible();
     await alice.getByText('Offer details').first().click();
     await expect(alice.getByText(/User-entered estimate · Unverified/)).toBeVisible();
     const overflow = await alice.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
@@ -333,9 +334,12 @@ test('browses the demo catalog and sends a compared offer into a group proposal'
 
     await comparison.getByRole('button', { name: 'Send to Catalog group' }).first().click();
     await expect(page.getByLabel('Item', { exact: true })).toHaveValue(title);
-    const offerDetails = page.getByRole('region', { name: 'Groups' }).getByText('Offer details').last();
+    const proposal = page.getByRole('region', { name: 'Discover proposal' });
+    await expect(proposal.getByText('Catalog group', { exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeHidden();
+    const offerDetails = proposal.getByText('Offer details').last();
     await offerDetails.click();
-    await expect(page.getByRole('region', { name: 'Groups' }).getByText(/fictional demo offer/)).toBeVisible();
+    await expect(proposal.getByText(/fictional demo offer/)).toBeVisible();
     await page.getByLabel('Item', { exact: true }).fill('My replacement item');
     await page.getByLabel('Product link').fill('https://replacement.example/products/item');
     const importButton = page.getByRole('button', { name: 'Import', exact: true });

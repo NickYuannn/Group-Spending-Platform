@@ -25,6 +25,7 @@ type Invite = { id: string; expiresAt: string; revokedAt: string | null; accepte
 type DirectInvite = { id: string; inviteeId: string; inviteeName: string; expiresAt: string };
 type InvitePreview = { state: 'loading' } | { state: 'valid'; groupName: string; ownerName: string; alreadyMember: boolean } | { state: 'unavailable' };
 type Tab = 'groups' | 'discover' | 'people' | 'account';
+type DiscoverProposal = { groupId: string; id: string; draft: boolean };
 
 const pages = { discover: '/', groups: '/groups', people: '/people', account: '/account' } as const;
 const pageNames = { discover: 'Discover', groups: 'Groups', people: 'People' } as const;
@@ -36,6 +37,15 @@ function currentPage(): Tab {
   if (new URLSearchParams(window.location.hash.slice(1)).has('invite')) return 'groups';
   const path = window.location.pathname.replace(/\/$/, '') || '/';
   return path === pages.groups ? 'groups' : path === pages.people ? 'people' : path === pages.account ? 'account' : 'discover';
+}
+
+function readDiscoverProposal(): DiscoverProposal | null {
+  if (currentPage() !== 'discover' || window.location.pathname !== pages.discover) return null;
+  const query = new URLSearchParams(window.location.search);
+  const group = idParamsSchema.safeParse({ id: query.get('proposalGroup') });
+  const draft = query.has('proposalDraft');
+  const entry = idParamsSchema.safeParse({ id: query.get(draft ? 'proposalDraft' : 'proposal') });
+  return group.success && entry.success ? { groupId: group.data.id, id: entry.data.id, draft } : null;
 }
 
 function readHistoryTarget(): { groupId: string; id: string; kind: 'purchase' | 'receipt' } | null {
@@ -65,10 +75,14 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
   const userId = user.id;
   const [tab, setTab] = useState<Tab>(currentPage);
   const [historyTarget, setHistoryTarget] = useState(readHistoryTarget);
+  const [discoverProposal, setDiscoverProposal] = useState(readDiscoverProposal);
   const [demoCatalog, setDemoCatalog] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const inviteDialog = useRef<HTMLDialogElement>(null);
   const activeMain = useRef<HTMLElement>(null);
+  const discoverPanel = useRef<HTMLElement>(null);
+  const discoverProposalPanel = useRef<HTMLElement>(null);
+  const previousDiscoverProposal = useRef<DiscoverProposal | null>(null);
 
   const clearHistoryTarget = useCallback(() => {
     setHistoryTarget(null);
@@ -85,6 +99,9 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
   const navigate = useCallback((page: Tab) => {
     const hash = page === 'groups' ? window.location.hash : '';
     const query = new URLSearchParams(window.location.search);
+    query.delete('proposalGroup');
+    query.delete('proposal');
+    query.delete('proposalDraft');
     if (page !== 'groups' && query.has('historyId')) {
       query.delete('historyId');
       query.delete('historyKind');
@@ -97,17 +114,35 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
     }
     if (!hash) setToken('');
     setTab(page);
+    setDiscoverProposal(null);
+    if (page === 'discover') setPendingOffer(null);
     setInviteOpen(false);
   }, []);
 
-  function follow(event: MouseEvent<HTMLAnchorElement>, page: Tab) {
+  const openDiscoverProposal = useCallback((target: DiscoverProposal, replace = false) => {
+    const query = new URLSearchParams({
+      proposalGroup: target.groupId,
+      [target.draft ? 'proposalDraft' : 'proposal']: target.id,
+    });
+    const url = pages.discover + '?' + query.toString();
+    if (replace) window.history.replaceState(window.history.state, '', url);
+    else window.history.pushState({ fromDiscover: true }, '', url);
+    setDiscoverProposal(target);
+    setHistoryTarget(null);
+    setToken('');
+    setTab('discover');
+    setInviteOpen(false);
+  }, []);
+
+  function follow(event: MouseEvent<HTMLAnchorElement>, page: Tab, openPage = navigate) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
     event.preventDefault();
-    navigate(page);
+    openPage(page);
     activeMain.current?.focus({ preventScroll: true });
   }
 
   const [groups, setGroups] = useState<Group[]>([]);
+  const [groupsLoaded, setGroupsLoaded] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [groupVisit, setGroupVisit] = useState(0);
   const [selected, setSelected] = useState<Group | null>(null);
@@ -129,6 +164,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
   const [createError, setCreateError] = useState('');
   const [busy, setBusy] = useState(false);
   const [pendingOffer, setPendingOffer] = useState<(PendingOffer & { groupId: string | null }) | null>(null);
+  const [discoverDraft, setDiscoverDraft] = useState<PendingOffer | null>(null);
   const [launchpadLink, setLaunchpadLink] = useState('');
   const [launchpadLinkError, setLaunchpadLinkError] = useState(false);
   const [selectedOffer, setSelectedOffer] = useState<SelectedOfferDraft | null>(null);
@@ -146,11 +182,16 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
   const [socialRevision, setSocialRevision] = useState(0);
   const [clearPersonNonce, setClearPersonNonce] = useState(0);
   const [socialBusy, setSocialBusy] = useState(false);
+  const [joiningGroupFromPeople, setJoiningGroupFromPeople] = useState(false);
+  const groupSetupBusy = busy || joiningGroupFromPeople;
   const proposalsSectionRef = useRef<HTMLDivElement>(null);
   const latest = useRef(createLatestOnly());
   const latestGroups = useRef(createLatestOnly());
   const latestPreview = useRef(createLatestOnly());
   const selectedId = useRef<string | null>(null);
+  const bindPendingOffer = useCallback((nonce: string | undefined, groupId: string) => {
+    setPendingOffer(current => current && current.nonce === nonce ? { ...current, groupId } : current);
+  }, []);
 
   useEffect(() => () => {
     if (toastTimer.current !== null) clearTimeout(toastTimer.current);
@@ -174,6 +215,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
     });
     if (loaded) {
       setGroups(loaded);
+      setGroupsLoaded(true);
     }
     return responseGroups;
   }, []);
@@ -196,8 +238,12 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
     function readInvitation() {
       const next = new URLSearchParams(window.location.hash.slice(1)).get('invite') ?? '';
       setToken(next);
-      setTab(currentPage());
+      const page = currentPage();
+      const proposal = readDiscoverProposal();
+      setTab(page);
       setHistoryTarget(readHistoryTarget());
+      setDiscoverProposal(proposal);
+      if (page === 'discover' && !proposal) setPendingOffer(null);
       setInviteOpen(false);
     }
     window.addEventListener('hashchange', readInvitation);
@@ -260,7 +306,6 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
         return { members: loadedMembers, invitations, pendingDirect, currentFriends };
       });
       if (data && selectedId.current === group.id) {
-        setPendingOffer(current => current && !current.groupId ? { ...current, groupId: group.id } : current);
         setLoadError('');
         setMembers(data.members);
         setInvites(data.invitations);
@@ -273,6 +318,11 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
   }, [userId]);
 
   useEffect(() => {
+    if (discoverProposal) {
+      const target = groups.find(group => group.id === discoverProposal.groupId);
+      if (target && selectedId.current !== target.id) void select(target, false);
+      return;
+    }
     if (tab === 'groups' && historyTarget && selectedId.current !== historyTarget.groupId) {
       const target = groups.find(group => group.id === historyTarget.groupId);
       if (target) { void select(target, false); return; }
@@ -284,7 +334,29 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
       ?? groups.find(group => !group.archivedAt) ?? groups[0];
     if (initial.archivedAt) setShowArchived(true);
     void select(initial, false);
-  }, [groups, historyTarget, select, tab, userId]);
+  }, [discoverProposal, groups, historyTarget, select, tab, userId]);
+
+  useEffect(() => {
+    if (groupSetupBusy || tab !== 'groups' || !selected || selected.archivedAt || !members.length || pendingOffer?.groupId !== selected.id) return;
+    setDiscoverDraft(pendingOffer);
+    setPendingOffer(null);
+    setNotice('');
+    openDiscoverProposal({ groupId: selected.id, id: pendingOffer.nonce, draft: true }, true);
+  }, [groupSetupBusy, members.length, openDiscoverProposal, pendingOffer, selected, tab]);
+
+  useEffect(() => {
+    const previous = previousDiscoverProposal.current;
+    previousDiscoverProposal.current = discoverProposal;
+    if (discoverProposal && !discoverProposalPanel.current?.contains(document.activeElement)) {
+      discoverProposalPanel.current?.focus();
+    } else if (previous && !discoverProposal && tab === 'discover') {
+      const heading = discoverPanel.current?.querySelector<HTMLElement>('h2');
+      if (heading) {
+        heading.tabIndex = -1;
+        heading.focus();
+      } else discoverPanel.current?.focus();
+    }
+  }, [discoverProposal, tab]);
 
   useEffect(() => {
     const dialog = inviteDialog.current;
@@ -316,7 +388,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
     }
   }
 
-  useRevalidate(true, reloadGroups, busy);
+  useRevalidate(true, reloadGroups, groupSetupBusy);
   useRevalidate(tab !== 'people', async () => { await refreshBadge().catch(() => {}); });
 
   function dismissInvite() {
@@ -339,7 +411,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
       form.closest<HTMLElement>('[popover]')?.hidePopover();
       latestGroups.current.invalidate();
       setGroups(current => current.some(entry => entry.id === group.id) ? current : [...current, group]);
-      setPendingOffer(current => current && !current.groupId ? { ...current, groupId: group.id } : current);
+      bindPendingOffer(pendingOffer?.nonce, group.id);
       navigate('groups');
       await select(group);
       try { await listGroups(); }
@@ -365,7 +437,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
       const loaded = await listGroups();
       const target = loaded.find(group => group.id === joined.groupId);
       if (target) {
-        setPendingOffer(current => current && !current.groupId ? { ...current, groupId: target.id } : current);
+        bindPendingOffer(pendingOffer?.nonce, target.id);
         setNotice(`Joined ${joined.groupName ?? target.name}.`);
         await select(target, false);
       } else {
@@ -445,52 +517,67 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
   function startProposal(options: Omit<PendingOffer, 'nonce'>) {
     setLaunchpadLink('');
     setLaunchpadLinkError(false);
-    const staged: PendingOffer = {
-      ...options,
-      nonce: crypto.randomUUID(),
-      returnTo: options.returnTo ?? (tab === 'discover' ? 'discover' : undefined),
-    };
+    const staged: PendingOffer = { ...options, nonce: crypto.randomUUID() };
     const chosen = options.offer;
-    const target = selected ?? groups[0];
+    const target = discoverDestination;
     setError('');
     if (!target) {
       setPendingOffer({ ...staged, groupId: null });
       setNotice(chosen
-        ? `Saved "${chosen.preview.title}". Create or join a group below to send it for splitting.`
-        : 'Create or join a group to continue with your purchase.');
+        ? `Choose an active group to continue with "${chosen.preview.title}".`
+        : 'Choose, create, or join an active group to continue with your purchase.');
       navigate('groups');
+      window.history.replaceState({ fromDiscover: true }, '');
       return;
     }
-    setPendingOffer({ ...staged, groupId: target.id });
-    if (chosen) showToast(`Sent "${chosen.preview.title}" to ${target.name}. Review and save the proposal below.`);
-    navigate('groups');
-    if (selected?.id !== target.id || members.length === 0) void select(target, false);
+    setPendingOffer(null);
+    setNotice('');
+    setDiscoverDraft(staged);
+    if (chosen) showToast(`Added "${chosen.preview.title}" to your draft for ${target.name}.`);
+    openDiscoverProposal({ groupId: target.id, id: staged.nonce, draft: true });
   }
 
   function handleSendOffer(chosen: SelectedOfferDraft) {
     startProposal({ offer: chosen });
   }
 
-  const consumePendingOffer = useCallback((nonce: string) => {
-    setPendingOffer(current => current?.nonce === nonce ? null : current);
-  }, []);
+  function currentDiscoverTarget() {
+    const current = readDiscoverProposal();
+    return current && current.id === discoverProposal?.id
+      && current.groupId === discoverProposal.groupId && current.draft === discoverProposal.draft
+      ? current : null;
+  }
 
-  const returnToDiscover = useCallback(() => {
-    navigate('discover');
-    activeMain.current?.focus({ preventScroll: true });
-  }, [navigate]);
+  function returnToDiscover() {
+    if (!currentDiscoverTarget()) return;
+    if (window.history.state?.fromDiscover === true) window.history.back();
+    else navigate('discover');
+  }
+
+  function showSavedDiscoverProposal(id: string) {
+    const current = currentDiscoverTarget();
+    if (current?.draft) {
+      setDiscoverDraft(null);
+      openDiscoverProposal({ groupId: current.groupId, id, draft: false }, true);
+    }
+  }
 
   const handleJoinedFromSocial = useCallback(async (groupId: string, groupName: string) => {
-    navigate('groups');
-    setError('');
-    setNotice(`Joined ${groupName}.`);
-    const loaded = await listGroups();
-    const target = loaded.find(group => group.id === groupId);
-    if (target) {
-      setPendingOffer(current => current && !current.groupId ? { ...current, groupId: target.id } : current);
-      await select(target, false);
+    setJoiningGroupFromPeople(true);
+    try {
+      setError('');
+      setNotice(`Joined ${groupName}.`);
+      const loaded = await listGroups();
+      const target = loaded.find(group => group.id === groupId);
+      if (target) {
+        bindPendingOffer(pendingOffer?.nonce, target.id);
+        await select(target, false);
+      }
+      navigate('groups');
+    } finally {
+      setJoiningGroupFromPeople(false);
     }
-  }, [listGroups, navigate, select]);
+  }, [bindPendingOffer, listGroups, navigate, pendingOffer?.nonce, select]);
 
   const handleOfferViewed = useCallback((chosen: SelectedOfferDraft) => {
     setRecentOffers(current => [
@@ -571,6 +658,14 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
 
   const visibleGroupList = groupList?.groupId === selected?.id ? groupList : null;
   const groupActivityError = visibleGroupList?.error || (selected && members.length === 0 ? loadError : '');
+  const showingGroupProposal = visibleGroupList?.showingProposal === true;
+  const groupDashboardActive = tab === 'groups' && !showingGroupProposal;
+
+  function openGroupDashboard() {
+    clearHistoryTarget();
+    setGroupVisit(visit => visit + 1);
+    navigate('groups');
+  }
 
   async function handleGroupDeleted(groupId: string, groupName: string) {
     if (selectedId.current === groupId) {
@@ -621,8 +716,11 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
   }
 
   const activeGroups = groups.filter(group => !group.archivedAt);
+  const discoverDestination = selected ? (selected.archivedAt ? null : selected) : activeGroups[0];
   const archivedGroups = groups.filter(group => group.archivedAt !== null);
   const archivedExpanded = showArchived || activeGroups.length === 0 || Boolean(selected?.archivedAt);
+  const proposalGroup = discoverProposal && groups.find(group => group.id === discoverProposal.groupId);
+  const proposalDraft = discoverProposal?.draft && discoverDraft?.nonce === discoverProposal.id ? discoverDraft : null;
 
   const groupRail = (
           <aside className="workspace-groups" aria-labelledby="groups-heading">
@@ -637,6 +735,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
                       onClick={() => {
                         if (tab === 'groups' && selectedId.current === group.id) setGroupVisit(visit => visit + 1);
                         clearHistoryTarget();
+                        bindPendingOffer(pendingOffer?.nonce, group.id);
                         void select(group);
                       }}
                     >
@@ -680,7 +779,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
             <div className="rail-actions">
               <button type="button" className="rail-button" aria-label="New group" aria-haspopup="dialog"
                 popoverTarget="create-group-menu" onClick={() => setCreateError('')}>+ New group</button>
-              <a className="rail-link" href="/groups" onClick={event => follow(event, 'groups')}>All groups <span aria-hidden="true">→</span></a>
+              <a className="rail-link" href="/groups" onClick={event => follow(event, 'groups', openGroupDashboard)}>All groups <span aria-hidden="true">→</span></a>
             </div>
             <div
               id="create-group-menu"
@@ -715,8 +814,8 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
   return <>
     {renderHeader(navigation, demoCatalog, event => follow(event, 'discover'), event => follow(event, 'account'))}
     {toast && <div className="toast-message" role="status" aria-live="polite">{toast}</div>}
-    <main ref={activeMain} tabIndex={-1} className={tab === 'account' ? 'workspace workspace-layout workspace-account' : 'workspace workspace-layout'}>
-      <div className="workspace-rail" hidden={tab === 'account'}>
+    <main ref={activeMain} tabIndex={-1} className={`workspace workspace-layout${discoverProposal ? ' workspace-proposal' : tab === 'account' ? ' workspace-account' : ''}`}>
+      <div className="workspace-rail" hidden={tab === 'account' || !!discoverProposal}>
         {groupRail}
         <aside className="workspace-people" aria-labelledby="people-heading">
           <div className="people-rail-heading">
@@ -749,9 +848,10 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
         {!inviteOpen && notice && <p className="status-banner" role="status">{notice}</p>}
         {!inviteOpen && error && <p className="error-text" role="alert">{error}</p>}
         {loadError && <p className="error-text" role="alert">{loadError} <button type="button" className="ghost-button" onClick={() => void reloadGroups()}>Try again</button></p>}
-      <section aria-label="Discover" hidden={tab !== 'discover'} className="space-y-5">
+      <section ref={discoverPanel} tabIndex={-1} aria-label="Discover" hidden={tab !== 'discover' || !!discoverProposal} className="space-y-5">
         {demoDiscoveryEnabled ? <DiscoveryPanel browseCatalog onDemoCatalog={setDemoCatalog}
-          actionLabel={selected ? `Send to ${selected.name}` : 'Save offer & create group'}
+          actionLabel={discoverDestination ? `Send to ${discoverDestination.name}`
+            : activeGroups.length ? 'Save offer & choose group' : 'Save offer & create group'}
           onSelectOffer={handleSendOffer}
           onSelectionChange={setSelectedOffer}
           onOfferViewed={handleOfferViewed} /> : (
@@ -760,7 +860,8 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
               <div className="launchpad-head">
                 <h2 className="editorial-heading">Plan a purchase</h2>
                 <p className="prompt-muted">
-                  {selected ? `Starts a draft in ${selected.name}.` : 'Create a group to start splitting together.'}
+                  {discoverDestination ? `Starts a draft in ${discoverDestination.name}.`
+                    : activeGroups.length ? 'Choose an active group to start a draft.' : 'Create a group to start splitting together.'}
                 </p>
               </div>
               <form className="launchpad-entry" onSubmit={continueFromDiscover} noValidate>
@@ -796,7 +897,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
               <section className="launchpad-planned" aria-labelledby="launchpad-planned-heading">
                 <div className="launchpad-planned-head">
                   <h3 id="launchpad-planned-heading">Planned for {selected.name}</h3>
-                  <button type="button" className="text-button" onClick={() => navigate('groups')}>View all</button>
+                  <button type="button" className="text-button" onClick={openGroupDashboard}>View all</button>
                 </div>
                 {groupActivityError ? (
                   <p className="error-text" role="alert">
@@ -825,7 +926,8 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
                         const hasTotal = typeof plan.totalCents === 'number' && Number.isSafeInteger(plan.totalCents);
                         return (
                           <li key={plan.id} className="launchpad-plan-row">
-                            <button type="button" className="launchpad-plan-button" onClick={() => navigate('groups')}>
+                            <button type="button" className="launchpad-plan-button"
+                              onClick={() => openDiscoverProposal({ groupId: selected.id, id: plan.id, draft: false })}>
                               <span className="launchpad-plan-title">{plan.item || 'Untitled purchase'}</span>
                               <span className="launchpad-plan-meta">
                                 {hasTotal ? `$${formatDollars(plan.totalCents)}` : 'Estimate TBD'}
@@ -844,6 +946,40 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
           </>
         )}
       </section>
+      {discoverProposal && (
+        <section ref={discoverProposalPanel} tabIndex={-1} aria-label="Discover proposal" className="space-y-4">
+          <div className="discover-proposal-nav">
+            <button type="button" className="proposals-back" onClick={returnToDiscover}>
+              <span aria-hidden="true">&larr;</span> Back to Discover
+            </button>
+            {proposalGroup && <div className="discover-proposal-group">
+              <span>{proposalGroup.name}</span>
+              <button type="button" className="text-button" onClick={() => {
+                if (selectedId.current !== proposalGroup.id) void select(proposalGroup, false);
+                openGroupDashboard();
+              }}>Open group</button>
+            </div>}
+          </div>
+          {!proposalGroup && groupsLoaded ? (
+            <p className="error-text" role="alert">This group is unavailable.</p>
+          ) : discoverProposal.draft && (!proposalDraft || proposalGroup?.archivedAt) ? (
+            <p className="error-text" role="alert">This purchase draft is unavailable. Start a new proposal from Discover.</p>
+          ) : proposalGroup && selected?.id === proposalGroup.id && members.length > 0 ? (
+            <Purchases
+              key={`${proposalGroup.id}:${discoverProposal.id}:${discoverProposal.draft}`}
+              groupId={proposalGroup.id}
+              groupOwnerId={proposalGroup.ownerId}
+              active
+              members={members}
+              userId={userId}
+              pendingOffer={proposalDraft}
+              focusedProposalId={discoverProposal.draft ? undefined : discoverProposal.id}
+              onCloseFocused={returnToDiscover}
+              onFocusedDraftSaved={showSavedDiscoverProposal}
+            />
+          ) : !loadError && <p role="status" className="prompt-muted">Loading purchase…</p>}
+        </section>
+      )}
 
       <section aria-label="Account" hidden={tab !== 'account'}>
         <Account
@@ -872,7 +1008,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
         />
       </div>
 
-      <section aria-label="Groups" hidden={tab !== 'groups'} className="space-y-5">
+      {!discoverProposal && <section aria-label="Groups" hidden={tab !== 'groups'} className="space-y-5">
           {token && (
             <div className="prompt-card invite-card space-y-2">
               {preview?.state === 'loading' && <p>Checking invitation…</p>}
@@ -927,9 +1063,6 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
                     preloadList={tab === 'discover' && !demoDiscoveryEnabled}
                     members={members}
                     userId={userId}
-                    pendingOffer={pendingOffer?.groupId === selected.id ? pendingOffer : null}
-                    onPendingOfferConsumed={consumePendingOffer}
-                    onReturnFromNewProposal={returnToDiscover}
                     onListChange={setGroupList}
                     listRetry={listRetry}
                     historyTarget={historyTarget?.groupId === selected.id ? historyTarget : null}
@@ -938,49 +1071,48 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
                 </div>
               )}
 
-              {members.length > 0 && (
-                <GroupSpendingOverview
-                  groupId={selected.id}
-                  active={tab === 'groups'}
-                  refreshKey={`${groupVisit}:${(visibleGroupList?.items ?? []).map(item => `${item.id}:${item.currentVersion}:${item.status}`).join('|')}`}
-                />
-              )}
-
-              {members.length > 0 && (
-                <NetBalancesPanel
-                  groupId={selected.id}
-                  active={tab === 'groups'}
-                  refreshKey={`${groupVisit}:${(visibleGroupList?.items ?? []).map(item => `${item.id}:${item.currentVersion}:${item.status}`).join('|')}`}
-                />
-              )}
-
-              {members.length > 0 && (
-                <RecurringCostsPanel
-                  key={selected.id + ':recurring:' + groupVisit}
-                  groupId={selected.id}
-                  members={members}
-                  userId={userId}
-                  active={tab === 'groups'}
-                />
-              )}
-
-              {selected.ownerId === userId && (
-                <GroupSettingsPanel
-                  group={selected}
-                  onDeleted={handleGroupDeleted}
-                  onArchived={handleGroupArchived}
-                  onRestored={handleGroupRestored}
-                />
+              {(members.length > 0 || selected.ownerId === userId) && (
+                <div hidden={showingGroupProposal} className="space-y-5">
+                  {members.length > 0 && (
+                    <>
+                      <GroupSpendingOverview
+                        groupId={selected.id}
+                        active={groupDashboardActive}
+                        refreshKey={`${groupVisit}:${(visibleGroupList?.items ?? []).map(item => `${item.id}:${item.currentVersion}:${item.status}`).join('|')}`}
+                      />
+                      <NetBalancesPanel
+                        groupId={selected.id}
+                        active={groupDashboardActive}
+                        refreshKey={`${groupVisit}:${(visibleGroupList?.items ?? []).map(item => `${item.id}:${item.currentVersion}:${item.status}`).join('|')}`}
+                      />
+                      <RecurringCostsPanel
+                        key={selected.id + ':recurring:' + groupVisit}
+                        groupId={selected.id}
+                        members={members}
+                        userId={userId}
+                        active={groupDashboardActive}
+                      />
+                    </>
+                  )}
+                  {selected.ownerId === userId && (
+                    <GroupSettingsPanel
+                      group={selected}
+                      onDeleted={handleGroupDeleted}
+                      onArchived={handleGroupArchived}
+                      onRestored={handleGroupRestored}
+                    />
+                  )}
+                </div>
               )}
 
             </div>}
             {!selected && <p className="prompt-muted">Create a group to start planning a purchase.</p>}
-      </section>
+      </section>}
     </div>
-    {tab === 'discover' && (
+    {tab === 'discover' && !discoverProposal && (
       <DiscoverContextSidebar
         demoDiscovery={demoDiscoveryEnabled}
-        selectedGroup={selected ? { id: selected.id, name: selected.name } : null}
+        selectedGroup={selected}
         memberIds={members.map(member => member.id)}
         memberCount={members.length}
         userId={userId}
@@ -992,7 +1124,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
         onSelectRecent={setSelectedOffer}
         onClearSelection={() => setSelectedOffer(null)}
         onProposeOffer={handleSendOffer}
-        onOpenGroup={() => navigate('groups')}
+        onOpenGroup={openGroupDashboard}
         onRetry={() => visibleGroupList ? setListRetry(nonce => nonce + 1) : void reloadGroups()}
       />
     )}

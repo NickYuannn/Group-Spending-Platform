@@ -30,13 +30,18 @@ test('Discover continues into a manual draft with an optional editable link', as
   await page.getByLabel('Group name').fill('Manual launchpad group');
   await page.getByRole('button', { name: 'Create group' }).click();
   await expect(productLink).toHaveValue('');
+  const focused = page.getByRole('region', { name: 'Discover proposal', exact: true });
+  await expect(focused.getByRole('heading', { name: 'New proposal' })).toBeFocused();
+  await expect(focused.getByText('Manual launchpad group', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeHidden();
 
   await page.getByLabel('Item', { exact: true }).fill('No-link draft');
   await page.getByLabel('Budget ($)').fill('12.34');
   const withoutLink = page.waitForResponse(response => response.request().method() === 'POST' && /\/api\/groups\/[^/]+\/proposals$/.test(response.url()));
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   const noLinkResponse = await withoutLink;
-  expect(await noLinkResponse.json()).toMatchObject({ status: 'DRAFT' });
+  const noLinkDraft = await noLinkResponse.json() as { id: string; status: string };
+  expect(noLinkDraft).toMatchObject({ status: 'DRAFT' });
   expect(noLinkResponse.request().postDataJSON().productUrl).toBeNull();
   await expect(page.getByRole('heading', { name: 'No-link draft', exact: true })).toBeVisible();
 
@@ -84,10 +89,122 @@ test('Discover continues into a manual draft with an optional editable link', as
   const withLink = page.waitForResponse(response => response.request().method() === 'POST' && /\/api\/groups\/[^/]+\/proposals$/.test(response.url()));
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   const linkResponse = await withLink;
-  expect(await linkResponse.json()).toMatchObject({ status: 'DRAFT' });
+  const linkedDraft = await linkResponse.json() as { id: string; status: string };
+  expect(linkedDraft).toMatchObject({ status: 'DRAFT' });
   expect(linkResponse.request().postDataJSON().productUrl).toBe(editedUrl);
   await expect(page.getByRole('heading', { name: 'Linked draft', exact: true })).toBeVisible();
   expect(imports).toEqual([]);
+
+  await focused.getByRole('button', { name: 'Edit draft' }).click();
+  await expect(focused.getByRole('heading', { name: 'Edit draft' })).toBeFocused();
+  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeHidden();
+  await focused.getByRole('button', { name: 'Back to Discover' }).click();
+  await expect(page.getByRole('heading', { name: 'Plan a purchase' })).toBeFocused();
+  await page.getByRole('button', { name: 'View all', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
+  await discover.click();
+  const linkedRow = page.getByRole('button', { name: /Linked draft/ });
+  const noLinkRow = page.getByRole('button', { name: /No-link draft/ });
+  await expect(linkedRow).toBeVisible();
+  await expect(noLinkRow).toBeVisible();
+  await noLinkRow.click();
+  await expect(focused.getByRole('heading', { name: 'No-link draft', exact: true })).toBeFocused();
+  await expect(focused.getByRole('heading', { name: 'Linked draft', exact: true })).toBeHidden();
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'Plan a purchase' })).toBeFocused();
+  await linkedRow.click();
+  await expect(focused.getByRole('heading', { name: 'Linked draft', exact: true })).toBeFocused();
+  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeHidden();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  await focused.getByRole('button', { name: 'Open group' }).click();
+  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
+  const groupProposal = page.getByRole('button', { name: 'Linked draft', exact: true });
+  await groupProposal.click();
+  await expect(page.getByRole('heading', { name: 'Linked draft', exact: true })).toBeFocused();
+  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeHidden();
+  await discover.click();
+  await page.getByRole('button', { name: 'View all', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
+  await expect(groupProposal).toBeVisible();
+
+  const proposalPath = `/api/proposals/${linkedDraft.id}`;
+  const isProposalPath = (url: URL) => url.pathname === proposalPath;
+  const pendingDetail = Promise.withResolvers<void>();
+  await page.route(isProposalPath, async route => {
+    await pendingDetail.promise;
+    await route.continue();
+  }, { times: 1 });
+  const openingProposal = page.waitForRequest(request => isProposalPath(new URL(request.url())));
+  await groupProposal.click();
+  await openingProposal;
+  await discover.click();
+  await page.getByRole('button', { name: 'View all', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
+  const loadedProposal = page.waitForResponse(response => isProposalPath(new URL(response.url())));
+  pendingDetail.resolve();
+  await loadedProposal;
+  await expect(groupProposal).toBeEnabled();
+  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
+
+  const groupResponse = page.waitForResponse(response => response.request().method() === 'POST' && /\/api\/groups$/.test(response.url()));
+  await page.getByRole('button', { name: 'New group', exact: true }).click();
+  await page.getByLabel('Group name').fill('Other launchpad group');
+  await page.getByRole('button', { name: 'Create group' }).click();
+  const otherGroup = await (await groupResponse).json() as { id: string };
+  await page.goto('/?' + new URLSearchParams({ proposalGroup: otherGroup.id, proposal: noLinkDraft.id }));
+  await expect(focused.getByText('Other launchpad group', { exact: true })).toBeVisible();
+  await expect(focused.getByRole('alert')).toContainText('This purchase is unavailable in the selected group.');
+  await expect(focused.getByRole('heading', { name: 'No-link draft', exact: true })).toBeHidden();
+
+  await focused.getByRole('button', { name: 'Open group' }).click();
+  await page.getByRole('button', { name: 'Archive group', exact: true }).click();
+  await page.getByRole('button', { name: 'Confirm archive', exact: true }).click();
+  await expect(page.locator('.group-archived-banner')).toBeVisible();
+  await discover.click();
+  await link.fill(originalUrl);
+  await continueButton.click();
+  await expect(page).toHaveURL(/\/groups$/);
+  await expect(focused).toBeHidden();
+  await page.getByRole('button', { name: 'Manual launchpad group', exact: true }).click();
+  await expect(focused.getByText('Manual launchpad group', { exact: true })).toBeVisible();
+  await expect(productLink).toHaveValue(originalUrl);
+
+  await focused.getByRole('button', { name: 'Back to Discover' }).click();
+  await page.getByRole('button', { name: 'Other launchpad group', exact: true }).click();
+  await link.fill(originalUrl);
+  await continueButton.click();
+  const unavailableGroupPath = new URL(noLinkResponse.url()).pathname.replace(/\/proposals$/, '');
+  const isUnavailableGroup = (url: URL) => url.pathname === unavailableGroupPath;
+  await page.route(isUnavailableGroup, route => route.fulfill({ status: 503 }));
+  await page.getByRole('button', { name: 'Manual launchpad group', exact: true }).click();
+  const groupError = page.getByRole('alert').filter({ hasText: 'Could not load this group.' });
+  await expect(groupError).toBeVisible();
+
+  await page.unroute(isUnavailableGroup);
+  const earlierGroup = Promise.withResolvers<void>();
+  const newGroup = Promise.withResolvers<void>();
+  await page.route(isUnavailableGroup, async route => {
+    await earlierGroup.promise;
+    await route.continue();
+  });
+  await page.route('**/api/groups', async route => {
+    if (route.request().method() === 'POST') await newGroup.promise;
+    await route.continue();
+  });
+  const retried = page.waitForRequest(request => isUnavailableGroup(new URL(request.url())));
+  await groupError.getByRole('button', { name: 'Try again' }).click();
+  await retried;
+  await page.getByRole('button', { name: 'New group', exact: true }).click();
+  await page.getByLabel('Group name').fill('New destination group');
+  const creatingGroup = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === '/api/groups');
+  await page.getByRole('button', { name: 'Create group' }).click();
+  await creatingGroup;
+  earlierGroup.resolve();
+  await expect(page.getByRole('heading', { name: 'Members (1)', exact: true })).toBeVisible();
+  await expect(focused).toBeHidden();
+  newGroup.resolve();
+  await expect(focused.getByText('New destination group', { exact: true })).toBeVisible();
+  await expect(productLink).toHaveValue(originalUrl);
 });
 
 test('launchpad imports into the group proposal, keeps edits and falls back to manual entry', async ({ page }) => {
@@ -137,8 +254,8 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole('heading', { name: 'Plan a purchase' })).toBeVisible();
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Discover', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Back to Discover', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Back to Discover', exact: true }).click();
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole('heading', { name: 'Plan a purchase' })).toBeVisible();
   const url = 'https://vendor.example/products/kettle';

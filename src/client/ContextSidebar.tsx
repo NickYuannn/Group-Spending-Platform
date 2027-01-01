@@ -244,7 +244,7 @@ export function DiscoverContextSidebar({
   onRetry,
 }: {
   demoDiscovery?: boolean;
-  selectedGroup: { id: string; name: string } | null;
+  selectedGroup: { id: string; name: string; archivedAt?: string | null } | null;
   memberIds: readonly string[];
   memberCount: number;
   userId: string;
@@ -264,7 +264,7 @@ export function DiscoverContextSidebar({
   const effectiveMemberIds = selectedGroup
     ? (memberIds.length > 0 ? memberIds : [userId])
     : [userId];
-  const estimate = offer
+  const estimate = offer && !selectedGroup?.archivedAt
     ? computeEstimatedEqualShare(offer, effectiveMemberIds, userId)
     : null;
   const activePlans = proposals.filter(item =>
@@ -297,7 +297,8 @@ export function DiscoverContextSidebar({
             <div className="context-group-line">
               <span className="context-strong">{selectedGroup.name}</span>
               <span className="context-meta">
-                {memberCount > 0 ? `${memberCount} ${memberCount === 1 ? 'member' : 'members'}` : 'Loading members…'}
+                {selectedGroup.archivedAt ? 'Archived'
+                  : memberCount > 0 ? `${memberCount} ${memberCount === 1 ? 'member' : 'members'}` : 'Loading members…'}
               </span>
             </div>
           ) : (
@@ -422,7 +423,7 @@ export function DiscoverContextSidebar({
               className="ink-button-small"
               onClick={() => onProposeOffer(selectedOffer)}
             >
-              {selectedGroup ? 'Start proposal' : 'Save & create group'}
+              {selectedGroup?.archivedAt ? 'Choose an active group' : selectedGroup ? 'Start proposal' : 'Save & create group'}
             </button>
             <button
               type="button"
