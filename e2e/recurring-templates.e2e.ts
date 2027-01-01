@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 
 test('returning group guests draft proposals and review recurring terms', async ({ browser }) => {
-  test.setTimeout(150_000);
   await new Promise(resolve => setTimeout(resolve, 11_000));
+  test.setTimeout(150_000);
   const owner = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const guest = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const secondGuest = await browser.newContext({ viewport: { width: 390, height: 844 } });
