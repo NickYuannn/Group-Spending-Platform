@@ -301,9 +301,6 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
         return { members: loadedMembers, invitations, pendingDirect, currentFriends };
       });
       if (data && selectedId.current === group.id) {
-        if (!group.archivedAt) {
-          setPendingOffer(current => current && !current.groupId ? { ...current, groupId: group.id } : current);
-        }
         setLoadError('');
         setMembers(data.members);
         setInvites(data.invitations);
@@ -522,8 +519,8 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
     if (!target) {
       setPendingOffer({ ...staged, groupId: null });
       setNotice(chosen
-        ? `Saved "${chosen.preview.title}". Create or join a group below to send it for splitting.`
-        : 'Create or join a group to continue with your purchase.');
+        ? `Choose an active group to continue with "${chosen.preview.title}".`
+        : 'Choose, create, or join an active group to continue with your purchase.');
       navigate('groups');
       window.history.replaceState({ fromDiscover: true }, '');
       return;
@@ -701,7 +698,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
   }
 
   const activeGroups = groups.filter(group => !group.archivedAt);
-  const discoverDestination = selected && !selected.archivedAt ? selected : activeGroups[0];
+  const discoverDestination = selected ? (selected.archivedAt ? null : selected) : activeGroups[0];
   const archivedGroups = groups.filter(group => group.archivedAt !== null);
   const archivedExpanded = showArchived || activeGroups.length === 0 || Boolean(selected?.archivedAt);
   const proposalGroup = discoverProposal && groups.find(group => group.id === discoverProposal.groupId);
@@ -720,6 +717,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
                       onClick={() => {
                         if (tab === 'groups' && selectedId.current === group.id) setGroupVisit(visit => visit + 1);
                         clearHistoryTarget();
+                        setPendingOffer(current => current ? { ...current, groupId: group.id } : null);
                         void select(group);
                       }}
                     >
@@ -834,7 +832,8 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
         {loadError && <p className="error-text" role="alert">{loadError} <button type="button" className="ghost-button" onClick={() => void reloadGroups()}>Try again</button></p>}
       <section ref={discoverPanel} tabIndex={-1} aria-label="Discover" hidden={tab !== 'discover' || !!discoverProposal} className="space-y-5">
         {demoDiscoveryEnabled ? <DiscoveryPanel browseCatalog onDemoCatalog={setDemoCatalog}
-          actionLabel={discoverDestination ? `Send to ${discoverDestination.name}` : 'Save offer & create group'}
+          actionLabel={discoverDestination ? `Send to ${discoverDestination.name}`
+            : activeGroups.length ? 'Save offer & choose group' : 'Save offer & create group'}
           onSelectOffer={handleSendOffer}
           onSelectionChange={setSelectedOffer}
           onOfferViewed={handleOfferViewed} /> : (
@@ -843,7 +842,8 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
               <div className="launchpad-head">
                 <h2 className="editorial-heading">Plan a purchase</h2>
                 <p className="prompt-muted">
-                  {discoverDestination ? `Starts a draft in ${discoverDestination.name}.` : 'Create a group to start splitting together.'}
+                  {discoverDestination ? `Starts a draft in ${discoverDestination.name}.`
+                    : activeGroups.length ? 'Choose an active group to start a draft.' : 'Create a group to start splitting together.'}
                 </p>
               </div>
               <form className="launchpad-entry" onSubmit={continueFromDiscover} noValidate>
@@ -936,7 +936,10 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
             </button>
             {proposalGroup && <div className="discover-proposal-group">
               <span>{proposalGroup.name}</span>
-              <button type="button" className="text-button" onClick={() => navigate('groups')}>Open group</button>
+              <button type="button" className="text-button" onClick={() => {
+                if (selectedId.current !== proposalGroup.id) void select(proposalGroup, false);
+                navigate('groups');
+              }}>Open group</button>
             </div>}
           </div>
           {!proposalGroup && groupsLoaded ? (
@@ -1092,7 +1095,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
     {tab === 'discover' && !discoverProposal && (
       <DiscoverContextSidebar
         demoDiscovery={demoDiscoveryEnabled}
-        selectedGroup={selected ? { id: selected.id, name: selected.name } : null}
+        selectedGroup={selected}
         memberIds={members.map(member => member.id)}
         memberCount={members.length}
         userId={userId}

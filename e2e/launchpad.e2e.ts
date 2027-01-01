@@ -128,6 +128,19 @@ test('Discover continues into a manual draft with an optional editable link', as
   await expect(focused.getByText('Other launchpad group', { exact: true })).toBeVisible();
   await expect(focused.getByRole('alert')).toContainText('This purchase is unavailable in the selected group.');
   await expect(focused.getByRole('heading', { name: 'No-link draft', exact: true })).toBeHidden();
+
+  await focused.getByRole('button', { name: 'Open group' }).click();
+  await page.getByRole('button', { name: 'Archive group', exact: true }).click();
+  await page.getByRole('button', { name: 'Confirm archive', exact: true }).click();
+  await expect(page.locator('.group-archived-banner')).toBeVisible();
+  await discover.click();
+  await link.fill(originalUrl);
+  await continueButton.click();
+  await expect(page).toHaveURL(/\/groups$/);
+  await expect(focused).toBeHidden();
+  await page.getByRole('button', { name: 'Manual launchpad group', exact: true }).click();
+  await expect(focused.getByText('Manual launchpad group', { exact: true })).toBeVisible();
+  await expect(productLink).toHaveValue(originalUrl);
 });
 
 test('launchpad imports into the group proposal, keeps edits and falls back to manual entry', async ({ page }) => {
