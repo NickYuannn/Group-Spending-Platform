@@ -47,10 +47,16 @@ jobs:
       - run: npm run test:e2e
         env:
           DATABASE_URL: postgresql://test:test@localhost:5432/group_purchasing_test
+          VITE_ENABLE_LINK_AUTOFILL: 'true'
       - run: npm run test:e2e -- e2e/launchpad.e2e.ts
         env:
           DATABASE_URL: postgresql://test:test@localhost:5432/group_purchasing_test
           VITE_ENABLE_DISCOVERY: 'false'
+      - run: npm run test:e2e -- e2e/launchpad.e2e.ts
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/group_purchasing_test
+          VITE_ENABLE_DISCOVERY: 'false'
+          VITE_ENABLE_LINK_AUTOFILL: 'true'
       - run: npm run build
       - run: npm run test:discovery-build
       - run: python3 scripts/verify_workflow.py
