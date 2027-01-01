@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { checkoutModeWarning } from '../shared/checkout.js';
 import {
   canShowCheckoutPanel,
+  canShowPurchaseConfirmForm,
   checkoutModeLabel,
   settlementStatusLabel,
 } from './CheckoutAndSettlementPanel.js';
@@ -38,5 +39,14 @@ describe('CheckoutAndSettlementPanel helpers (#15)', () => {
     for (const status of ['DRAFT', 'NEGOTIATING', 'AWAITING_FUNDING', 'CANCELLED', 'EXPIRED']) {
       expect(canShowCheckoutPanel(status), status).toBe(false);
     }
+  });
+
+  it('blocks sandbox purchase confirmation when sandbox is disabled while keeping pilot confirmation', () => {
+    expect(canShowPurchaseConfirmForm({ mode: 'sandbox', status: 'READY_FOR_CHECKOUT' }, true, false, true)).toBe(true);
+    expect(canShowPurchaseConfirmForm({ mode: 'sandbox', status: 'READY_FOR_CHECKOUT' }, true, false, false)).toBe(false);
+    expect(canShowPurchaseConfirmForm({ mode: 'sandbox', status: 'CHECKOUT_OPENED' }, true, false, false)).toBe(false);
+    expect(canShowPurchaseConfirmForm({ mode: 'pilot', status: 'CHECKOUT_OPENED' }, true, false, false)).toBe(true);
+    expect(canShowPurchaseConfirmForm({ mode: 'pilot', status: 'CHECKOUT_OPENED' }, true, true, false)).toBe(false);
+    expect(canShowPurchaseConfirmForm({ mode: 'pilot', status: 'CHECKOUT_OPENED' }, false, false, false)).toBe(false);
   });
 });

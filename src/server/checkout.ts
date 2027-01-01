@@ -308,7 +308,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
       settledAt: toIso(proposal.settledAt),
       canOpenSandbox,
       canOpenPilot,
-      warning: checkoutModeWarning(mode, sandboxEnabled),
+      warning: checkoutModeWarning(isSimulated ? 'sandbox' : mode, sandboxEnabled),
       purchaseRecord: record && version.shares.some(share => share.userId === userId) ? mapPurchaseRecord(record) : null,
       purchaseSummary: record ? await loadPurchaseSummary(client, record.id, userId, null) : undefined,
       earlyPurchaseAck,

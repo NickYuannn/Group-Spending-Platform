@@ -772,6 +772,7 @@ export function Purchases({
           userId={userId}
           isParticipant={version.participantIds.includes(userId)}
           active={active}
+          hasFundingHistory={Boolean(detail.proposal.fundingVersionId)}
           onStatusChange={() => refresh(detail.proposal.id)}
         />
 

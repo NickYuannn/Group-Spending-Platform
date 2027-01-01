@@ -289,6 +289,16 @@ describe('funding eligibility, cancellation and expiry', () => {
       expect(cancelled.statusCode).toBe(200);
       expect(cancelled.json()).toMatchObject({ status: 'CANCELLED', availableCents: 0, pendingCents: 0 });
 
+      // Existing READY_FOR_CHECKOUT proposal (mode=null) must retain simulated warning labels when disabled.
+      const ready = await createApprovedProposal(9, [4000, 6000], 0);
+      expect((await app.inject({ method: 'POST', url: `${ready.base}/funding/start`, headers: ready.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `rd-st-${randomUUID()}` } })).statusCode).toBe(201);
+      expect((await app.inject({ method: 'POST', url: `${ready.base}/funding/contributions`, headers: ready.participants[1].headers, payload: { expectedVersion: 3, outcome: 'succeeded', idempotencyKey: `rd-dep-${randomUUID()}` } })).statusCode).toBe(201);
+      const readyCheckout = await disabledApp.inject({ method: 'GET', url: `${ready.base}/checkout`, headers: ready.buyer.headers });
+      expect(readyCheckout.statusCode).toBe(200);
+      expect(readyCheckout.json()).toMatchObject({ status: 'READY_FOR_CHECKOUT', mode: null, isSimulated: true, canOpenSandbox: false, canOpenPilot: false });
+      expect(readyCheckout.json().warning).toMatch(/Sandbox simulation/i);
+      expect(readyCheckout.json().warning).not.toMatch(/Real shopping pilot/i);
+
       // Existing succeeded deposits can still be refunded to completion when sandbox is disabled.
       const funded = await createApprovedProposal(8, [4000, 6000], 0);
       expect((await app.inject({ method: 'POST', url: `${funded.base}/funding/start`, headers: funded.buyer.headers, payload: { expectedVersion: 3, idempotencyKey: `fn-st-${randomUUID()}` } })).statusCode).toBe(201);

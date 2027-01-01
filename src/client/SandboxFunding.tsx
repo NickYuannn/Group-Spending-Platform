@@ -111,9 +111,17 @@ function formatEventType(eventType: string): string {
   }
 }
 
-export function shouldLoadSandboxFunding(proposalStatus: string, sandboxEnabled = true): boolean {
+export function shouldLoadSandboxFunding(
+  proposalStatus: string,
+  sandboxEnabled = true,
+  hasFundingHistory = true,
+): boolean {
   const purchaseRecorded = proposalStatus === 'PURCHASE_RECORDED' || proposalStatus === 'SETTLED';
-  return purchaseRecorded || isFundingLockedStatus(proposalStatus) || (sandboxEnabled && proposalStatus === 'APPROVED');
+  if (proposalStatus === 'APPROVED') return sandboxEnabled;
+  if (['CANCELLED', 'EXPIRED', 'REFUNDED'].includes(proposalStatus)) {
+    return hasFundingHistory;
+  }
+  return purchaseRecorded || isFundingLockedStatus(proposalStatus);
 }
 
 export function SandboxFunding({
@@ -125,6 +133,7 @@ export function SandboxFunding({
   isParticipant,
   active,
   sandboxEnabled = import.meta.env.VITE_ENABLE_SANDBOX === 'true',
+  hasFundingHistory = true,
   onStatusChange,
 }: {
   proposalId: string;
@@ -135,10 +144,11 @@ export function SandboxFunding({
   isParticipant: boolean;
   active: boolean;
   sandboxEnabled?: boolean;
+  hasFundingHistory?: boolean;
   onStatusChange?: () => Promise<void> | void;
 }) {
   const purchaseRecorded = proposalStatus === 'PURCHASE_RECORDED' || proposalStatus === 'SETTLED';
-  const shouldLoad = shouldLoadSandboxFunding(proposalStatus, sandboxEnabled);
+  const shouldLoad = shouldLoadSandboxFunding(proposalStatus, sandboxEnabled, hasFundingHistory);
   const [summary, setSummary] = useState<FundingSummary | null>(null);
   const [loading, setLoading] = useState(shouldLoad);
   const [busy, setBusy] = useState(false);

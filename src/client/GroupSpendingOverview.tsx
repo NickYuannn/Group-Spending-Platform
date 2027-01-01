@@ -61,7 +61,7 @@ export function GroupSpendingOverview({
   useRevalidate(active, () => load(groupId, mode, period).catch(() => {}));
 
   const visible = data && data.groupId === groupId ? data : null;
-  const sandbox = mode === 'sandbox';
+  const sandbox = sandboxEnabled && mode === 'sandbox';
 
   return (
     <section className="group-spending-panel net-balances-panel space-y-4" aria-labelledby="group-spending-heading">

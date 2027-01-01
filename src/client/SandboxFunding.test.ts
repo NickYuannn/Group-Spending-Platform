@@ -108,7 +108,11 @@ describe('SandboxFunding UI helpers', () => {
     expect(shouldLoadSandboxFunding('APPROVED', true)).toBe(true);
     expect(shouldLoadSandboxFunding('APPROVED', false)).toBe(false);
     for (const status of ['AWAITING_FUNDING', 'READY_FOR_CHECKOUT', 'REFUND_PENDING', 'CANCELLED', 'EXPIRED', 'REFUNDED', 'PURCHASE_RECORDED', 'SETTLED']) {
-      expect(shouldLoadSandboxFunding(status, false), status).toBe(true);
+      expect(shouldLoadSandboxFunding(status, false, true), status).toBe(true);
+    }
+    for (const status of ['CANCELLED', 'EXPIRED', 'REFUNDED']) {
+      expect(shouldLoadSandboxFunding(status, false, false), status).toBe(false);
+      expect(shouldLoadSandboxFunding(status, true, false), status).toBe(false);
     }
     for (const status of ['DRAFT', 'NEGOTIATING']) {
       expect(shouldLoadSandboxFunding(status, true), status).toBe(false);
