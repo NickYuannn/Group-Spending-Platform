@@ -147,12 +147,35 @@ test('Discover continues into a manual draft with an optional editable link', as
   await link.fill(originalUrl);
   await continueButton.click();
   const unavailableGroupPath = new URL(noLinkResponse.url()).pathname.replace(/\/proposals$/, '');
-  await page.route(url => url.pathname === unavailableGroupPath, route => route.fulfill({ status: 503 }));
+  const isUnavailableGroup = (url: URL) => url.pathname === unavailableGroupPath;
+  await page.route(isUnavailableGroup, route => route.fulfill({ status: 503 }));
   await page.getByRole('button', { name: 'Manual launchpad group', exact: true }).click();
-  await expect(page.getByRole('alert').filter({ hasText: 'Could not load this group.' })).toBeVisible();
+  const groupError = page.getByRole('alert').filter({ hasText: 'Could not load this group.' });
+  await expect(groupError).toBeVisible();
+
+  await page.unroute(isUnavailableGroup);
+  const earlierGroup = Promise.withResolvers<void>();
+  const newGroup = Promise.withResolvers<void>();
+  await page.route(isUnavailableGroup, async route => {
+    await earlierGroup.promise;
+    await route.continue();
+  });
+  await page.route('**/api/groups', async route => {
+    if (route.request().method() === 'POST') await newGroup.promise;
+    await route.continue();
+  });
+  const retried = page.waitForRequest(request => isUnavailableGroup(new URL(request.url())));
+  await groupError.getByRole('button', { name: 'Try again' }).click();
+  await retried;
   await page.getByRole('button', { name: 'New group', exact: true }).click();
   await page.getByLabel('Group name').fill('New destination group');
+  const creatingGroup = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === '/api/groups');
   await page.getByRole('button', { name: 'Create group' }).click();
+  await creatingGroup;
+  earlierGroup.resolve();
+  await expect(page.getByRole('heading', { name: 'Members (1)', exact: true })).toBeVisible();
+  await expect(focused).toBeHidden();
+  newGroup.resolve();
   await expect(focused.getByText('New destination group', { exact: true })).toBeVisible();
   await expect(productLink).toHaveValue(originalUrl);
 });

@@ -182,6 +182,8 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
   const [socialRevision, setSocialRevision] = useState(0);
   const [clearPersonNonce, setClearPersonNonce] = useState(0);
   const [socialBusy, setSocialBusy] = useState(false);
+  const [joiningGroupFromPeople, setJoiningGroupFromPeople] = useState(false);
+  const groupSetupBusy = busy || joiningGroupFromPeople;
   const proposalsSectionRef = useRef<HTMLDivElement>(null);
   const latest = useRef(createLatestOnly());
   const latestGroups = useRef(createLatestOnly());
@@ -335,12 +337,12 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
   }, [discoverProposal, groups, historyTarget, select, tab, userId]);
 
   useEffect(() => {
-    if (tab !== 'groups' || !selected || selected.archivedAt || !members.length || pendingOffer?.groupId !== selected.id) return;
+    if (groupSetupBusy || tab !== 'groups' || !selected || selected.archivedAt || !members.length || pendingOffer?.groupId !== selected.id) return;
     setDiscoverDraft(pendingOffer);
     setPendingOffer(null);
     setNotice('');
     openDiscoverProposal({ groupId: selected.id, id: pendingOffer.nonce, draft: true }, true);
-  }, [members.length, openDiscoverProposal, pendingOffer, selected, tab]);
+  }, [groupSetupBusy, members.length, openDiscoverProposal, pendingOffer, selected, tab]);
 
   useEffect(() => {
     const previous = previousDiscoverProposal.current;
@@ -386,7 +388,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
     }
   }
 
-  useRevalidate(true, reloadGroups, busy);
+  useRevalidate(true, reloadGroups, groupSetupBusy);
   useRevalidate(tab !== 'people', async () => { await refreshBadge().catch(() => {}); });
 
   function dismissInvite() {
@@ -561,14 +563,19 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
   }
 
   const handleJoinedFromSocial = useCallback(async (groupId: string, groupName: string) => {
-    navigate('groups');
-    setError('');
-    setNotice(`Joined ${groupName}.`);
-    const loaded = await listGroups();
-    const target = loaded.find(group => group.id === groupId);
-    if (target) {
-      bindPendingOffer(pendingOffer?.nonce, target.id);
-      await select(target, false);
+    setJoiningGroupFromPeople(true);
+    try {
+      setError('');
+      setNotice(`Joined ${groupName}.`);
+      const loaded = await listGroups();
+      const target = loaded.find(group => group.id === groupId);
+      if (target) {
+        bindPendingOffer(pendingOffer?.nonce, target.id);
+        await select(target, false);
+      }
+      navigate('groups');
+    } finally {
+      setJoiningGroupFromPeople(false);
     }
   }, [bindPendingOffer, listGroups, navigate, pendingOffer?.nonce, select]);
 
