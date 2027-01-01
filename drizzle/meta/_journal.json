@@ -260,6 +260,13 @@
       "when": 1798823284596,
       "tag": "0036_password_reset_tokens",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1798826011210,
+      "tag": "0037_optional_purchase_merchant_url",
+      "breakpoints": true
     }
   ]
 }

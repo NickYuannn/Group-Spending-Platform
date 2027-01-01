@@ -593,7 +593,7 @@ export const purchaseRecord = pgTable('purchase_record', {
   approvedTotalCents: integer('approvedTotalCents').notNull(),
   finalTotalCents: integer('finalTotalCents').notNull(),
   currency: text('currency').notNull().default('USD'),
-  merchantUrl: text('merchantUrl').notNull(),
+  merchantUrl: text('merchantUrl'),
   receiptReference: text('receiptReference').notNull(),
   merchant: text('merchant'),
   purchasedOn: date('purchasedOn'),

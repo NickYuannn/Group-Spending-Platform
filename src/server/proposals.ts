@@ -659,7 +659,7 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
         [proposal.id, proposal.currentVersion],
       );
       const row = current.rows[0];
-      if (!row.productUrl || row.totalCents === null) { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Product link and total required for submission' }); }
+      if (row.totalCents === null) { await client.query('ROLLBACK'); return reply.code(400).send({ error: 'Total required for submission' }); }
       const reviewedBooking = row.provenanceKind === 'manual' && row.sourceName === bookingOfferSourceName;
       if ((reviewedBooking || discovery.links.isBooking(row.productUrl)) && (!reviewedBooking || row.priceCents !== row.totalCents)) {
         await client.query('ROLLBACK');

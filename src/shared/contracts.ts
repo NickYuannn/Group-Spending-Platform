@@ -20,7 +20,10 @@ export const acceptInviteSchema = z.object({ token: z.string().regex(/^[A-Za-z0-
 export const idParamsSchema = z.object({ id: z.uuid() });
 export const inviteParamsSchema = idParamsSchema.extend({ inviteId: z.uuid() });
 const cents = centsSchema;
-const productUrl = z.url().max(2048).refine(value => ['http:', 'https:'].includes(new URL(value).protocol), 'Expected an HTTP(S) link');
+const productUrl = z.url().max(2048).refine(value => {
+  const parsed = URL.parse(value);
+  return parsed !== null && (parsed.protocol === 'http:' || parsed.protocol === 'https:');
+}, 'Expected an HTTP(S) link');
 const proposalContentSchema = z.object({
   item: z.string().trim().min(1).max(200),
   budgetCents: cents,
@@ -208,7 +211,7 @@ export const pinOrderSchema = z.object({
 export type PinOrderRequest = z.infer<typeof pinOrderSchema>;
 export const reviseProposalSchema = editProposalSchema.safeExtend({ buyerId: z.string().min(1), allocation: allocationSchema }).strict().superRefine((value, context) => {
   if (!value.participantIds.includes(value.buyerId)) context.addIssue({ code: 'custom', message: 'Buyer must be a participant', path: ['buyerId'] });
-  if (value.productUrl === null || value.totalCents === null) context.addIssue({ code: 'custom', message: 'Product and total required' });
+  if (value.totalCents === null) context.addIssue({ code: 'custom', message: 'Total required' });
 });
 export const decisionSchema = z.discriminatedUnion('type', [
   z.object({ expectedVersion: z.number().int().min(1), type: z.literal('counteroffer'), amountCents: cents }).strict(),
