@@ -134,10 +134,10 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
     setInviteOpen(false);
   }, []);
 
-  function follow(event: MouseEvent<HTMLAnchorElement>, page: Tab) {
+  function follow(event: MouseEvent<HTMLAnchorElement>, page: Tab, openPage = navigate) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
     event.preventDefault();
-    navigate(page);
+    openPage(page);
     activeMain.current?.focus({ preventScroll: true });
   }
 
@@ -661,6 +661,11 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
   const showingGroupProposal = visibleGroupList?.showingProposal === true;
   const groupDashboardActive = tab === 'groups' && !showingGroupProposal;
 
+  function openGroupDashboard() {
+    if (showingGroupProposal) setGroupVisit(visit => visit + 1);
+    navigate('groups');
+  }
+
   async function handleGroupDeleted(groupId: string, groupName: string) {
     if (selectedId.current === groupId) {
       latest.current.invalidate();
@@ -773,7 +778,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
             <div className="rail-actions">
               <button type="button" className="rail-button" aria-label="New group" aria-haspopup="dialog"
                 popoverTarget="create-group-menu" onClick={() => setCreateError('')}>+ New group</button>
-              <a className="rail-link" href="/groups" onClick={event => follow(event, 'groups')}>All groups <span aria-hidden="true">→</span></a>
+              <a className="rail-link" href="/groups" onClick={event => follow(event, 'groups', openGroupDashboard)}>All groups <span aria-hidden="true">→</span></a>
             </div>
             <div
               id="create-group-menu"
@@ -891,7 +896,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
               <section className="launchpad-planned" aria-labelledby="launchpad-planned-heading">
                 <div className="launchpad-planned-head">
                   <h3 id="launchpad-planned-heading">Planned for {selected.name}</h3>
-                  <button type="button" className="text-button" onClick={() => navigate('groups')}>View all</button>
+                  <button type="button" className="text-button" onClick={openGroupDashboard}>View all</button>
                 </div>
                 {groupActivityError ? (
                   <p className="error-text" role="alert">
@@ -950,7 +955,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
               <span>{proposalGroup.name}</span>
               <button type="button" className="text-button" onClick={() => {
                 if (selectedId.current !== proposalGroup.id) void select(proposalGroup, false);
-                navigate('groups');
+                openGroupDashboard();
               }}>Open group</button>
             </div>}
           </div>
@@ -1118,7 +1123,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
         onSelectRecent={setSelectedOffer}
         onClearSelection={() => setSelectedOffer(null)}
         onProposeOffer={handleSendOffer}
-        onOpenGroup={() => navigate('groups')}
+        onOpenGroup={openGroupDashboard}
         onRetry={() => visibleGroupList ? setListRetry(nonce => nonce + 1) : void reloadGroups()}
       />
     )}

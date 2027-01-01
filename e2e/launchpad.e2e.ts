@@ -117,7 +117,14 @@ test('Discover continues into a manual draft with an optional editable link', as
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   await focused.getByRole('button', { name: 'Open group' }).click();
   await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Linked draft', exact: true })).toBeVisible();
+  const groupProposal = page.getByRole('button', { name: 'Linked draft', exact: true });
+  await groupProposal.click();
+  await expect(page.getByRole('heading', { name: 'Linked draft', exact: true })).toBeFocused();
+  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeHidden();
+  await discover.click();
+  await page.getByRole('button', { name: 'View all', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
+  await expect(groupProposal).toBeVisible();
 
   const groupResponse = page.waitForResponse(response => response.request().method() === 'POST' && /\/api\/groups$/.test(response.url()));
   await page.getByRole('button', { name: 'New group', exact: true }).click();
