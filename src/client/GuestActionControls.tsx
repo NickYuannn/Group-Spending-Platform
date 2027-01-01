@@ -202,6 +202,16 @@ export function GuestActionControls({
         setError('Enter a valid dollar amount.');
         return;
       }
+      if (view.totalCents !== null) {
+        const ownShare = view.yourParticipant.amountCents ?? 0;
+        const maxAllowed = view.unallocatedCents !== null
+          ? Math.max(0, ownShare + view.unallocatedCents)
+          : view.totalCents;
+        if (amountCents > maxAllowed) {
+          setError(`Counteroffer cannot exceed $${formatDollars(maxAllowed)} with the other current shares.`);
+          return;
+        }
+      }
       const ok = await postAction(
         actionsRoot + '/respond',
         { expectedVersion: view.currentVersion, type: 'counteroffer', amountCents },

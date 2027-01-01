@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { allocate, allocateNegotiation, allocatePartial, MAX_CENTS, unallocatedCents } from './allocation.js';
+import { allocate, allocateNegotiation, allocatePartial, MAX_CENTS, maxCounterofferCents, unallocatedCents } from './allocation.js';
 import { createProposalSchema, editDraftProposalSchema, editProposalSchema, proposalDraftSchema, reviseProposalSchema } from './contracts.js';
 
 describe('integer-cent allocation', () => {
@@ -202,5 +202,32 @@ describe('createProposalSchema group guest selection', () => {
       ...base, expectedVersion: 1, totalCents: null,
       guestParticipantShares: [{ participantId: 'tp-guest-1', amountCents: 0 }],
     }).success).toBe(false);
+  });
+});
+
+describe('maxCounterofferCents', () => {
+  it('caps a participant at totalCents minus the sum of all other current shares', () => {
+    const fourWay = [
+      { participantId: 'p1', amountCents: 2500 },
+      { participantId: 'p2', amountCents: 2500 },
+      { participantId: 'p3', amountCents: 2500 },
+      { participantId: 'p4', amountCents: 2500 },
+    ];
+    expect(maxCounterofferCents(10000, fourWay, 'p2')).toBe(2500);
+
+    const partial = [
+      { participantId: 'p1', amountCents: 2000 },
+      { participantId: 'p2', amountCents: 2500 },
+      { participantId: 'p3', amountCents: 2500 },
+      { participantId: 'p4', amountCents: 2000 },
+    ];
+    expect(maxCounterofferCents(10000, partial, 'p2')).toBe(3500);
+
+    const overallocated = [
+      { participantId: 'p1', amountCents: 6000 },
+      { participantId: 'p2', amountCents: 2000 },
+      { participantId: 'p3', amountCents: 5000 },
+    ];
+    expect(maxCounterofferCents(10000, overallocated, 'p2')).toBe(0);
   });
 });

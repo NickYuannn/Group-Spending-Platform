@@ -808,7 +808,24 @@ export function Purchases({
               </div>
 
               {detail.proposal.status !== 'DRAFT' && version.participantIds.includes(userId) && (
-                <form onSubmit={event => { event.preventDefault(); const form = new FormData(event.currentTarget); try { void mutate('respond', { type: 'counteroffer', amountCents: cents(form.get('counter')) }); } catch (e) { setError(e instanceof Error ? e.message : 'Invalid amount.'); } }} className="inline-form">
+                <form onSubmit={event => {
+                  event.preventDefault();
+                  const form = new FormData(event.currentTarget);
+                  try {
+                    const amountCents = cents(form.get('counter'));
+                    if (amountCents === null) { setError('Enter a valid dollar amount.'); return; }
+                    if (version.totalCents !== null) {
+                      const maxAllowed = currentShare !== undefined && version.unallocatedCents != null
+                        ? Math.max(0, currentShare + version.unallocatedCents)
+                        : version.totalCents;
+                      if (amountCents > maxAllowed) {
+                        setError(`Counteroffer cannot exceed $${dollars(maxAllowed)} with the other current shares.`);
+                        return;
+                      }
+                    }
+                    void mutate('respond', { type: 'counteroffer', amountCents });
+                  } catch (e) { setError(e instanceof Error ? e.message : 'Invalid amount.'); }
+                }} className="inline-form">
                   <label className="counter-label">Counteroffer ($)<input name="counter" inputMode="decimal" required placeholder="15.00" /></label>
                   <button className="ink-button-small" disabled={busy}>Offer my share</button>
                 </form>

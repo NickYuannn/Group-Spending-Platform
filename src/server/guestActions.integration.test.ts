@@ -105,6 +105,12 @@ describe('guest negotiation, approval, claim and external payment reporting (#93
     const assigned = (await request('GET', guestUrl, guest)).json();
     const amountCents = assigned.yourParticipant.amountCents;
     expect([5000, 5001]).toContain(amountCents);
+    const overGuestCounter = await request('POST', guestUrl + '/respond', guest, { expectedVersion: 5, type: 'counteroffer', amountCents: amountCents + 1 });
+    expect(overGuestCounter.statusCode).toBe(400);
+    expect(JSON.parse(overGuestCounter.body)).toEqual({
+      error: `Counteroffer cannot exceed $${(amountCents / 100).toFixed(2)} with the other current shares.`,
+    });
+    expect((await request('POST', guestUrl + '/respond', guest, { expectedVersion: 5, type: 'counteroffer', amountCents })).statusCode).toBe(200);
     expect((await request('POST', guestUrl + '/respond', guest, { expectedVersion: 5, type: 'counteroffer', amountCents: 4000 })).statusCode).toBe(200);
     const secondSlot = await request('POST', url + '/guests', owner.cookie, { groupGuestMemberId: secondGuestId });
     expect(secondSlot.statusCode, secondSlot.body).toBe(201);

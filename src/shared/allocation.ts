@@ -84,3 +84,19 @@ export function allocateNegotiation(
   }
   return { shares: ordered, unallocatedCents: remaining };
 }
+
+/**
+ * Maximum counteroffer a participant may submit without pushing the sum of
+ * their counteroffer and all other current shares past totalCents.
+ */
+export function maxCounterofferCents(
+  totalCents: number,
+  shares: readonly { participantId: string; amountCents: number }[],
+  actorParticipantId: string,
+): number {
+  const othersCents = shares
+    .filter(share => share.participantId !== actorParticipantId)
+    .reduce((sum, share) => sum + share.amountCents, 0);
+  if (!Number.isSafeInteger(othersCents)) return 0;
+  return Math.max(0, totalCents - othersCents);
+}
