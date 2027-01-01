@@ -584,17 +584,23 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       await client.query('BEGIN');
       const groupLock = await lockProposalInGroup(client, params.data.id);
       if (!groupLock) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
+      // Lock proposal alone before looking up its current version so concurrent version bumps
+      // do not cause EvalPlanQual INNER JOIN misses (404 instead of 409).
       const result = await client.query(
-        'SELECT p.id, p."groupId", p.status, p."currentVersion", v.id AS "versionId" FROM "proposal" p JOIN "proposal_version" v ON v."proposalId" = p.id AND v.version = p."currentVersion" WHERE p.id = $1 FOR UPDATE OF p',
+        'SELECT id, "groupId", status, "currentVersion" FROM "proposal" WHERE id = $1 FOR UPDATE',
         [params.data.id],
       );
       if (!result.rowCount || !await members(client, result.rows[0].groupId, [userId])) { await client.query('ROLLBACK'); return reply.code(404).send({ error: 'Not found' }); }
       if (groupLock.lockedGroup.archivedAt !== null) { await client.query('ROLLBACK'); return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR }); }
       const proposal = result.rows[0];
       if (proposal.status !== 'DRAFT' || proposal.currentVersion !== input.data.expectedVersion) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Proposal changed or is not a draft' }); }
+      const versionRes = await client.query<{ id: string }>(
+        'SELECT id FROM "proposal_version" WHERE "proposalId" = $1 AND version = $2',
+        [proposal.id, proposal.currentVersion],
+      );
       const existingGuestsRes = await client.query<{ participantId: string }>(
         'SELECT "participantId" FROM "proposal_participant" WHERE "versionId" = $1 AND "userId" IS NULL ORDER BY "participantId" COLLATE "C"',
-        [proposal.versionId],
+        [versionRes.rows[0].id],
       );
       const existingGuestIds = existingGuestsRes.rows.map(row => row.participantId);
       if (existingGuestIds.length > 0) {
