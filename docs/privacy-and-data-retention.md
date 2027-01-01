@@ -1,6 +1,6 @@
 # Account Deletion & Personal Data Retention Policy
 
-This document specifies how **Buy Together** handles personal data export, account deletion, anonymization, and retention of shared financial records for issue `#82`.
+This document specifies how **Pools** handles personal data export, account deletion, anonymization, and retention of shared financial records for issue `#82`.
 
 ## Guiding Principles
 
