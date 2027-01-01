@@ -145,9 +145,9 @@ const TAX_PERCENT_REGEX = /^\d{1,3}(?:\.\d{1,3})?$/;
 
 /** Parses a tax percentage (0–100, up to 3 decimals) into integer thousandths of a percent (0..100000). */
 export function parseTaxRateThousandths(raw: string): number | null {
+  if (!raw.trim()) return null;
   const trimmed = raw.trim().replace(/%$/, '').trim();
-  if (!trimmed) return null;
-  if (!TAX_PERCENT_REGEX.test(trimmed)) {
+  if (!trimmed || !TAX_PERCENT_REGEX.test(trimmed)) {
     throw new Error('Enter a valid tax percentage (0–100, up to 3 decimal places).');
   }
   const [whole, frac = ''] = trimmed.split('.');
@@ -179,6 +179,7 @@ export function computeEstimatedTotalCents(
   shippingInput: string,
   taxInput: string,
   taxUnit: TaxUnit = 'amount',
+  taxShipping = true,
 ): CostBreakdownResult {
   const hasAnyPart = [priceInput, shippingInput, taxInput].some(raw => raw.trim() !== '');
   if (!hasAnyPart) {
@@ -238,7 +239,7 @@ export function computeEstimatedTotalCents(
         error: `Tax: ${reason}`,
       };
     }
-    if (priceCents === null && shippingCents === null) {
+    if (priceCents === null && (!taxShipping || shippingCents === null)) {
       return {
         totalCents: null,
         priceCents: null,
@@ -246,10 +247,12 @@ export function computeEstimatedTotalCents(
         taxCents: null,
         hasAnyPart: true,
         valid: false,
-        error: 'Tax: Enter an item price or shipping amount before applying a tax percentage.',
+        error: taxShipping
+          ? 'Tax: Enter an item price or shipping amount before applying a tax percentage.'
+          : 'Tax: Enter an item price before applying a tax percentage.',
       };
     }
-    const baseCents = (priceCents ?? 0) + (shippingCents ?? 0);
+    const baseCents = (priceCents ?? 0) + (taxShipping ? (shippingCents ?? 0) : 0);
     if (!Number.isSafeInteger(baseCents) || baseCents > MAX_CENTS) {
       return {
         totalCents: null,
@@ -704,6 +707,7 @@ export function ProposalForm({
   const [shippingText, setShippingText] = useState(() => (sourceOffer?.shipping.status === 'known' ? dollars(sourceOffer.shipping.cents) : ''));
   const [taxText, setTaxText] = useState(() => (sourceOffer?.tax.status === 'known' ? dollars(sourceOffer.tax.cents) : ''));
   const [taxUnit, setTaxUnit] = useState<TaxUnit>('amount');
+  const [taxShipping, setTaxShipping] = useState(true);
   const [budgetText, setBudgetText] = useState(() => {
     if (initial) return dollars(initial.budgetCents);
     const known = initialOffer ? knownOfferSubtotalCents(initialOffer.preview).allInCents : null;
@@ -787,7 +791,7 @@ export function ProposalForm({
 
   const activeMembers = members.filter(member => participants.includes(member.id));
   const activeParticipants = allSelectableMembers.filter(member => participants.includes(member.id));
-  const breakdown = computeEstimatedTotalCents(itemPriceText, shippingText, taxText, taxUnit);
+  const breakdown = computeEstimatedTotalCents(itemPriceText, shippingText, taxText, taxUnit, taxShipping);
   const parsedTotalCents = tryParseCents(totalText);
   const urlError = validateProductUrl(urlText, false);
   let budgetError: string | null = null;
@@ -870,9 +874,11 @@ export function ProposalForm({
 
   function changeTaxUnit(nextUnit: TaxUnit) {
     if (nextUnit === taxUnit) return;
+    formEdits.current.add('tax');
+    delete sourceValues.current.tax;
     let nextTax = '';
     if (nextUnit === 'percent') {
-      const baseCents = (breakdown.priceCents ?? 0) + (breakdown.shippingCents ?? 0);
+      const baseCents = (breakdown.priceCents ?? 0) + (taxShipping ? (breakdown.shippingCents ?? 0) : 0);
       if (breakdown.valid && breakdown.taxCents !== null && baseCents > 0) {
         nextTax = formatTaxRateFromCents(baseCents, breakdown.taxCents);
       }
@@ -880,10 +886,17 @@ export function ProposalForm({
       nextTax = dollars(breakdown.taxCents);
     }
     setTaxUnit(nextUnit);
-    handleBreakdownChange('tax', nextTax, nextUnit);
+    handleBreakdownChange('tax', nextTax, nextUnit, taxShipping);
   }
 
-  function handleBreakdownChange(field: 'price' | 'shipping' | 'tax', nextValue: string, nextTaxUnit: TaxUnit = taxUnit) {
+  function handleTaxShippingChange(nextTaxShipping: boolean) {
+    formEdits.current.add('tax');
+    delete sourceValues.current.tax;
+    setTaxShipping(nextTaxShipping);
+    handleBreakdownChange('tax', taxText, taxUnit, nextTaxShipping);
+  }
+
+  function handleBreakdownChange(field: 'price' | 'shipping' | 'tax', nextValue: string, nextTaxUnit: TaxUnit = taxUnit, nextTaxShipping: boolean = taxShipping) {
     setBookingConfirmed(false);
     const nextPrice = field === 'price' ? nextValue : itemPriceText;
     const nextShipping = field === 'shipping' ? nextValue : shippingText;
@@ -892,7 +905,7 @@ export function ProposalForm({
     setShippingText(nextShipping);
     setTaxText(nextTax);
     setSplitError('');
-    const nextBreakdown = computeEstimatedTotalCents(nextPrice, nextShipping, nextTax, nextTaxUnit);
+    const nextBreakdown = computeEstimatedTotalCents(nextPrice, nextShipping, nextTax, nextTaxUnit, nextTaxShipping);
     const missingImportedCost = imported && [nextPrice, nextShipping, nextTax].some(value => !value.trim());
     if (importBusy || booking || missingImportedCost) {
       if (totalIsDerived.current) handleTotalChange('');
@@ -1371,12 +1384,26 @@ export function ProposalForm({
                 value={taxText}
                 onChange={event => handleBreakdownChange('tax', event.target.value)}
                 placeholder={taxUnit === 'percent' ? '8.25' : '0.00'}
+                aria-invalid={breakdown.hasAnyPart && !breakdown.valid && breakdown.error?.startsWith('Tax:') ? true : undefined}
               />
-              {taxUnit === 'percent' && breakdown.valid && breakdown.taxCents !== null && (
-                <span className="prompt-muted proposal-tax-computed">= ${dollars(breakdown.taxCents)}</span>
-              )}
             </div>
           </div>
+
+          {taxUnit === 'percent' && (
+            <div className="proposal-tax-options">
+              <label className="proposal-tax-shipping-toggle">
+                <input
+                  type="checkbox"
+                  checked={taxShipping}
+                  onChange={event => handleTaxShippingChange(event.target.checked)}
+                />
+                <span>Include shipping in tax</span>
+              </label>
+              {breakdown.valid && breakdown.taxCents !== null && (
+                <span className="prompt-muted proposal-tax-computed">= ${dollars(breakdown.taxCents)} tax</span>
+              )}
+            </div>
+          )}
 
           <div className="proposal-row-totals">
             <label className="proposal-field">

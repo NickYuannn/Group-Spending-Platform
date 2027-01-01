@@ -373,8 +373,11 @@ describe('percentage tax helpers', () => {
     expect(parseTaxRateThousandths('')).toBeNull();
     expect(parseTaxRateThousandths('8.875')).toBe(8875);
     expect(parseTaxRateThousandths('8.25%')).toBe(8250);
+    expect(parseTaxRateThousandths('8.25 %')).toBe(8250);
     expect(parseTaxRateThousandths('0')).toBe(0);
     expect(parseTaxRateThousandths('100')).toBe(100_000);
+    expect(() => parseTaxRateThousandths('%')).toThrow();
+    expect(() => parseTaxRateThousandths('8.25%%')).toThrow();
     expect(() => parseTaxRateThousandths('-1')).toThrow();
     expect(() => parseTaxRateThousandths('100.001')).toThrow();
     expect(() => parseTaxRateThousandths('8.1234')).toThrow();
@@ -392,8 +395,13 @@ describe('percentage tax helpers', () => {
   });
 
   it('computes estimated totals with percentage tax and flags missing base amounts', () => {
-    const withShipping = computeEstimatedTotalCents('100.00', '10.00', '8.25', 'percent');
+    const withShipping = computeEstimatedTotalCents('100.00', '10.00', '8.25', 'percent', true);
     expect(withShipping).toMatchObject({ valid: true, priceCents: 10000, shippingCents: 1000, taxCents: 908, totalCents: 11908 });
+    const withoutShipping = computeEstimatedTotalCents('100.00', '10.00', '8.25', 'percent', false);
+    expect(withoutShipping).toMatchObject({ valid: true, priceCents: 10000, shippingCents: 1000, taxCents: 825, totalCents: 11825 });
+    const shippingOnlyUntaxed = computeEstimatedTotalCents('', '10.00', '8.25', 'percent', false);
+    expect(shippingOnlyUntaxed.valid).toBe(false);
+    expect(shippingOnlyUntaxed.error).toMatch(/item price/i);
     const noBase = computeEstimatedTotalCents('', '', '8.25', 'percent');
     expect(noBase.valid).toBe(false);
     expect(noBase.error).toMatch(/item price or shipping/i);
