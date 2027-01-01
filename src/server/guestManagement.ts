@@ -310,6 +310,7 @@ export function registerGuestManagement(
       const guestsRes = await client.query<{
         participantId: string;
         userId: string | null;
+        groupGuestMemberId: string | null;
         displayName: string;
         status: string;
         createdAt: Date | string;
@@ -338,7 +339,7 @@ export function registerGuestManagement(
         currentDecisionType: string | null;
       }>(
         `SELECT tp.id AS "participantId",
-                tp."userId",
+                tp."userId", tp."groupGuestMemberId",
                 tp."displayName",
                 tp.status,
                 tp."createdAt",
@@ -536,6 +537,15 @@ export function registerGuestManagement(
         [params.data.id],
       );
 
+      const groupGuests = await client.query<{ id: string; displayName: string }>(
+        `SELECT gm.id, gm."displayName" FROM group_guest_member gm
+         JOIN proposal p ON p.id = $1 AND p."groupId" = gm."groupId"
+         WHERE gm.status = 'active' AND gm.username IS NOT NULL
+           AND p."createdAt" >= COALESCE(gm."approvedAt", gm."createdAt")
+           AND NOT EXISTS (SELECT 1 FROM transaction_participant tp WHERE tp."subjectType" = 'proposal'
+             AND tp."subjectId" = p.id AND tp."groupGuestMemberId" = gm.id)
+         ORDER BY gm."displayName", gm.id`, [params.data.id],
+      );
       await client.query('COMMIT');
 
       const isLocked = isProposalLockedStatus(authz.status);
@@ -547,6 +557,7 @@ export function registerGuestManagement(
           isLocked,
         },
         canInvite: !authz.groupArchived && isProposalOpenForGuestInvites(authz.status),
+        groupGuests: groupGuests.rows,
         groupArchived: authz.groupArchived,
         canManage: !isLocked,
         organizerActionNotice:
@@ -569,6 +580,7 @@ export function registerGuestManagement(
             participantId: r.participantId,
             displayName: r.displayName,
             status: r.status,
+            usesGroupAccount: r.groupGuestMemberId !== null,
             createdAt: toIso(r.createdAt),
             updatedAt: toIso(r.updatedAt),
             isConverted: r.status === 'converted',

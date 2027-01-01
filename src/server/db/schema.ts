@@ -156,6 +156,10 @@ export const groupGuestMember = pgTable('group_guest_member', {
   groupId: text('groupId').notNull().references(() => group.id, { onDelete: 'cascade' }),
   inviteId: text('inviteId').notNull().references(() => privateGroupInvite.id),
   displayName: text('displayName').notNull(),
+  username: text('username'),
+  passwordHash: text('passwordHash'),
+  recoveryKeyHash: text('recoveryKeyHash'),
+  convertedToUserId: text('convertedToUserId').references(() => user.id),
   status: text('status').notNull(),
   sessionTokenHash: text('sessionTokenHash').notNull().unique(),
   sessionExpiresAt: timestamp('sessionExpiresAt', { withTimezone: true }).notNull(),
@@ -167,9 +171,36 @@ export const groupGuestMember = pgTable('group_guest_member', {
 }, table => [
   index('group_guest_member_group_idx').on(table.groupId),
   index('group_guest_member_invite_idx').on(table.inviteId),
+  uniqueIndex('group_guest_member_group_username_uidx').on(table.groupId, table.username),
+  uniqueIndex('group_guest_member_group_conversion_uidx').on(table.groupId, table.convertedToUserId),
+  check('group_guest_member_conversion_revoked_chk', sql`${table.convertedToUserId} IS NULL OR (${table.status} = 'removed' AND ${table.sessionRevokedAt} IS NOT NULL)`),
+  check('group_guest_member_credentials_chk', sql`
+    (${table.username} IS NULL AND ${table.passwordHash} IS NULL AND ${table.recoveryKeyHash} IS NULL)
+    OR (${table.username} IS NOT NULL AND ${table.username} ~ '^[a-z0-9][a-z0-9_.-]{2,31}$'
+        AND ((${table.convertedToUserId} IS NULL AND ${table.passwordHash} IS NOT NULL AND ${table.recoveryKeyHash} IS NOT NULL)
+          OR (${table.convertedToUserId} IS NOT NULL AND ${table.passwordHash} IS NULL AND ${table.recoveryKeyHash} IS NULL)))
+  `),
   check('group_guest_member_name_chk', sql`char_length(btrim(${table.displayName})) > 0`),
   check('group_guest_member_status_chk', sql`${table.status} IN ('pending_approval', 'active', 'rejected', 'removed')`),
   check('group_guest_member_session_expiry_chk', sql`${table.sessionExpiresAt} > ${table.createdAt}`),
+]);
+
+export const privateGroupAccountRequest = pgTable('private_group_account_request', {
+  id: text('id').primaryKey(),
+  groupId: text('groupId').notNull().references(() => group.id, { onDelete: 'cascade' }),
+  inviteId: text('inviteId').notNull().references(() => privateGroupInvite.id, { onDelete: 'cascade' }),
+  userId: text('userId').notNull().references(() => user.id, { onDelete: 'cascade' }),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  uniqueIndex('private_group_account_request_group_user_uidx').on(table.groupId, table.userId),
+]);
+
+export const groupGuestThrottle = pgTable('group_guest_throttle', {
+  key: text('key').primaryKey(),
+  attempts: integer('attempts').notNull(),
+  expiresAt: timestamp('expiresAt', { withTimezone: true }).notNull(),
+}, table => [
+  index('group_guest_throttle_expiry_idx').on(table.expiresAt),
 ]);
 
 export const groupInviteAttempt = pgTable('group_invite_attempt', {
@@ -186,7 +217,8 @@ export const groupInviteAttempt = pgTable('group_invite_attempt', {
 export const proposal = pgTable('proposal', {
   id: text('id').primaryKey(),
   groupId: text('groupId').notNull().references(() => group.id),
-  createdBy: text('createdBy').notNull().references(() => user.id),
+  createdBy: text('createdBy').references(() => user.id),
+  createdByGroupGuestId: text('createdByGroupGuestId').references(() => groupGuestMember.id),
   status: text('status').notNull().default('DRAFT'),
   currentVersion: integer('currentVersion').notNull(),
   fundingVersionId: text('fundingVersionId').references((): AnyPgColumn => proposalVersion.id),
@@ -206,6 +238,7 @@ export const proposal = pgTable('proposal', {
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [
   index('proposal_group_idx').on(table.groupId),
+  check('proposal_creator_chk', sql`(${table.createdBy} IS NULL) <> (${table.createdByGroupGuestId} IS NULL)`),
   check('proposal_mode_chk', sql`${table.mode} IS NULL OR ${table.mode} IN ('sandbox', 'pilot')`),
   check('proposal_cancellation_reason_chk', sql`${table.cancellationReason} IS NULL OR char_length(${table.cancellationReason}) <= 500`),
 ]);
@@ -253,12 +286,13 @@ export const proposalVersion = pgTable('proposal_version', {
   allocationMode: text('allocationMode'),
   buyerId: text('buyerId').references(() => user.id),
   offerId: text('offerId').references(() => productOffer.id),
-  createdBy: text('createdBy').notNull().references(() => user.id),
+  createdBy: text('createdBy').references(() => user.id),
   revisionGuestActorId: text('revisionGuestActorId'),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [
   uniqueIndex('proposal_version_number_idx').on(table.proposalId, table.version),
   uniqueIndex('proposal_version_id_proposal_idx').on(table.id, table.proposalId),
+  check('proposal_version_creator_chk', sql`${table.createdBy} IS NOT NULL OR ${table.revisionGuestActorId} IS NOT NULL`),
 ]);
 
 export const transactionParticipant = pgTable('transaction_participant', {
@@ -269,11 +303,17 @@ export const transactionParticipant = pgTable('transaction_participant', {
   userId: text('userId').references(() => user.id),
   displayName: text('displayName').notNull(),
   status: text('status').notNull().default('active'),
-  createdBy: text('createdBy').notNull().references(() => user.id),
+  createdBy: text('createdBy').references(() => user.id),
+  groupGuestMemberId: text('groupGuestMemberId').references(() => groupGuestMember.id),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [
   uniqueIndex('transaction_participant_subject_user_idx').on(table.subjectType, table.subjectId, table.userId).where(sql`${table.userId} IS NOT NULL`),
+  uniqueIndex('transaction_participant_subject_group_guest_uidx').on(table.subjectType, table.subjectId, table.groupGuestMemberId),
+  check('transaction_participant_group_guest_chk', sql`
+    (${table.groupGuestMemberId} IS NOT NULL OR ${table.createdBy} IS NOT NULL)
+    AND (${table.groupGuestMemberId} IS NULL OR (${table.kind} = 'guest' AND ${table.subjectType} = 'proposal'))
+  `),
   index('transaction_participant_subject_idx').on(table.subjectType, table.subjectId),
   index('transaction_participant_user_idx').on(table.userId).where(sql`${table.userId} IS NOT NULL`),
   check('transaction_participant_subject_type_chk', sql`${table.subjectType} IN ('proposal', 'receipt')`),

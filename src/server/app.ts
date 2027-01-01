@@ -5,6 +5,7 @@ import type { Auth } from './auth.js';
 import type { Pool } from 'pg';
 import { registerGroups } from './groups.js';
 import { registerGroupInvites } from './groupInvites.js';
+import { registerGroupGuestProposals } from './groupGuestProposals.js';
 import { registerProposalJoinRequests } from './proposalJoinRequests.js';
 import { registerProposals } from './proposals.js';
 import { registerReceiptExpenses } from './receiptExpenses.js';
@@ -33,9 +34,13 @@ import { registerGuestActions } from './guestActions.js';
 import { registerGuestManagement } from './guestManagement.js';
 import { registerGuestConversion } from './guestConversion.js';
 import { DiscoveryService, registerDiscovery } from './discovery.js';
-export function buildApp(auth?: Auth, baseURL = 'http://localhost:5173', pool?: Pool, discovery = new DiscoveryService(), fundingOptions?: FundingOptions, affiliateOptions?: AffiliateOptions, receiptOcr?: ReceiptOcrProvider) {
+export function buildApp(auth?: Auth, baseURL = 'http://localhost:5173', pool?: Pool, discovery = new DiscoveryService(), fundingOptions?: FundingOptions, affiliateOptions?: AffiliateOptions, receiptOcr?: ReceiptOcrProvider, trustedProxyAddresses: string[] = []) {
   // Authentication URLs can contain tokens; do not log request URLs or headers.
-  const app = Fastify({ logger: true, logController: new LogController({ disableRequestLogging: true }) });
+  const app = Fastify({
+    logger: true,
+    logController: new LogController({ disableRequestLogging: true }),
+    trustProxy: trustedProxyAddresses.length ? trustedProxyAddresses : false,
+  });
   app.get('/api/health', async () => healthResponseSchema.parse({ status: 'ok' }));
   if (auth) {
     registerDiscovery(app, auth, baseURL, discovery);
@@ -46,7 +51,7 @@ export function buildApp(auth?: Auth, baseURL = 'http://localhost:5173', pool?: 
           return reply.code(403).send({ error: 'Forbidden origin' });
         }
         const headers = fromNodeHeaders(request.headers);
-        // Do not trust a client-supplied forwarding header for auth rate limits.
+        // Use the resolved client IP for auth rate limits.
         headers.set('x-forwarded-for', request.ip);
         const url = new URL(request.url, baseURL);
         const body = request.method === 'POST' && request.body !== undefined ? JSON.stringify(request.body) : undefined;
@@ -67,7 +72,7 @@ export function buildApp(auth?: Auth, baseURL = 'http://localhost:5173', pool?: 
       }
       return { id: session.user.id, name: session.user.name, email: session.user.email };
     });
-    if (pool) { registerGroups(app, auth, pool, baseURL); registerGroupInvites(app, auth, pool, baseURL); registerProposals(app, auth, pool, baseURL, discovery); registerProposalJoinRequests(app, auth, pool, baseURL); registerReceiptExpenses(app, auth, pool, baseURL, receiptOcr); registerRecurringTemplates(app, auth, pool, baseURL); registerRecurringGeneration(app, auth, pool, baseURL); registerGuests(app, auth, pool, baseURL); registerGuestActions(app, auth, pool, baseURL); registerGuestManagement(app, auth, pool, baseURL); registerGuestConversion(app, auth, pool, baseURL); registerFunding(app, auth, pool, baseURL, fundingOptions); registerCheckout(app, auth, pool, baseURL, affiliateOptions?.programs); registerPurchaseEvidence(app, auth, pool, baseURL); registerPurchaseActivity(app, auth, pool); registerAffiliate(app, auth, pool, baseURL, affiliateOptions); registerSettlement(app, auth, pool, baseURL); registerReadiness(app, auth, pool, baseURL); registerAnalytics(app, auth, pool); registerPersonalHistory(app, auth, pool); registerPersonalStats(app, auth, pool); registerNetBalances(app, auth, pool); registerGroupStats(app, auth, pool); registerPins(app, auth, pool, baseURL); registerSocial(app, auth, pool, baseURL); registerPayouts(app, auth, pool, baseURL); registerAccountSettings(app, auth, pool, baseURL); registerAccountData(app, auth, pool, baseURL); }
+    if (pool) { registerGroups(app, auth, pool, baseURL); registerGroupInvites(app, auth, pool, baseURL); registerGroupGuestProposals(app, pool, discovery); registerProposals(app, auth, pool, baseURL, discovery); registerProposalJoinRequests(app, auth, pool, baseURL); registerReceiptExpenses(app, auth, pool, baseURL, receiptOcr); registerRecurringTemplates(app, auth, pool, baseURL); registerRecurringGeneration(app, auth, pool, baseURL); registerGuests(app, auth, pool, baseURL); registerGuestActions(app, auth, pool, baseURL); registerGuestManagement(app, auth, pool, baseURL); registerGuestConversion(app, auth, pool, baseURL); registerFunding(app, auth, pool, baseURL, fundingOptions); registerCheckout(app, auth, pool, baseURL, affiliateOptions?.programs); registerPurchaseEvidence(app, auth, pool, baseURL); registerPurchaseActivity(app, auth, pool); registerAffiliate(app, auth, pool, baseURL, affiliateOptions); registerSettlement(app, auth, pool, baseURL); registerReadiness(app, auth, pool, baseURL); registerAnalytics(app, auth, pool); registerPersonalHistory(app, auth, pool); registerPersonalStats(app, auth, pool); registerNetBalances(app, auth, pool); registerGroupStats(app, auth, pool); registerPins(app, auth, pool, baseURL); registerSocial(app, auth, pool, baseURL); registerPayouts(app, auth, pool, baseURL); registerAccountSettings(app, auth, pool, baseURL); registerAccountData(app, auth, pool, baseURL); }
   }
   return app;
 }

@@ -19,7 +19,7 @@ import {
 import { deriveObligationState } from '../shared/settlement.js';
 import type { Auth } from './auth.js';
 import { GROUP_ARCHIVED_ERROR, lockGroup } from './deletionGuards.js';
-import { getAuthenticatedGroupGuest } from './groupInvites.js';
+import { getAuthenticatedGroupGuest, getLinkedGroupGuest, linkedGroupQuery } from './groupInvites.js';
 import { receiptImageBodyLimit, sanitizeReceiptPng } from './receiptAttachment.js';
 import {
   lockIdentities,
@@ -360,7 +360,7 @@ async function buildInstanceView(
   row: InstanceRow,
 ): Promise<RecurringInstanceView> {
   const terms = row.terms;
-  const identities = await lockIdentities(client, group.id, terms.participantKeys);
+  const identities = await lockIdentities(client, group.id, terms.participantKeys, true);
   const inScope = terms.participantKeys.includes(actor.key);
   const canManage = actor.userId === group.ownerId || actor.userId === row.templateCreatedBy;
 
@@ -493,16 +493,21 @@ export function registerRecurringGeneration(app: FastifyInstance, auth: Auth, po
     if (request.method !== 'GET' && request.headers.origin && request.headers.origin !== origin) {
       return reply.code(403).send({ error: 'Forbidden origin' });
     }
-    const guest = groupId === null ? await getAuthenticatedGroupGuest(pool, request) : null;
-    const session = groupId === null ? null : await auth.api.getSession({ headers: fromNodeHeaders(request.headers) });
+    const link = groupId === null ? linkedGroupQuery.safeParse(request.query) : null;
+    const guest = groupId === null && !link?.success ? await getAuthenticatedGroupGuest(pool, request) : null;
+    const session = groupId !== null || link?.success ? await auth.api.getSession({ headers: fromNodeHeaders(request.headers) }) : null;
     if (!session && !guest) return reply.code(401).send({ error: 'Unauthorized' });
-    const actor: Actor = session ? { key: 'u:' + session.user.id, userId: session.user.id } : { key: 'g:' + guest?.id };
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const targetGroupId = groupId ?? guest?.groupId;
+      const targetGroupId = groupId ?? (link?.success ? link.data.linkedGroup : guest?.groupId);
       const group = targetGroupId ? await lockGroup(client, targetGroupId, 'FOR SHARE') : null;
-      if (!group || !(await lockIdentities(client, group.id, [actor.key])).has(actor.key)) {
+      const linked = link?.success && group && session
+        ? await getLinkedGroupGuest(client, session.user.id, group.id, true) : null;
+      const actor: Actor = groupId && session
+        ? { key: 'u:' + session.user.id, userId: session.user.id }
+        : { key: 'g:' + (linked?.id ?? guest?.id) };
+      if (!group || !(await lockIdentities(client, group.id, [actor.key], !!linked)).has(actor.key)) {
         throw new RecurringGenerationError(404, 'Group not found');
       }
       if (guest) {

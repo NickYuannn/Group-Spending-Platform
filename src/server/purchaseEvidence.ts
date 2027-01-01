@@ -4,6 +4,7 @@ import type { Pool } from 'pg';
 import { idParamsSchema } from '../shared/contracts.js';
 import type { Auth } from './auth.js';
 import { getAuthenticatedGuest } from './guests.js';
+import { getAuthenticatedGroupGuest } from './groupInvites.js';
 import { receiptImageBodyLimit, receiptImageInput, sanitizeReceiptPng } from './receiptAttachment.js';
 
 function sendImage(reply: FastifyReply, image?: Buffer) {
@@ -61,6 +62,27 @@ export function registerPurchaseEvidence(app: FastifyInstance, auth: Auth, pool:
        WHERE p.id = $1 AND gs."revokedAt" IS NULL AND gs."expiresAt" > clock_timestamp()
          AND a."expiresAt" > clock_timestamp()`,
       [guest.subjectId, guest.participantId, guest.sessionId],
+    );
+    return sendImage(reply, result.rows[0]?.image);
+  });
+
+  app.get('/api/group-guest/proposals/:id/purchase-evidence', { onRequest: authorize }, async (request, reply) => {
+    const guest = await getAuthenticatedGroupGuest(pool, request);
+    if (guest?.status !== 'active' || !guest.username) return reply.code(401).send({ error: 'Unauthorized' });
+    const params = idParamsSchema.safeParse(request.params);
+    if (!params.success) return sendImage(reply);
+    const result = await pool.query<{ image: Buffer }>(
+      `SELECT a.image FROM purchase_attachment a JOIN purchase_record r ON r.id = a."purchaseRecordId"
+       JOIN proposal p ON p.id = r."proposalId"
+       JOIN proposal_version v ON v.id = r."versionId" AND v.version = p."currentVersion"
+       JOIN proposal_participant pp ON pp."versionId" = v.id
+       JOIN transaction_participant tp ON tp.id = pp."participantId" AND tp."subjectId" = p.id
+         AND tp."subjectType" = 'proposal' AND tp.status = 'active'
+       JOIN group_guest_member gm ON gm.id = tp."groupGuestMemberId" AND gm."groupId" = p."groupId"
+       WHERE p.id = $1 AND gm.id = $2 AND gm."sessionTokenHash" = $3 AND gm.status = 'active'
+         AND gm."sessionRevokedAt" IS NULL AND gm."sessionExpiresAt" > clock_timestamp()
+         AND a."expiresAt" > clock_timestamp()`,
+      [params.data.id, guest.id, guest.sessionTokenHash],
     );
     return sendImage(reply, result.rows[0]?.image);
   });

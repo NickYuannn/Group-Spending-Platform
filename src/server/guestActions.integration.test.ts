@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
 import { createAuth } from './auth.js';
 import { GUEST_SESSION_COOKIE_NAME } from '../shared/guest.js';
+import { GROUP_GUEST_SESSION_COOKIE_NAME } from '../shared/groupInvites.js';
 
 const databaseURL = process.env.DATABASE_URL;
 if (!databaseURL) throw new Error('DATABASE_URL is required for guest actions integration tests');
@@ -11,6 +12,7 @@ const pool = new pg.Pool({ connectionString: databaseURL });
 const baseURL = 'http://localhost:5173';
 const auth = createAuth(pool, { baseURL, secret: 'test-only-secret-123456789012345678901234567890' });
 const app = buildApp(auth, baseURL, pool);
+const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC';
 
 async function signup(index: number) {
   const email = `guest-act-${randomUUID()}@example.test`;
@@ -46,6 +48,165 @@ describe('guest negotiation, approval, claim and external payment reporting (#93
   afterAll(async () => {
     await app.close();
     await pool.end();
+  });
+
+  it('preserves scoped purchase participation when a group-only identity is converted', async () => {
+    const [owner, destination] = await Promise.all([40, 41].map(signup));
+    const request = (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, cookie: string, payload?: object) =>
+      app.inject({ method, url, headers: { cookie, origin: baseURL }, payload });
+    const group = (await request('POST', '/api/groups', owner.cookie, { name: 'Persistent guests' })).json().id;
+    const otherGroup = (await request('POST', '/api/groups', owner.cookie, { name: 'Other group' })).json().id;
+    const draft = {
+      item: 'Shared ladder', budgetCents: 12000, requirements: '',
+      productUrl: 'https://merchant.example/ladder', totalCents: 10001,
+    };
+    const registeredDraft = { ...draft, participantIds: [owner.id] };
+    const privateInvite = await request('POST', `/api/groups/${group}/private-invites`, owner.cookie, { mode: 'link_only' });
+    const token = new URLSearchParams(new URL(privateInvite.json().link).hash.slice(1)).get('group-guest');
+    const join = async (username: string) => {
+      const result = await request('POST', '/api/group-guest/join', '', {
+        token, username, displayName: username, password: 'test-persistent-guest-secret',
+      });
+      expect(result.statusCode, result.body).toBe(200);
+      const cookie = result.cookies.find(cookie => cookie.name === GROUP_GUEST_SESSION_COOKIE_NAME);
+      expect(cookie).toBeDefined();
+      return cookie!.name + '=' + cookie!.value;
+    };
+    const older = await request('POST', `/api/groups/${group}/proposals`, owner.cookie, registeredDraft);
+    const outsider = await request('POST', `/api/groups/${otherGroup}/proposals`, owner.cookie, registeredDraft);
+    const guest = await join('ladder-guest');
+    const secondGuest = await join('second-guest');
+    const members = (await request('GET', `/api/groups/${group}/guest-members`, owner.cookie)).json().guestMembers as Array<{ id: string; displayName: string }>;
+    const guestId = members.find(member => member.displayName === 'ladder-guest')!.id;
+    const secondGuestId = members.find(member => member.displayName === 'second-guest')!.id;
+    for (const restricted of [older, outsider]) {
+      const target = restricted.json().id;
+      expect((await request('POST', `/api/proposals/${target}/guests`, owner.cookie, { groupGuestMemberId: guestId })).statusCode).toBe(404);
+      expect((await request('GET', `/api/group-guest/proposals/${target}`, guest)).statusCode).toBe(404);
+    }
+    expect((await request('POST', '/api/group-guest/proposals', guest, { ...draft, groupId: otherGroup })).statusCode).toBe(400);
+    const created = await request('POST', '/api/group-guest/proposals', guest, draft);
+    expect(created.statusCode, created.body).toBe(201);
+    const proposalId = created.json().id;
+    const guestUrl = `/api/group-guest/proposals/${proposalId}`;
+    const url = `/api/proposals/${proposalId}`;
+    const initially = await request('GET', guestUrl, guest);
+    const participantId = initially.json().yourParticipant.participantId;
+    expect(initially.json()).toMatchObject({ status: 'DRAFT', participantCount: 0, yourParticipant: { amountCents: null } });
+    expect((await request('GET', guestUrl, secondGuest)).statusCode).toBe(404);
+    expect((await request('GET', '/api/group-guest/proposals', secondGuest)).json()).toEqual({ proposals: [] });
+    expect((await request('PUT', url + '/draft', owner.cookie, { ...registeredDraft, expectedVersion: 1 })).statusCode).toBe(200);
+    expect((await request('POST', url + '/submit', owner.cookie, { expectedVersion: 2 })).statusCode).toBe(200);
+    expect((await request('PUT', url + '/revision', owner.cookie, {
+      ...registeredDraft, expectedVersion: 3, buyerId: owner.id, allocation: { mode: 'equal' },
+    })).statusCode).toBe(200);
+    expect((await request('POST', url + '/guests/' + participantId + '/invitations', owner.cookie, {})).statusCode).toBe(409);
+    expect((await request('POST', url + '/guests/' + participantId + '/assign', owner.cookie, { expectedVersion: 4 })).statusCode).toBe(200);
+    const assigned = (await request('GET', guestUrl, guest)).json();
+    const amountCents = assigned.yourParticipant.amountCents;
+    expect([5000, 5001]).toContain(amountCents);
+    expect((await request('POST', guestUrl + '/respond', guest, { expectedVersion: 5, type: 'counteroffer', amountCents: 4000 })).statusCode).toBe(200);
+    const secondSlot = await request('POST', url + '/guests', owner.cookie, { groupGuestMemberId: secondGuestId });
+    expect(secondSlot.statusCode, secondSlot.body).toBe(201);
+    expect((await request('POST', guestUrl + '/approve', secondGuest, { expectedVersion: 5 })).statusCode).toBe(403);
+    expect((await request('GET', guestUrl + '/purchase-activity', secondGuest)).statusCode).toBe(404);
+    expect((await request('DELETE', `/api/groups/${group}/guest-members/${secondGuestId}`, owner.cookie)).statusCode).toBe(204);
+    expect((await request('GET', guestUrl, secondGuest)).statusCode).toBe(401);
+    expect((await request('POST', url + '/guests/' + secondSlot.json().participant.id + '/assign', owner.cookie, { expectedVersion: 5 })).statusCode).toBe(409);
+    expect((await request('POST', url + '/approve', owner.cookie, { expectedVersion: 5 })).statusCode).toBe(200);
+    expect((await request('POST', guestUrl + '/approve', guest, { expectedVersion: 5 })).json().status).toBe('APPROVED');
+    const checkout = { expectedVersion: 5, mode: 'pilot', idempotencyKey: randomUUID() };
+    expect((await request('POST', url + '/checkout/open', guest, checkout)).statusCode).toBe(401);
+    expect((await request('POST', url + '/checkout/open', owner.cookie, checkout)).statusCode).toBe(200);
+    expect((await request('POST', url + '/checkout/confirm', owner.cookie, {
+      ...checkout, idempotencyKey: randomUUID(), finalTotalCents: 10001, receiptReference: 'purchase-group-guest',
+    })).statusCode).toBe(201);
+    const report = await request('POST', guestUrl + '/settlement/report', guest, {
+      expectedVersion: 5, amountCents, method: 'venmo', idempotencyKey: randomUUID(),
+    });
+    expect(report.statusCode, report.body).toBe(201);
+    expect(report.json().settlement.yourReportedCents).toBe(amountCents);
+    expect((await request('GET', guestUrl + '/purchase-activity', guest)).statusCode).toBe(200);
+    expect((await request('PUT', url + '/purchase-evidence', owner.cookie, { pngBase64, redacted: true })).statusCode).toBe(200);
+    expect((await request('GET', guestUrl + '/purchase-evidence', guest)).statusCode).toBe(200);
+    expect((await request('GET', guestUrl + '/purchase-evidence', secondGuest)).statusCode).toBe(401);
+
+    const recurringPath = `/api/groups/${group}/recurring-templates`;
+    const agreement = await request('POST', recurringPath, owner.cookie, {
+      title: 'Guest Internet', dayOfMonth: 15, startsOn: '2030-01-01', endsOn: null, timeZone: 'UTC',
+      payerKey: 'u:' + owner.id, participantKeys: ['u:' + owner.id, 'g:' + guestId],
+      amount: { kind: 'fixed', cents: 6000 }, allocation: { mode: 'equal' }, payoutMethodId: null,
+    });
+    expect(agreement.statusCode, agreement.body).toBe(201);
+    const switched = await request('POST', '/api/group-guest/convert', destination.cookie + '; ' + guest, {
+      confirm: true, destinationAccountId: owner.id,
+    });
+    expect(switched.statusCode).toBe(409);
+    expect(switched.json().error).toContain('signed-in account changed');
+    expect((await request('POST', '/api/group-guest/convert', owner.cookie + '; ' + guest, {
+      confirm: true, destinationAccountId: owner.id,
+    })).statusCode).toBe(409);
+    const convert = () => request('POST', '/api/group-guest/convert', destination.cookie + '; ' + guest, {
+      confirm: true, destinationAccountId: destination.id,
+    });
+    expect((await Promise.all([convert(), convert()])).map(response => response.statusCode).sort()).toEqual([200, 401]);
+    expect((await request('GET', guestUrl, guest)).statusCode).toBe(401);
+    expect((await request('GET', url, destination.cookie)).statusCode).toBe(404);
+    const history = (await request('GET', '/api/account/converted-activity', destination.cookie)).json().items;
+    expect(history).toEqual([expect.objectContaining({ subjectId: proposalId, participantId, yourShareCents: amountCents })]);
+    const payment = await pool.query('SELECT "payerParticipantId", "amountCents" FROM settlement WHERE "proposalId" = $1', [proposalId]);
+    expect(payment.rows).toEqual([{ payerParticipantId: participantId, amountCents }]);
+    const linked = await request('GET', '/api/group-guest/recurring-templates?linkedGroup=' + group, destination.cookie);
+    expect(linked.statusCode).toBe(200);
+    expect(linked.json().templates).toEqual([expect.objectContaining({
+      id: agreement.json().id, terms: expect.objectContaining({ title: 'Guest Internet' }),
+    })]);
+    expect((await request('POST', '/api/group-guest/recurring-templates/' + agreement.json().id + '/decision?linkedGroup=' + group,
+      destination.cookie, { decision: 'accept', expectedVersion: 1 })).statusCode).toBe(200);
+    const consent = await pool.query('SELECT "participantKey" FROM recurring_consent WHERE "templateId" = $1', [agreement.json().id]);
+    expect(consent.rows).toEqual([{ participantKey: 'g:' + guestId }]);
+    expect((await request('GET', '/api/group-guest/recurring-templates?linkedGroup=' + group, owner.cookie)).statusCode).toBe(404);
+  });
+
+  it('serializes persistent and one-off conversions to the same account and proposal', async () => {
+    const [owner, destination] = await Promise.all([42, 43].map(signup));
+    const post = (cookie: string, url: string, payload: object) =>
+      app.inject({ method: 'POST', url, headers: { cookie, origin: baseURL }, payload });
+    const groupId = (await post(owner.cookie, '/api/groups', { name: 'Mixed conversion' })).json().id;
+    const invite = await post(owner.cookie, `/api/groups/${groupId}/private-invites`, { mode: 'link_only' });
+    const token = new URLSearchParams(new URL(invite.json().link).hash.slice(1)).get('group-guest');
+    const joined = await post('', '/api/group-guest/join', {
+      token, username: 'conversion-race', displayName: 'Persistent guest', password: 'persistent-guest-test-password',
+    });
+    expect(joined.statusCode, joined.body).toBe(200);
+    const groupCookie = joined.cookies.find(cookie => cookie.name === GROUP_GUEST_SESSION_COOKIE_NAME)!;
+    const guestId = (await app.inject({ url: `/api/groups/${groupId}/guest-members`, headers: { cookie: owner.cookie } })).json().guestMembers[0].id;
+    const draft = await post(owner.cookie, `/api/groups/${groupId}/proposals`, {
+      item: 'Shared tent', budgetCents: 10000, totalCents: null, requirements: '', productUrl: null, participantIds: [owner.id],
+    });
+    expect(draft.statusCode, draft.body).toBe(201);
+    const proposalId = draft.json().id;
+    const path = `/api/proposals/${proposalId}/guests`;
+    expect((await post(owner.cookie, path, { groupGuestMemberId: guestId })).statusCode).toBe(201);
+    const invited = await post(owner.cookie, path, { displayName: 'One-off guest' });
+    expect(invited.statusCode).toBe(201);
+    const legacy = await post('', '/api/guest/redeem', { token: tokenFromLink(invited.json().invitation.link) });
+    expect(legacy.statusCode).toBe(200);
+    const legacyCookie = guestCookiePair(legacy.headers);
+    const responses = await Promise.all([
+      post(destination.cookie + '; ' + groupCookie.name + '=' + groupCookie.value, '/api/group-guest/convert',
+        { confirm: true, destinationAccountId: destination.id }),
+      post(destination.cookie + '; ' + legacyCookie, '/api/guest/convert', { confirm: true }),
+    ]);
+    expect(responses.map(result => result.statusCode).sort(), responses.map(result => result.body).join('\n')).toEqual([200, 409]);
+    const participants = await pool.query(
+      `SELECT "userId", status FROM transaction_participant WHERE "subjectType" = 'proposal'
+       AND "subjectId" = $1 AND kind = 'guest' ORDER BY status`, [proposalId],
+    );
+    expect(participants.rows).toEqual([
+      { userId: null, status: 'active' },
+      { userId: destination.id, status: 'converted' },
+    ]);
   });
 
   it('allows a current guest to accept a scoped join request while preserving odd-cent splits and identity', async () => {
@@ -357,7 +518,6 @@ describe('guest negotiation, approval, claim and external payment reporting (#93
 
     const attachment = '/api/guest/proposal/purchase-evidence';
     const history = '/api/guest/proposal/purchase-activity';
-    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC';
     expect((await app.inject({ method: 'PUT', url: `/api/proposals/${proposalId}/purchase-evidence`,
       headers: { cookie: owner.cookie, origin: baseURL }, payload: { pngBase64, redacted: true } })).statusCode).toBe(200);
     const purchase = await app.inject({ url: '/api/guest/proposal', headers: { cookie: guestCookie } });

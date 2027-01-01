@@ -29,6 +29,25 @@ export type GroupGuestStatus = z.infer<typeof groupGuestStatusSchema>;
 export const groupInviteTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 export const groupJoinCodeSchema = z.string().regex(/^\d{6}$/);
 export const groupGuestDisplayNameSchema = z.string().trim().min(1).max(80);
+export const PASSWORD_MIN_LENGTH = 12;
+export const PASSWORD_MAX_LENGTH = 128;
+const guestUsernameSchema = z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9_.-]{2,31}$/);
+const guestPasswordSchema = z.string().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_LENGTH);
+const guestIdentityFields = {
+  groupLocator: z.uuid().transform(value => value.toLowerCase()),
+  username: guestUsernameSchema,
+};
+
+export const groupGuestSignInSchema = z.object({
+  ...guestIdentityFields,
+  password: z.string().min(1).max(PASSWORD_MAX_LENGTH),
+}).strict();
+
+export const groupGuestRecoverSchema = z.object({
+  ...guestIdentityFields,
+  recoveryKey: groupInviteTokenSchema,
+  password: guestPasswordSchema,
+}).strict();
 
 export function modeRequiresCode(mode: PrivateGroupInviteMode): boolean {
   return mode === 'code_required' || mode === 'code_and_approval';
@@ -48,11 +67,19 @@ export const groupGuestPreviewSchema = z.object({
   token: groupInviteTokenSchema,
 }).strict();
 
-export const groupGuestJoinSchema = z.object({
+const guestJoinFields = {
   token: groupInviteTokenSchema,
   displayName: groupGuestDisplayNameSchema,
   code: groupJoinCodeSchema.optional(),
-}).strict();
+};
+export const groupGuestJoinSchema = z.union([
+  z.object({ ...guestJoinFields, username: guestUsernameSchema, password: guestPasswordSchema }).strict(),
+  z.object({ ...guestJoinFields, username: z.undefined().optional(), password: z.undefined().optional() }).strict(),
+  z.object({
+    token: groupInviteTokenSchema, code: groupJoinCodeSchema.optional(), useAccount: z.literal(true),
+    destinationAccountId: z.string().min(1).max(255),
+  }).strict(),
+]);
 
 export const privateGroupInviteParamsSchema = z.object({
   id: z.uuid(),

@@ -23,6 +23,7 @@
       DATABASE_URL: postgresql://localdev:localdev@database:5432/group_purchasing
       HOST: 0.0.0.0
       PORT: 3000
+      TRUST_PROXY_ADDRESSES: '127.0.0.1,::1'
       AUTH_BASE_URL: http://localhost:5173
       AUTH_SECRET: ${AUTH_SECRET:?Set AUTH_SECRET in .env.docker}
       VITE_RECEIPT_PILOT: ${VITE_RECEIPT_PILOT:-false}

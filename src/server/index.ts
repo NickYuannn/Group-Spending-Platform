@@ -17,6 +17,6 @@ const [catalog, links] = await Promise.all([
 ]);
 const discovery = new DiscoveryService(catalog, undefined, undefined, links);
 const programs = await loadAffiliatePrograms(process.env.AFFILIATE_PROGRAMS_PATH);
-const app = buildApp(auth, authEnv.AUTH_BASE_URL, pool, discovery, undefined, { programs }, localReceiptOcr(process.env.RECEIPT_OCR_TESSERACT_PATH));
+const app = buildApp(auth, authEnv.AUTH_BASE_URL, pool, discovery, undefined, { programs }, localReceiptOcr(process.env.RECEIPT_OCR_TESSERACT_PATH), env.TRUST_PROXY_ADDRESSES);
 app.addHook('onClose', async () => { await pool.end(); });
 try { await app.listen({ host: env.HOST, port: env.PORT }); } catch (error) { app.log.error(error); process.exitCode = 1; }

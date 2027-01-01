@@ -32,6 +32,22 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react(), tailwindcss(), ...(demo ? [] : [copyProductionPublicAssets()])],
     build: { copyPublicDir: demo },
-    server: { proxy: { '/api': `http://${host}:${PORT}` } },
+    server: {
+      proxy: {
+        '/api': {
+          target: `http://${host}:${PORT}`,
+          configure(proxy) {
+            proxy.on('proxyReq', (forwarded, incoming) => {
+              const address = incoming.socket.remoteAddress;
+              if (address) forwarded.setHeader('x-forwarded-for', address);
+              else forwarded.removeHeader('x-forwarded-for');
+              for (const header of ['forwarded', 'x-forwarded-host', 'x-forwarded-port', 'x-forwarded-proto']) {
+                forwarded.removeHeader(header);
+              }
+            });
+          },
+        },
+      },
+    },
   };
 });

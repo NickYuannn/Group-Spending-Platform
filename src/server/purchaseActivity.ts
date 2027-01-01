@@ -6,6 +6,7 @@ import type { PurchaseActivityEntry } from '../shared/checkout.js';
 import { idParamsSchema } from '../shared/contracts.js';
 import type { Auth } from './auth.js';
 import { getAuthenticatedGuest } from './guests.js';
+import { getAuthenticatedGroupGuest, type GroupGuestSessionContext } from './groupInvites.js';
 
 const query = z.strictObject({
   before: z.string().regex(/^[1-9]\d{0,18}$/).refine(value => BigInt(value) <= 9_223_372_036_854_775_807n).optional(),
@@ -16,6 +17,7 @@ export function registerPurchaseActivity(app: FastifyInstance, auth: Auth, pool:
   async function read(
     request: FastifyRequest, reply: FastifyReply, proposalId: string, userId: string | null,
     guestParticipantId: string | null, guestSessionId: string | null,
+    groupGuest?: GroupGuestSessionContext,
   ) {
     const input = query.safeParse(request.query);
     if (!input.success) return reply.code(400).send({ error: 'Invalid activity page' });
@@ -28,11 +30,17 @@ export function registerPurchaseActivity(app: FastifyInstance, auth: Auth, pool:
            ($2::text IS NOT NULL AND viewer."userId" = $2 AND EXISTS (
              SELECT 1 FROM membership m WHERE m."groupId" = p."groupId" AND m."userId" = $2
            )) OR
-           ($3::text IS NOT NULL AND viewer."participantId" = $3 AND EXISTS (
+           ($3::text IS NOT NULL AND viewer."participantId" = $3 AND (EXISTS (
              SELECT 1 FROM guest_session gs JOIN transaction_participant tp ON tp.id = gs."participantId"
              WHERE gs.id = $4 AND tp.id = $3 AND tp.kind = 'guest' AND tp.status = 'active'
                AND gs."revokedAt" IS NULL AND gs."expiresAt" > clock_timestamp()
-           ))
+           ) OR EXISTS (
+             SELECT 1 FROM group_guest_member gm JOIN transaction_participant tp
+               ON tp."groupGuestMemberId" = gm.id AND tp.id = $3 AND tp.status = 'active'
+                 AND tp."subjectType" = 'proposal' AND tp."subjectId" = p.id
+             WHERE gm.id = $7 AND gm."groupId" = p."groupId" AND gm."sessionTokenHash" = $8
+               AND gm.status = 'active' AND gm."sessionRevokedAt" IS NULL AND gm."sessionExpiresAt" > clock_timestamp()
+           )))
          )
        )
        SELECT entry.* FROM allowed
@@ -48,7 +56,8 @@ export function registerPurchaseActivity(app: FastifyInstance, auth: Auth, pool:
          ORDER BY a.seq DESC LIMIT $6
        ) entry ON true
        ORDER BY entry.id::bigint DESC`,
-      [proposalId, userId, guestParticipantId, guestSessionId, input.data.before ?? null, pageSize + 1],
+      [proposalId, userId, guestParticipantId, guestSessionId, input.data.before ?? null, pageSize + 1,
+        groupGuest?.id ?? null, groupGuest?.sessionTokenHash ?? null],
     );
     if (!result.rowCount) return reply.code(404).send({ error: 'Activity not found' });
     const entries = result.rows.slice(0, pageSize).flatMap(row =>
@@ -71,5 +80,18 @@ export function registerPurchaseActivity(app: FastifyInstance, auth: Auth, pool:
     if (!guest) return reply.code(401).send({ error: 'Unauthorized' });
     if (guest.subjectType !== 'proposal') return reply.code(404).send({ error: 'Activity not found' });
     return read(request, reply, guest.subjectId, null, guest.participantId, guest.sessionId);
+  });
+
+  app.get('/api/group-guest/proposals/:id/purchase-activity', async (request, reply) => {
+    const guest = await getAuthenticatedGroupGuest(pool, request);
+    if (guest?.status !== 'active' || !guest.username) return reply.code(401).send({ error: 'Unauthorized' });
+    const params = idParamsSchema.safeParse(request.params);
+    if (!params.success) return reply.code(404).send({ error: 'Activity not found' });
+    const participant = await pool.query<{ id: string }>(
+      `SELECT id FROM transaction_participant WHERE "subjectType" = 'proposal' AND "subjectId" = $1
+       AND "groupGuestMemberId" = $2 AND status = 'active'`, [params.data.id, guest.id],
+    );
+    if (!participant.rowCount) return reply.code(404).send({ error: 'Activity not found' });
+    return read(request, reply, params.data.id, null, participant.rows[0].id, null, guest);
   });
 }

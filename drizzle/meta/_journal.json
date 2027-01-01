@@ -239,6 +239,20 @@
       "when": 1798761220777,
       "tag": "0033_item_pin_order",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1798766383236,
+      "tag": "0034_persistent_group_guest_credentials",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1798769731253,
+      "tag": "0035_group_guest_participation",
+      "breakpoints": true
     }
   ]
 }

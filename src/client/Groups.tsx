@@ -279,7 +279,9 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
     }
     if (selectedId.current || !groups.length) return;
     const previous = window.sessionStorage.getItem(`active-group:${userId}`);
-    const initial = groups.find(group => group.id === previous) ?? groups.find(group => !group.archivedAt) ?? groups[0];
+    const requested = tab === 'groups' ? new URLSearchParams(window.location.search).get('joinedGroup') : null;
+    const initial = groups.find(group => group.id === requested) ?? groups.find(group => group.id === previous)
+      ?? groups.find(group => !group.archivedAt) ?? groups[0];
     if (initial.archivedAt) setShowArchived(true);
     void select(initial, false);
   }, [groups, historyTarget, select, tab, userId]);

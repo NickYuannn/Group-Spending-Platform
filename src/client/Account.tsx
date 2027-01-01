@@ -62,6 +62,7 @@ export function Account({
 }) {
   const initial = Array.from(user.name.trim())[0]?.toLocaleUpperCase() ?? '';
   const [convertedItems, setConvertedItems] = useState<ConvertedActivityItem[]>([]);
+  const [linkedGroups, setLinkedGroups] = useState<Array<{ id: string; name: string }>>([]);
   const [convertedStatus, setConvertedStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const latestActivity = useRef(createLatestOnly());
 
@@ -71,12 +72,14 @@ export function Account({
     void (async () => {
       try {
         const result = await run(async () => {
-          const response = await fetch('/api/account/converted-activity', {
-            credentials: 'same-origin',
-          });
+          const [response, linkedResponse] = await Promise.all([
+            fetch('/api/account/converted-activity', { credentials: 'same-origin' }),
+            fetch('/api/group-guest/linked-groups', { credentials: 'same-origin' }),
+          ]);
           if (!response.ok) return { ok: false as const };
           const body = await response.json().catch(() => ({})) as { items?: ConvertedActivityItem[] };
-          return { ok: true as const, items: Array.isArray(body.items) ? body.items : [] };
+          const linked = linkedResponse.ok ? await linkedResponse.json() as { groups: Array<{ id: string; name: string }> } : { groups: [] };
+          return { ok: true as const, items: Array.isArray(body.items) ? body.items : [], groups: linked.groups };
         });
         if (!result) return;
         if (!result.ok) {
@@ -84,6 +87,7 @@ export function Account({
           return;
         }
         setConvertedItems(result.items);
+        setLinkedGroups(result.groups);
         setConvertedStatus('ready');
       } catch {
         setConvertedStatus('error');
@@ -146,6 +150,8 @@ export function Account({
 
       <div className="account-section space-y-2" aria-labelledby="guest-history-heading">
         <p id="guest-history-heading" className="prompt-label">Guest participation history</p>
+        {linkedGroups.map(group => <a key={group.id} className="account-link"
+          href={'/group-guest?linkedGroup=' + encodeURIComponent(group.id)}>Recurring agreements for {group.name}</a>)}
         <p className="prompt-muted">
           Purchases you joined as a guest and explicitly saved to this account. Saving a purchase does not grant group membership.
         </p>
