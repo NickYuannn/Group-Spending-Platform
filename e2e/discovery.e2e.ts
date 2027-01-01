@@ -338,8 +338,13 @@ test('browses the demo catalog and sends a compared offer into a group proposal'
     await expect(page.getByRole('region', { name: 'Groups' }).getByText(/fictional demo offer/)).toBeVisible();
     await page.getByLabel('Item', { exact: true }).fill('My replacement item');
     await page.getByLabel('Product link').fill('https://replacement.example/products/item');
-    await page.getByRole('button', { name: 'Import', exact: true }).click();
-    await expect(page.getByText(/Automatic import is unavailable/)).toBeVisible();
+    const importButton = page.getByRole('button', { name: 'Import', exact: true });
+    if (process.env.VITE_ENABLE_LINK_AUTOFILL === 'true') {
+      await importButton.click();
+      await expect(page.getByText(/Automatic import is unavailable/)).toBeVisible();
+    } else {
+      await expect(importButton).toHaveCount(0);
+    }
     await expect(page.getByLabel('Item', { exact: true })).toHaveValue('My replacement item');
     await expect(page.getByLabel(/^Merchant/)).toHaveValue('');
     await expect(page.getByLabel('Item price ($)')).toHaveValue('');

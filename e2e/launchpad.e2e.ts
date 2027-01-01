@@ -2,7 +2,96 @@ import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { LinkImportService } from '../src/server/linkImport.js';
 
+test('Discover continues into a manual draft with an optional editable link', async ({ page }) => {
+  await new Promise(resolve => setTimeout(resolve, 11_000));
+  test.skip(process.env.VITE_ENABLE_LINK_AUTOFILL === 'true', 'Exercises the default manual-only beta.');
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const imports: string[] = [];
+  await page.route('**/api/discovery/import', async route => {
+    imports.push(route.request().url());
+    await route.abort();
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Create an account' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('Manual launchpad user');
+  await page.getByLabel('Email').fill(randomUUID() + '@example.test');
+  await page.getByLabel('Password').fill('correct-horse-battery-staple');
+  await page.getByRole('button', { name: 'Create account', exact: true }).click();
+
+  const link = page.getByRole('textbox', { name: 'Paste a product or booking link' });
+  const continueButton = page.getByRole('button', { name: 'Continue', exact: true });
+  const productLink = page.getByLabel('Product link');
+  const discover = page.getByRole('navigation', { name: 'Workspace navigation' }).getByRole('link', { name: 'Discover', exact: true });
+  await expect(link).toHaveValue('');
+  await expect(continueButton).toBeEnabled();
+  await expect(page.getByRole('button', { name: /^(Add (a )?purchase|Import a link|Create manually)$/i })).toHaveCount(0);
+  await continueButton.click();
+  await page.getByRole('button', { name: 'New group', exact: true }).click();
+  await page.getByLabel('Group name').fill('Manual launchpad group');
+  await page.getByRole('button', { name: 'Create group' }).click();
+  await expect(productLink).toHaveValue('');
+
+  await page.getByLabel('Item', { exact: true }).fill('No-link draft');
+  await page.getByLabel('Budget ($)').fill('12.34');
+  const withoutLink = page.waitForResponse(response => response.request().method() === 'POST' && /\/api\/groups\/[^/]+\/proposals$/.test(response.url()));
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  const noLinkResponse = await withoutLink;
+  expect(await noLinkResponse.json()).toMatchObject({ status: 'DRAFT' });
+  expect(noLinkResponse.request().postDataJSON().productUrl).toBeNull();
+  await expect(page.getByRole('heading', { name: 'No-link draft', exact: true })).toBeVisible();
+
+  await discover.click();
+  await page.getByRole('button', { name: 'Household', exact: true }).click();
+  await expect(page.getByLabel('Requirements')).toHaveValue('Household');
+  await expect(productLink).toHaveValue('');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(link).toBeVisible();
+  await expect(continueButton).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  for (const invalidUrl of ['not a link', 'http://merchant.example/kettle', 'https://127.0.0.1/kettle', 'https://name:secret@merchant.example/kettle']) {
+    await link.fill(invalidUrl);
+    await link.press('Enter');
+    await expect(link).toBeFocused();
+    await expect(link).toHaveAttribute('aria-invalid', 'true');
+    await expect(link).toHaveAccessibleDescription(/public HTTPS.*clear/i);
+    await expect(page).toHaveURL(/\/$/);
+  }
+  await link.clear();
+  await expect(link).not.toHaveAttribute('aria-invalid', 'true');
+  await expect(continueButton).toBeEnabled();
+  const originalUrl = 'https://unlisted-merchant.example/book?date=2027-02-01#terms';
+  await link.fill(`  ${originalUrl}  `);
+  await link.press('Tab');
+  await expect(continueButton).toBeFocused();
+  await link.press('Enter');
+  await expect(productLink).toHaveValue(originalUrl);
+  await expect(page.getByRole('button', { name: 'Import', exact: true })).toHaveCount(0);
+
+  // Use the same paste interaction that schedules an import when autofill is enabled.
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const editedUrl = 'https://another-merchant.example/booking';
+  await page.clock.install();
+  await page.evaluate(text => navigator.clipboard.writeText(text), editedUrl);
+  await productLink.selectText();
+  await productLink.press('ControlOrMeta+v');
+  await expect(productLink).toHaveValue(editedUrl);
+  await page.clock.runFor(700);
+  await expect(page.getByLabel('Item', { exact: true })).toHaveValue('');
+  await page.getByLabel('Item', { exact: true }).fill('Linked draft');
+  await page.getByLabel('Budget ($)').fill('50');
+  const withLink = page.waitForResponse(response => response.request().method() === 'POST' && /\/api\/groups\/[^/]+\/proposals$/.test(response.url()));
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  const linkResponse = await withLink;
+  expect(await linkResponse.json()).toMatchObject({ status: 'DRAFT' });
+  expect(linkResponse.request().postDataJSON().productUrl).toBe(editedUrl);
+  await expect(page.getByRole('heading', { name: 'Linked draft', exact: true })).toBeVisible();
+  expect(imports).toEqual([]);
+});
+
 test('launchpad imports into the group proposal, keeps edits and falls back to manual entry', async ({ page }) => {
+  test.skip(process.env.VITE_ENABLE_LINK_AUTOFILL !== 'true', 'Exercises the opt-in autofill configuration.');
   await new Promise(resolve => setTimeout(resolve, 11_000));
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/');
@@ -47,16 +136,18 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole('heading', { name: 'Plan a purchase' })).toBeVisible();
-  await page.getByRole('button', { name: 'Import a link' }).click();
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Discover', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Discover', exact: true }).click();
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole('heading', { name: 'Plan a purchase' })).toBeVisible();
-  await page.getByRole('button', { name: 'Import a link' }).press('Enter');
+  const url = 'https://vendor.example/products/kettle';
+  const launchpadLink = page.getByRole('textbox', { name: 'Paste a product or booking link' });
+  await launchpadLink.fill(url);
+  await launchpadLink.press('Enter');
   const field = page.getByLabel('Product link');
   await expect(field).toBeFocused();
 
-  const url = 'https://vendor.example/products/kettle';
   const secondUrl = 'https://other-vendor.example/products/kettle';
   const service = new LinkImportService([
     { host: 'vendor.example', pathPrefix: '/products/', kind: 'product', merchant: 'Fixture merchant', permissionReference: 'Local fixture' },
@@ -112,7 +203,7 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await expect(snapshot).toContainText('Active plans');
   await expect(snapshot).toContainText('$45.01');
   expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
-  await page.getByRole('button', { name: 'Add purchase', exact: true }).click();
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
   // Auto-on-paste of an unsupported link shows a clear inline explanation and keeps manual entry available.
   await page.getByLabel('Product link').click();
   await page.evaluate(text => navigator.clipboard.writeText(text), 'https://other.example/purchase');

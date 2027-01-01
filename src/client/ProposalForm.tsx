@@ -5,6 +5,7 @@ import { bookingOfferSourceName, cleanImportUrl, linkImportObservationSchema, sa
 import { DiscoveryPanel, OfferSummary, formatDollars, parseDollarCents, type SelectedOfferDraft } from './DiscoveryPanel.js';
 
 export type ProposalFormMember = { id: string; name: string };
+const linkAutofillEnabled = import.meta.env.VITE_ENABLE_LINK_AUTOFILL === 'true';
 export type ProposalShare = { userId: string; amountCents: number };
 export type ProposalVersionLike = {
   version: number;
@@ -569,6 +570,7 @@ export function ProposalForm({
   initial,
   initialOffer,
   initialRequirements,
+  initialProductUrl,
   revision,
   busy,
   saveDisabled,
@@ -581,6 +583,7 @@ export function ProposalForm({
   initial?: ProposalVersionLike;
   initialOffer: SelectedOfferDraft | null;
   initialRequirements?: string;
+  initialProductUrl?: string;
   revision: boolean;
   busy: boolean;
   saveDisabled: boolean;
@@ -603,7 +606,7 @@ export function ProposalForm({
     const known = initialOffer ? knownOfferSubtotalCents(initialOffer.preview).allInCents : null;
     return known !== null ? dollars(known) : '';
   });
-  const [urlText, setUrlText] = useState(() => initial?.productUrl ?? initialOffer?.preview.url ?? '');
+  const [urlText, setUrlText] = useState(() => initial?.productUrl ?? initialOffer?.preview.url ?? initialProductUrl ?? '');
   const [imported, setImported] = useState<Extract<LinkImportResult, { observation: unknown }> | null>(null);
   const [importStatus, setImportStatus] = useState('');
   const [importBusy, setImportBusy] = useState(false);
@@ -919,6 +922,7 @@ export function ProposalForm({
   }
 
   async function importLink(explicitHref?: string) {
+    if (!linkAutofillEnabled) return;
     const previous = discardSourceValues();
     clearImport();
     const url = cleanImportUrl(explicitHref ?? urlText);
@@ -1130,15 +1134,15 @@ export function ProposalForm({
         }
       }}>
         <div className="proposal-form-fields">
-          <div className="proposal-link-import space-y-2">
-            <div className="proposal-link-row">
+          <div className="space-y-2">
+            <div className={linkAutofillEnabled ? 'proposal-link-row' : undefined}>
               <label className="proposal-field">
                 <span>Product link <span className="proposal-optional">(product or booking)</span></span>
                 <input name="url" type="url" value={urlText}
                   onChange={event => {
                     cancelAutoImport();
                     const nextValue = event.target.value;
-                    const pasted = (event.nativeEvent as InputEvent).inputType === 'insertFromPaste';
+                    const pasted = linkAutofillEnabled && (event.nativeEvent as InputEvent).inputType === 'insertFromPaste';
                     // Reset the auto-import de-dup marker on any manual edit that is not the paste itself.
                     if (!pasted) autoImportedHref.current = null;
                     discardSourceValues();
@@ -1152,13 +1156,13 @@ export function ProposalForm({
                   placeholder="https://merchant.example/item" maxLength={2048} required={revision}
                   aria-invalid={urlError ? true : undefined} />
               </label>
-              <button type="button" className="ghost-button" disabled={!urlText.trim() || importBusy || busy} onClick={() => void importLink()}>
+              {linkAutofillEnabled && <button type="button" className="ghost-button" disabled={!urlText.trim() || importBusy || busy} onClick={() => void importLink()}>
                 {importBusy ? 'Importing…' : 'Import'}
-              </button>
+              </button>}
             </div>
             {urlError && <p role="alert" className="error-text proposal-inline-error">{urlError}</p>}
-            {importStatus && <p className="prompt-muted" role="status">{importStatus}</p>}
-            {imported && <div className="prompt-muted space-y-1">
+            {linkAutofillEnabled && importStatus && <p className="prompt-muted" role="status">{importStatus}</p>}
+            {linkAutofillEnabled && imported && <div className="prompt-muted space-y-1">
               <p>Source: {new URL(imported.observation.sourceUrl).hostname} · <time dateTime={imported.observation.observedAt}>{new Date(imported.observation.observedAt).toLocaleString()}</time></p>
               {imported.observation.priceCents !== undefined && <p>Observed USD estimate: ${dollars(imported.observation.priceCents)}. Check shipping, tax, and the all-in total.</p>}
               {imported.observation.warnings.includes('ambiguous') && <p>Multiple or conflicting prices were found. Enter the price for your selection.</p>}
