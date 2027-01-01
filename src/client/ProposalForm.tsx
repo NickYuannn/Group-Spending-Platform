@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { allocate, allocatePartial, MAX_CENTS, unallocatedCents } from '../shared/allocation.js';
 import { knownOfferSubtotalCents, type ManualOffer, type OfferSelection, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
-import { bookingOfferSourceName, cleanImportUrl, linkImportObservationSchema, sameImportLocation, suggestLinkMerchant, type LinkImportResult } from '../shared/linkImport.js';
+import { bookingOfferSourceName, cleanImportUrl, linkImportObservationSchema, sameImportLocation, suggestLinkDetails, type LinkImportResult } from '../shared/linkImport.js';
 import { DiscoveryPanel, OfferSummary, formatDollars, parseDollarCents, type SelectedOfferDraft } from './DiscoveryPanel.js';
 
 export type ProposalFormMember = { id: string; name: string };
@@ -693,9 +693,9 @@ export function ProposalForm({
   const [offerDraft, setOfferDraft] = useState<SelectedOfferDraft | null>(initialOffer);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [manualSeed, setManualSeed] = useState<ManualOffer | null>(null);
-  const [itemText, setItemText] = useState(() => initial?.item ?? initialOffer?.preview.title ?? '');
-  const initialMerchant = suggestLinkMerchant(initialProductUrl ?? '');
-  const [merchantText, setMerchantText] = useState(() => sourceOffer?.merchant ?? initialMerchant);
+  const [initialSuggestions] = useState(() => suggestLinkDetails(initialProductUrl ?? ''));
+  const [itemText, setItemText] = useState(() => initial?.item ?? initialOffer?.preview.title ?? initialSuggestions.item);
+  const [merchantText, setMerchantText] = useState(() => sourceOffer?.merchant ?? initialSuggestions.merchant);
   const [itemPriceText, setItemPriceText] = useState(() => sourceOffer ? dollars(sourceOffer.priceCents) : '');
   const [shippingText, setShippingText] = useState(() => (sourceOffer?.shipping.status === 'known' ? dollars(sourceOffer.shipping.cents) : ''));
   const [taxText, setTaxText] = useState(() => (sourceOffer?.tax.status === 'known' ? dollars(sourceOffer.tax.cents) : ''));
@@ -716,7 +716,7 @@ export function ProposalForm({
   const importRequest = useRef<AbortController | null>(null);
   const formEdits = useRef(new Set<string>());
   const sourceValues = useRef<Partial<Record<SourceField, string>>>(
-    !initial && initialOffer ? offerFieldValues(initialOffer.preview) : initialMerchant ? { merchant: initialMerchant } : {},
+    !initial && initialOffer ? offerFieldValues(initialOffer.preview) : { ...initialSuggestions },
   );
   const totalIsDerived = useRef(sourceValues.current.budget !== undefined);
   // Debounced auto-import on paste: fires one import after the field settles, never per keystroke.
@@ -1093,13 +1093,12 @@ export function ProposalForm({
     importRequest.current?.abort();
     const controller = new AbortController();
     importRequest.current = controller;
-    setUrlText(url.href);
     // Remember the imported link so an identical later paste does not auto-import again.
     autoImportedHref.current = url.href;
     setImportBusy(true);
     setImportStatus('Importing link…');
-    const editedWhileLoading = new Set<string>();
-    formEdits.current = editedWhileLoading;
+    const editedFields = formEdits.current;
+    const localSuggestions = suggestLinkDetails(url.href);
     try {
       const response = await fetch('/api/discovery/import', {
         method: 'POST',
@@ -1117,9 +1116,9 @@ export function ProposalForm({
       const observation = linkImportObservationSchema.parse(result.observation);
       const fill = (name: SourceField, value: string | undefined) => {
         const field = importFields[name];
-        const localMerchant = name === 'merchant' && sourceValues.current.merchant === field.value
-          && field.value === suggestLinkMerchant(url.href);
-        if (value === undefined || (field.value.trim() && !localMerchant) || editedWhileLoading.has(name)) return;
+        const untouchedSuggestion = (name === 'item' || name === 'merchant')
+          && sourceValues.current[name] === field.value && field.value === localSuggestions[name];
+        if (value === undefined || (field.value.trim() && !untouchedSuggestion) || editedFields.has(name)) return;
         sourceValues.current[name] = value;
         if (name === 'tax') setTaxUnit('amount');
         field.set(value);
@@ -1164,6 +1163,7 @@ export function ProposalForm({
     };
   }, []);
 
+  const hasLocalTitle = !!itemText && sourceValues.current.item === itemText && suggestLinkDetails(urlText).item === itemText;
   const offerMatchesUrl = !offerDraft || urlText.trim() === offerDraft.preview.url;
   const knownBooking = imported?.observation.kind === 'booking' || recognizedBookingLink || (
     sourceOffer?.provenance.kind === 'manual' && sourceOffer.provenance.sourceName === bookingOfferSourceName
@@ -1329,16 +1329,20 @@ export function ProposalForm({
                     const sameUrl = nextUrl !== null && nextUrl.href === cleanImportUrl(urlText)?.href;
                     if (!sameUrl) {
                       const previous = discardSourceValues();
+                      formEdits.current = new Set();
                       clearImport();
                       setBookingLink(false);
                       if (!sameImportLocation(urlText, nextValue)) setRecognizedBookingLink(false);
-                      const suggestion = suggestLinkMerchant(nextValue);
-                      if (suggestion && (!merchantText.trim() || merchantText === previous.merchant)) {
-                        sourceValues.current.merchant = suggestion;
-                        setMerchantText(suggestion);
+                      const suggestions = suggestLinkDetails(nextValue);
+                      for (const name of ['item', 'merchant'] as const) {
+                        const { value, set } = importFields[name];
+                        if (suggestions[name] && (!value.trim() || value === previous[name])) {
+                          sourceValues.current[name] = suggestions[name];
+                          set(suggestions[name]);
+                        }
                       }
                     }
-                    setUrlText(sameUrl && pasted && linkAutofillEnabled ? nextUrl.href : nextValue);
+                    setUrlText(nextValue);
                     if (linkAutofillEnabled && pasted) {
                       if (!sameUrl || autoImportTimer.current === null) scheduleAutoImport(nextValue);
                       if (!nextUrl && nextValue.trim()) setImportStatus(importMessages.invalid);
@@ -1365,7 +1369,9 @@ export function ProposalForm({
           <div className="proposal-row-title-merchant">
             <label className="proposal-field">
               <span>Item</span>
-              <input name="item" value={itemText} onChange={event => setItemText(event.target.value)} maxLength={200} required />
+              <input name="item" value={itemText} onChange={event => setItemText(event.target.value)} maxLength={200} required
+                aria-describedby={hasLocalTitle ? 'proposal-item-url-suggestion' : undefined} />
+              {hasLocalTitle && <span className="prompt-muted" id="proposal-item-url-suggestion">Suggested from the link. Check the item name.</span>}
             </label>
             <label className="proposal-field">
               <span>Merchant <span className="proposal-optional">(optional)</span></span>

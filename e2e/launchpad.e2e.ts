@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { LinkImportService } from '../src/server/linkImport.js';
 
-test('Discover continues into a manual draft with an optional editable link', async ({ page }) => {
+test('Discover suggests local product details and saves drafts with optional links', async ({ page }) => {
   await new Promise(resolve => setTimeout(resolve, 11_000));
-  test.skip(process.env.VITE_ENABLE_LINK_AUTOFILL === 'true', 'Exercises the default manual-only beta.');
+  test.skip(process.env.VITE_ENABLE_LINK_AUTOFILL === 'true', 'Exercises local-only autofill.');
   await page.setViewportSize({ width: 1280, height: 800 });
   const imports: string[] = [];
   await page.route('**/api/discovery/import', async route => {
@@ -72,6 +72,24 @@ test('Discover continues into a manual draft with an optional editable link', as
   await expect(productLink).toHaveValue('');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
 
+  const item = page.getByLabel('Item', { exact: true });
+  const merchant = page.getByLabel(/^Merchant/);
+  const amazonUrl = 'https://www.amazon.com/Hamilton-Beach-Microwave/dp/B07BMLFL3Q';
+  await link.fill(amazonUrl);
+  await continueButton.click();
+  await expect(productLink).toHaveValue(amazonUrl);
+  await expect(item).toHaveValue('Hamilton Beach Microwave');
+  await expect(item).toHaveAccessibleDescription(/Suggested from the link/);
+  await expect(merchant).toHaveValue('Amazon');
+  await expect(priceInput).toHaveValue('');
+  await priceInput.fill('44.01');
+  await page.getByLabel('Budget ($)').fill('50');
+  await expect(page.getByRole('list', { name: 'Estimated participant shares' })).toContainText('$44.01');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Hamilton Beach Microwave', exact: true })).toBeVisible();
+  await expect(page.getByText('Your share', { exact: true }).locator('..')).toContainText('$44.01');
+  await discover.click();
+
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(link).toBeVisible();
   await expect(continueButton).toBeInViewport();
@@ -95,18 +113,35 @@ test('Discover continues into a manual draft with an optional editable link', as
   await expect(productLink).toHaveValue(originalUrl);
   await expect(page.getByRole('button', { name: 'Import', exact: true })).toHaveCount(0);
 
-  // Use the same paste interaction that schedules an import when autofill is enabled.
+  await expect(item).toHaveValue('');
+  await expect(merchant).toHaveValue('unlisted-merchant.example');
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-  const editedUrl = 'https://another-merchant.example/booking';
   await page.clock.install();
-  await page.evaluate(text => navigator.clipboard.writeText(text), editedUrl);
-  await productLink.selectText();
-  await productLink.press('ControlOrMeta+v');
+  const pasteLink = async (url: string) => {
+    await page.evaluate(text => navigator.clipboard.writeText(text), url);
+    await productLink.selectText();
+    await productLink.press('ControlOrMeta+v');
+  };
+  const targetUrl = 'https://www.target.com/p/6-person-camping-tent/-/A-91234567';
+  await pasteLink(targetUrl);
+  await expect(item).toHaveValue('6 person camping tent');
+  await expect(merchant).toHaveValue('Target');
+  await pasteLink('https://amzn.to/3yeHF7L');
+  await expect(item).toHaveValue('');
+  await pasteLink(targetUrl);
+  await expect(item).toHaveValue('6 person camping tent');
+  await item.fill('Linked draft');
+  await merchant.fill('My merchant');
+  const editedUrl = 'https://www.ikea.com/us/en/p/kivik-sofa-39384149/';
+  await pasteLink(editedUrl);
   await expect(productLink).toHaveValue(editedUrl);
+  await expect(item).toHaveValue('Linked draft');
+  await expect(merchant).toHaveValue('My merchant');
+  await expect(priceInput).toHaveValue('');
   await page.clock.runFor(700);
-  await expect(page.getByLabel('Item', { exact: true })).toHaveValue('');
-  await page.getByLabel('Item', { exact: true }).fill('Linked draft');
+  await priceInput.fill('40.01');
   await page.getByLabel('Budget ($)').fill('50');
+  await expect(page.getByRole('list', { name: 'Estimated participant shares' })).toContainText('$40.01');
   const withLink = page.waitForResponse(response => response.request().method() === 'POST' && /\/api\/groups\/[^/]+\/proposals$/.test(response.url()));
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   const linkResponse = await withLink;
@@ -114,6 +149,7 @@ test('Discover continues into a manual draft with an optional editable link', as
   expect(linkedDraft).toMatchObject({ status: 'DRAFT' });
   expect(linkResponse.request().postDataJSON().productUrl).toBe(editedUrl);
   await expect(page.getByRole('heading', { name: 'Linked draft', exact: true })).toBeVisible();
+  await expect(page.getByText('Your share', { exact: true }).locator('..')).toContainText('$40.01');
   expect(imports).toEqual([]);
 
   await focused.getByRole('button', { name: 'Edit draft' }).click();
@@ -279,8 +315,8 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await page.getByRole('button', { name: 'Back to Discover', exact: true }).click();
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole('heading', { name: 'Plan a purchase' })).toBeVisible();
-  const url = 'https://vendor.example/products/kettle';
-  const secondUrl = 'https://other-vendor.example/products/kettle';
+  const url = 'https://vendor.example/products/steel-kettle';
+  const secondUrl = 'https://other-vendor.example/products/travel-kettle';
   const service = new LinkImportService([
     { host: 'vendor.example', pathPrefix: '/products/', kind: 'product', merchant: 'Fixture merchant', permissionReference: 'Local fixture' },
     { host: 'other-vendor.example', pathPrefix: '/products/', kind: 'product', merchant: 'Second merchant', permissionReference: 'Local fixture' },
@@ -315,7 +351,7 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
     await route.fulfill({
       json: requested !== secondUrl ? { status: 'unsupported' }
         : attempts === 1 ? { status: 'blocked' }
-        : partialResult,
+        : attempts === 2 ? partialResult : secondResult,
     });
   });
   const launchpadLink = page.getByRole('textbox', { name: 'Paste a product or booking link' });
@@ -325,6 +361,7 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await expect(field).toBeFocused();
 
   await expect(page.getByLabel(/^Merchant/)).toHaveValue('vendor.example');
+  await expect(page.getByLabel('Item', { exact: true })).toHaveValue('Steel kettle');
   await expect.poll(() => requests).toEqual([url]);
   await expect(page.getByText(/Importing link/)).toBeVisible();
   await page.getByLabel('Item', { exact: true }).fill('My kettle');
@@ -362,7 +399,7 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await expect(page.getByLabel('Item price ($)')).toHaveValue('49.99');
   await expect(page.getByText(/Some details were unavailable/)).toBeVisible();
   expect(requests).toEqual([url, staleUrl, secondUrl, secondUrl]);
-  await expect(field).toHaveValue(secondUrl);
+  await expect(field).toHaveValue(secondUrl + '?utm_medium=test');
   await expect(page.getByLabel(/^Merchant/)).toHaveValue('Second merchant');
   await expect(page.getByLabel('Item', { exact: true })).toHaveValue('My kettle');
   await expect(page.getByLabel('Estimated total ($)')).toHaveValue('');
@@ -399,6 +436,7 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await page.evaluate(text => navigator.clipboard.writeText(text), secondUrl);
   await page.keyboard.press('ControlOrMeta+v');
   await expect(page.getByLabel('Item price ($)')).toHaveValue('49.99');
+  await expect(page.getByLabel('Item', { exact: true })).toHaveValue('Fixture title');
   await page.getByLabel('Item', { exact: true }).fill('Mobile kettle');
   await page.getByLabel('Item price ($)').fill('39.01');
   await page.getByLabel('Shipping ($)').fill('0');
