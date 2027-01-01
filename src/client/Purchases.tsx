@@ -119,7 +119,7 @@ export function Purchases({
   const editing = editBase !== null;
   const [stagedOffer, setStagedOffer] = useState<PendingOffer | null>(null);
   const [formKey, setFormKey] = useState('new');
-  const [groupGuests, setGroupGuests] = useState<Array<{ id: string; displayName: string }>>([]);
+  const [groupGuestState, setGroupGuestState] = useState<{ groupId: string; guests: Array<{ id: string; displayName: string }> } | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'delete' | 'cancel' | null>(null);
   const [cancelReason, setCancelReason] = useState('');
@@ -165,18 +165,20 @@ export function Purchases({
     const req = latestGuests.current;
     if (!creating || !active || groupOwnerId !== userId) {
       req.invalidate();
-      setGroupGuests([]);
       return;
     }
     let listening = true;
     req(() => request(`/api/groups/${groupId}/guest-members`))
       .then((data: { guestMembers?: Array<{ id: string; displayName: string; canJoinProposals?: boolean }> } | undefined) => {
         if (!listening || !data) return;
-        setGroupGuests((data.guestMembers ?? [])
-          .filter(guest => guest.canJoinProposals)
-          .map(({ id, displayName }) => ({ id, displayName })));
+        setGroupGuestState({
+          groupId,
+          guests: (data.guestMembers ?? [])
+            .filter(guest => guest.canJoinProposals)
+            .map(({ id, displayName }) => ({ id, displayName })),
+        });
       })
-      .catch(() => { if (listening) setGroupGuests([]); });
+      .catch(() => { if (listening) setGroupGuestState({ groupId, guests: [] }); });
     return () => { listening = false; req.invalidate(); };
   }, [creating, active, groupId, groupOwnerId, userId]);
 
@@ -307,7 +309,18 @@ export function Purchases({
       if (creating) { const result = await request(`/api/groups/${groupId}/proposals`, json('POST', body)); id = result.id; }
       else if (editBase && editVersion && !editIsStale) {
         const revision = editBase.proposal.status !== 'DRAFT';
-        await request(`/api/proposals/${id}/${revision ? 'revision' : 'draft'}`, json('PUT', { ...body, expectedVersion: editVersion.version, ...(revision ? { buyerId: String(form.get('buyer') ?? '') } : {}) }));
+        const existingDraftGuests = !revision ? (editVersion.guestParticipants ?? []) : [];
+        const guestDraftFields = existingDraftGuests.length > 0
+          ? (totalCents !== null && mode === 'custom'
+              ? { guestParticipantShares: existingDraftGuests.map(guest => ({ participantId: guest.participantId, amountCents: cents(form.get(`existing-guest-share-${guest.participantId}`)) ?? 0 })) }
+              : { preserveGuests: true })
+          : {};
+        await request(`/api/proposals/${id}/${revision ? 'revision' : 'draft'}`, json('PUT', {
+          ...body,
+          ...guestDraftFields,
+          expectedVersion: editVersion.version,
+          ...(revision ? { buyerId: String(form.get('buyer') ?? '') } : {}),
+        }));
       } else {
         throw new ProposalConflict('The proposal changed.');
       }
@@ -517,7 +530,8 @@ export function Purchases({
         groupId={groupId}
         groupName={groupName}
         members={members}
-        groupGuests={creating && groupOwnerId === userId ? groupGuests : undefined}
+        groupGuests={creating && groupOwnerId === userId && groupGuestState?.groupId === groupId ? groupGuestState.guests : undefined}
+        existingGuests={editing && editBase.proposal.status === 'DRAFT' ? editVersion?.guestParticipants?.map(g => ({ participantId: g.participantId, displayName: g.displayName, amountCents: g.amountCents })) : undefined}
         initial={creating ? undefined : editVersion}
         initialOffer={creating ? stagedOffer?.offer ?? null : editVersion?.offer ? { selection: { source: 'existing', id: editVersion.offer.id }, preview: editVersion.offer } : null}
         initialRequirements={creating ? stagedOffer?.requirements : undefined}

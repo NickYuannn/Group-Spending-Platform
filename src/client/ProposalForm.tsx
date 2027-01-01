@@ -568,6 +568,7 @@ export function ProposalForm({
   groupName,
   members,
   groupGuests,
+  existingGuests,
   initial,
   initialOffer,
   initialRequirements,
@@ -582,6 +583,7 @@ export function ProposalForm({
   groupName?: string;
   members: ProposalFormMember[];
   groupGuests?: Array<{ id: string; displayName: string }>;
+  existingGuests?: Array<{ participantId: string; displayName: string; amountCents?: number | null }>;
   initial?: ProposalVersionLike;
   initialOffer: SelectedOfferDraft | null;
   initialRequirements?: string;
@@ -594,7 +596,10 @@ export function ProposalForm({
 }) {
   const sourceOffer = initialOffer?.preview ?? initial?.offer ?? null;
   const [mode, setMode] = useState<'equal' | 'custom'>(initial?.allocation?.mode ?? 'equal');
-  const [participants, setParticipants] = useState<string[]>(() => initial?.participantIds ?? members.map(member => member.id));
+  const [participants, setParticipants] = useState<string[]>(() => [
+    ...(initial?.participantIds ?? members.map(member => member.id)),
+    ...(existingGuests ?? []).map(guest => `existing-guest:${guest.participantId}`),
+  ]);
   const [offerDraft, setOfferDraft] = useState<SelectedOfferDraft | null>(initialOffer);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [manualSeed, setManualSeed] = useState<ManualOffer | null>(null);
@@ -638,22 +643,30 @@ export function ProposalForm({
   const [customUnit, setCustomUnit] = useState<'amount' | 'percent'>('amount');
   const [shareValues, setShareValues] = useState<Record<string, string>>(() => {
     if (initial?.allocation?.mode !== 'custom') return {};
-    return Object.fromEntries(initial.allocation.shares.map(share => [share.userId, dollars(share.amountCents)]));
+    const initialShares: Record<string, string> = Object.fromEntries(initial.allocation.shares.map(share => [share.userId, dollars(share.amountCents)]));
+    for (const guest of existingGuests ?? []) {
+      if (guest.amountCents != null) initialShares[`existing-guest:${guest.participantId}`] = dollars(guest.amountCents);
+    }
+    return initialShares;
   });
   const [percentValues, setPercentValues] = useState<Record<string, string>>({});
   const [sharesDirty, setSharesDirty] = useState(() => initial?.allocation?.mode === 'custom');
   const prevGroupIdRef = useRef<string | undefined>(groupId);
   const guestFormMembers = useMemo(
-    () => (groupGuests ?? []).map(guest => ({ id: `guest:${guest.id}`, rawId: guest.id, name: guest.displayName })),
+    () => (groupGuests ?? []).map(guest => ({ id: `guest:${guest.id}`, rawId: guest.id, name: guest.displayName, existing: false })),
     [groupGuests],
   );
+  const existingGuestFormMembers = useMemo(
+    () => (existingGuests ?? []).map(guest => ({ id: `existing-guest:${guest.participantId}`, rawId: guest.participantId, name: guest.displayName, existing: true })),
+    [existingGuests],
+  );
   const allSelectableMembers = useMemo<ProposalFormMember[]>(
-    () => [...members, ...guestFormMembers.map(({ id, name }) => ({ id, name }))],
-    [members, guestFormMembers],
+    () => [...members, ...guestFormMembers.map(({ id, name }) => ({ id, name })), ...existingGuestFormMembers.map(({ id, name }) => ({ id, name }))],
+    [members, guestFormMembers, existingGuestFormMembers],
   );
   const guestRawIdByKey = useMemo(
-    () => new Map(guestFormMembers.map(guest => [guest.id, guest.rawId])),
-    [guestFormMembers],
+    () => new Map([...guestFormMembers, ...existingGuestFormMembers].map(guest => [guest.id, { rawId: guest.rawId, existing: guest.existing }])),
+    [guestFormMembers, existingGuestFormMembers],
   );
 
   useEffect(() => {
@@ -844,7 +857,8 @@ export function ProposalForm({
         if (totalCents !== null) {
           const memberIds = form.getAll('participant').map(String);
           const guestIds = form.getAll('groupGuest').map(id => `guest:${String(id)}`);
-          const ids = [...memberIds, ...guestIds];
+          const existingGuestKeys = existingGuestFormMembers.map(guest => guest.id);
+          const ids = [...memberIds, ...guestIds, ...existingGuestKeys];
           if (customUnit === 'percent') {
             const entries = ids.map(id => {
               const bps = parsePercentBasisPoints(percentValues[id] ?? '');
@@ -863,6 +877,9 @@ export function ProposalForm({
           }
           for (const guestId of form.getAll('groupGuest').map(String)) {
             cents(form.get(`guest-share-${guestId}`));
+          }
+          for (const guest of existingGuestFormMembers) {
+            cents(form.get(`existing-guest-share-${guest.rawId}`));
           }
         }
       } catch (error) {
@@ -1338,6 +1355,16 @@ export function ProposalForm({
                     </label>
                   );
                 })}
+                {existingGuestFormMembers.map(guest => (
+                  <label className="participant-chip is-selected" key={guest.id}>
+                    <input type="checkbox" checked disabled readOnly />
+                    <span className="member-avatar participant-chip-avatar" aria-hidden="true">
+                      {memberInitial(guest.name)}
+                    </span>
+                    <span className="participant-chip-name">{guest.name}</span>
+                    <span className="guest-kind-tag">Guest</span>
+                  </label>
+                ))}
               </div>
             </fieldset>
 
@@ -1374,8 +1401,10 @@ export function ProposalForm({
                 )}
               </div>
               {activeParticipants.map(member => {
-                const rawGuestId = guestRawIdByKey.get(member.id);
-                const shareInputName = rawGuestId ? `guest-share-${rawGuestId}` : `share-${member.id}`;
+                const guestMeta = guestRawIdByKey.get(member.id);
+                const shareInputName = guestMeta
+                  ? (guestMeta.existing ? `existing-guest-share-${guestMeta.rawId}` : `guest-share-${guestMeta.rawId}`)
+                  : `share-${member.id}`;
                 const shareValue = shareValues[member.id] ?? '';
                 const shareCents = tryParseCents(shareValue);
                 const pctValue = percentValues[member.id] ?? '';

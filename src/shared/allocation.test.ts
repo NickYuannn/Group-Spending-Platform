@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { allocate, allocateNegotiation, allocatePartial, MAX_CENTS, unallocatedCents } from './allocation.js';
-import { createProposalSchema, editProposalSchema, proposalDraftSchema, reviseProposalSchema } from './contracts.js';
+import { createProposalSchema, editDraftProposalSchema, editProposalSchema, proposalDraftSchema, reviseProposalSchema } from './contracts.js';
 
 describe('integer-cent allocation', () => {
   it('assigns remainders in ascending participant ID order regardless of input order', () => {
@@ -166,5 +166,41 @@ describe('createProposalSchema group guest selection', () => {
     }).success).toBe(false);
     expect(editProposalSchema.safeParse({ ...base, expectedVersion: 1, groupGuestMemberIds: [guestA] }).success).toBe(false);
     expect(reviseProposalSchema.safeParse({ ...base, expectedVersion: 1, buyerId: 'owner', allocation: { mode: 'equal' }, groupGuestMemberIds: [guestA] }).success).toBe(false);
+  });
+
+  it('supports 128-character member IDs and validates editDraftProposalSchema guest preservation', () => {
+    const longMemberId = 'a'.repeat(128);
+    expect(createProposalSchema.safeParse({
+      ...base,
+      participantIds: [longMemberId],
+      groupGuestMemberIds: [guestA],
+      allocation: { mode: 'custom', shares: [{ userId: longMemberId, amountCents: 6000 }] },
+      guestShares: [{ groupGuestMemberId: guestA, amountCents: 4000 }],
+    }).success).toBe(true);
+
+    expect(editDraftProposalSchema.safeParse({
+      ...base, expectedVersion: 1, totalCents: null, preserveGuests: true,
+    }).success).toBe(true);
+    expect(editDraftProposalSchema.safeParse({
+      ...base, expectedVersion: 1, allocation: { mode: 'equal' }, preserveGuests: true,
+    }).success).toBe(true);
+    expect(editDraftProposalSchema.safeParse({
+      ...base,
+      expectedVersion: 1,
+      allocation: { mode: 'custom', shares: [{ userId: 'owner', amountCents: 7000 }] },
+      guestParticipantShares: [{ participantId: 'tp-guest-1', amountCents: 3000 }],
+    }).success).toBe(true);
+    expect(editDraftProposalSchema.safeParse({
+      ...base, expectedVersion: 1, allocation: { mode: 'custom', shares: [{ userId: 'owner', amountCents: 10000 }] },
+      preserveGuests: true,
+    }).success).toBe(false);
+    expect(editDraftProposalSchema.safeParse({
+      ...base, expectedVersion: 1, preserveGuests: true,
+      guestParticipantShares: [{ participantId: 'tp-guest-1', amountCents: 10000 }],
+    }).success).toBe(false);
+    expect(editDraftProposalSchema.safeParse({
+      ...base, expectedVersion: 1, totalCents: null,
+      guestParticipantShares: [{ participantId: 'tp-guest-1', amountCents: 0 }],
+    }).success).toBe(false);
   });
 });

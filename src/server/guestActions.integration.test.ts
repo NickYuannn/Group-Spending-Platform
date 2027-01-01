@@ -313,6 +313,41 @@ describe('guest negotiation, approval, claim and external payment reporting (#93
     expect(pendingDraft.statusCode, pendingDraft.body).toBe(201);
     const pendingV1 = (await get(owner.cookie, `/api/proposals/${pendingDraft.json().id}`)).json().versions[0];
     expect(pendingV1.guestParticipants[0]).toMatchObject({ displayName: 'Jordan', amountCents: null });
+    const pendingGuestPid = pendingV1.guestParticipants[0].participantId as string;
+
+    const put = (cookie: string, url: string, payload: object) =>
+      app.inject({ method: 'PUT', url, headers: { cookie, origin: baseURL }, payload });
+    // Editing a mixed draft without preserving guests must fail closed (409) instead of dropping them.
+    expect((await put(owner.cookie, `/api/proposals/${pendingDraft.json().id}/draft`, {
+      item: 'Tent', budgetCents: 15000, totalCents: 10000, requirements: '', productUrl: 'https://merchant.example/tent',
+      participantIds: [owner.id], allocation: { mode: 'equal' }, expectedVersion: 1,
+    })).statusCode).toBe(409);
+    // Preserving guests keeps the exact participantId and splits the new total across owner + guest.
+    const editedEqual = await put(owner.cookie, `/api/proposals/${pendingDraft.json().id}/draft`, {
+      item: 'Tent', budgetCents: 15000, totalCents: 10000, requirements: '', productUrl: 'https://merchant.example/tent',
+      participantIds: [owner.id], allocation: { mode: 'equal' }, expectedVersion: 1, preserveGuests: true,
+    });
+    expect(editedEqual.statusCode, editedEqual.body).toBe(200);
+    const pendingV2 = (await get(owner.cookie, `/api/proposals/${pendingDraft.json().id}`)).json().versions[1];
+    expect(pendingV2.guestParticipants).toEqual([expect.objectContaining({ participantId: pendingGuestPid, amountCents: 5000 })]);
+    expect(pendingV2.allocation.shares).toEqual([{ userId: owner.id, amountCents: 5000 }]);
+    // Custom edit with mismatched guest participant fails closed (409).
+    expect((await put(owner.cookie, `/api/proposals/${pendingDraft.json().id}/draft`, {
+      item: 'Tent', budgetCents: 15000, totalCents: 10000, requirements: '', productUrl: 'https://merchant.example/tent',
+      participantIds: [owner.id], allocation: { mode: 'custom', shares: [{ userId: owner.id, amountCents: 6000 }] },
+      guestParticipantShares: [{ participantId: 'wrong-pid', amountCents: 4000 }], expectedVersion: 2,
+    })).statusCode).toBe(409);
+    // Custom edit with matching guest participant preserves identity and updates shares.
+    const editedCustom = await put(owner.cookie, `/api/proposals/${pendingDraft.json().id}/draft`, {
+      item: 'Tent', budgetCents: 15000, totalCents: 10000, requirements: '', productUrl: 'https://merchant.example/tent',
+      participantIds: [owner.id], allocation: { mode: 'custom', shares: [{ userId: owner.id, amountCents: 6000 }] },
+      guestParticipantShares: [{ participantId: pendingGuestPid, amountCents: 4000 }], expectedVersion: 2,
+    });
+    expect(editedCustom.statusCode, editedCustom.body).toBe(200);
+    const pendingV3 = (await get(owner.cookie, `/api/proposals/${pendingDraft.json().id}`)).json().versions[2];
+    expect(pendingV3.guestParticipants).toEqual([expect.objectContaining({ participantId: pendingGuestPid, amountCents: 4000 })]);
+    expect(pendingV3.allocation.shares).toEqual([{ userId: owner.id, amountCents: 6000 }]);
+    expect((await post(owner.cookie, `/api/proposals/${pendingDraft.json().id}/submit`, { expectedVersion: 3 })).statusCode).toBe(200);
   });
 
   it('allows a current guest to accept a scoped join request while preserving odd-cent splits and identity', async () => {
