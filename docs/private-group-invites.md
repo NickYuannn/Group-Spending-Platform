@@ -39,7 +39,7 @@ Three admission models are intentionally kept completely separate:
 | --- | --- | --- | --- | --- |
 | Account-only group invites (existing) | `/api/groups/:id/invitations`, `/api/invitations/*`, `/#invite=<token>` | `invitation`, `membership` | `better-auth.session_token` | Full group member account |
 | Transaction-only guest links (`#90`) | `/api/proposals/:id/guests`, `/api/guest/*`, `/#guest=<token>` | `transaction_participant`, `guest_invitation`, `guest_session` | `octo_guest_session` (`Path=/api/guest`) | Single shared proposal/receipt |
-| Private group guest invites | `/api/groups/:id/private-invites`, `/api/groups/:id/guest-members`, `/api/group-guest/*`, `/#group-guest=<token>` | `private_group_invite`, `group_guest_member`, `group_invite_attempt`, `group_guest_throttle` | `octo_group_guest_session` (`Path=/api/group-guest`) | Group-local admission and explicitly assigned recurring agreements |
+| Private group invites | `/api/groups/:id/private-invites`, `/api/groups/:id/guest-members`, `/api/group-guest/*`, `/#group-guest=<token>` | `private_group_invite`, `group_guest_member`, `private_group_account_request`, `group_invite_attempt`, `group_guest_throttle` | `octo_group_guest_session` for guests, `better-auth.session_token` for regular accounts | Group-local proposal and agreement access for guests, standard group membership for admitted regular accounts |
 
 `octo_group_guest_session` is rejected (`401`) on `/api/me`, `/api/groups/*`, `/api/proposals/*`, and `/api/guest/*`. It never grants access to member directories, historical expenses, or organizer actions.
 

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 
 test('returning group guests draft proposals and review recurring terms', async ({ browser }) => {
+  test.setTimeout(150_000);
   await new Promise(resolve => setTimeout(resolve, 11_000));
   const owner = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const guest = await browser.newContext({ viewport: { width: 390, height: 844 } });
@@ -132,6 +133,20 @@ test('returning group guests draft proposals and review recurring terms', async 
     await expect(guestPage.getByRole('heading', { name: 'Internet', exact: true })).toBeVisible();
     await guestPage.getByRole('button', { name: 'Withdraw future consent' }).click();
     await expect(guestPage.getByText('Paused', { exact: false })).toBeVisible();
+    const destinationEmail = randomUUID() + '@example.test';
+    await guestPage.getByRole('button', { name: 'Link to a regular account' }).click();
+    await guestPage.getByRole('button', { name: 'Create a regular account' }).click();
+    await guestPage.getByLabel('Name', { exact: true }).fill('Linked utility guest');
+    await guestPage.getByLabel('Email').fill(destinationEmail);
+    await guestPage.getByLabel('Account password').fill('example-linked-account-password');
+    await guestPage.getByRole('button', { name: 'Continue', exact: true }).click();
+    await expect(guestPage.getByText(`Link your guest history to Linked utility guest (${destinationEmail}).`)).toBeVisible();
+    await guestPage.getByLabel('Move my guest history to this account and end guest sign-in.').check();
+    await guestPage.getByRole('button', { name: 'Link guest history' }).click();
+    await expect(guestPage).toHaveURL(/\/account$/);
+    await expect(guestPage.getByText(draftTitles[0], { exact: true })).toBeVisible();
+    await guestPage.getByRole('link', { name: 'Recurring agreements for Household bills' }).click();
+    await expect(guestPage.getByRole('heading', { name: 'Internet', exact: true })).toBeVisible();
   } finally {
     await Promise.all([owner, guest, secondGuest, ...returningGuests].map(context => context.close()));
   }

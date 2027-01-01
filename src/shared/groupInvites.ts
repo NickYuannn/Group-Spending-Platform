@@ -75,7 +75,10 @@ const guestJoinFields = {
 export const groupGuestJoinSchema = z.union([
   z.object({ ...guestJoinFields, username: guestUsernameSchema, password: guestPasswordSchema }).strict(),
   z.object({ ...guestJoinFields, username: z.undefined().optional(), password: z.undefined().optional() }).strict(),
-  z.object({ token: groupInviteTokenSchema, code: groupJoinCodeSchema.optional(), useAccount: z.literal(true) }).strict(),
+  z.object({
+    token: groupInviteTokenSchema, code: groupJoinCodeSchema.optional(), useAccount: z.literal(true),
+    destinationAccountId: z.string().min(1).max(255),
+  }).strict(),
 ]);
 
 export const privateGroupInviteParamsSchema = z.object({

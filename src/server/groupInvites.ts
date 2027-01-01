@@ -690,6 +690,9 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
     }
     const accountId = accountJoin ? await actor(request) : null;
     if (accountJoin && !accountId) return reply.code(401).send({ error: 'Sign in to your account first' });
+    if ('useAccount' in input.data && input.data.destinationAccountId !== accountId) {
+      return reply.code(409).send({ error: 'Your signed-in account changed. Review the account before joining.' });
+    }
     if (username && !(await reserveAttempt('signup', request.ip, 8))) return throttled(reply);
     const passwordHash = password === undefined ? null : await hashPassword(password);
     const recoveryKey = username === undefined ? null : generateGroupInviteToken();
@@ -1013,7 +1016,10 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
   app.post('/api/group-guest/convert', async (request, reply) => {
     if (request.headers.origin !== expectedOrigin) return reply.code(403).send({ error: 'Forbidden origin' });
     if (!(await reserveAttempt('convert', request.ip, 8))) return throttled(reply);
-    if (!z.strictObject({ confirm: z.literal(true) }).safeParse(request.body).success) {
+    const input = z.strictObject({
+      confirm: z.literal(true), destinationAccountId: z.string().min(1).max(255),
+    }).safeParse(request.body);
+    if (!input.success) {
       return reply.code(400).send({ error: 'Confirm that you want to link your guest history' });
     }
     const userId = await actor(request);
@@ -1021,11 +1027,15 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
     if (!userId || guest?.status !== 'active' || !guest.username) {
       return reply.code(401).send({ error: 'Both account sessions are required' });
     }
+    if (input.data.destinationAccountId !== userId) {
+      return reply.code(409).send({ error: 'Your signed-in account changed. Review the destination before linking.' });
+    }
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
       const activeAccount = await lockActiveAccount(client, userId);
-      const group = await lockGroup(client, guest.groupId, 'FOR UPDATE');
+      // Block concurrent admissions and group-scoped mutations without blocking FK key-share locks.
+      const group = await lockGroup(client, guest.groupId, 'FOR NO KEY UPDATE');
       if (!activeAccount || !group) {
         await client.query('ROLLBACK');
         return reply.code(401).send({ error: 'Both account sessions are required' });

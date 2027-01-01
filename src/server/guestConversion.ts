@@ -5,6 +5,7 @@ import type { Pool } from 'pg';
 import { z } from 'zod';
 import { buildClearedGuestSessionCookie, type SubjectType } from '../shared/guest.js';
 import type { Auth } from './auth.js';
+import { lockGroup } from './deletionGuards.js';
 import {
   getAuthenticatedGuest,
   revokeActiveGuestSessions,
@@ -73,7 +74,25 @@ export function registerGuestConversion(
     try {
       await client.query('BEGIN');
 
-      // Canonical lock order: transaction_participant first, then guest_invitation / guest_session.
+      // Both conversion paths lock the account, group and subject before participant rows.
+      const account = await client.query('SELECT id FROM "user" WHERE id = $1 AND "deletedAt" IS NULL FOR KEY SHARE', [authUserId]);
+      const subjectTable = guest.subjectType === 'proposal' ? 'proposal' : 'receipt_expense';
+      const candidate = await client.query<{ groupId: string }>(
+        `SELECT "groupId" FROM "${subjectTable}" WHERE id = $1`, [guest.subjectId],
+      );
+      const group = account.rowCount && candidate.rowCount
+        ? await lockGroup(client, candidate.rows[0].groupId, 'FOR SHARE') : null;
+      if (!group) {
+        await client.query('ROLLBACK');
+        return reply.code(401).send({ error: 'Active guest session and account are required' });
+      }
+      const subject = await client.query(
+        `SELECT id FROM "${subjectTable}" WHERE id = $1 AND "groupId" = $2 FOR UPDATE`, [guest.subjectId, group.id],
+      );
+      if (!subject.rowCount) {
+        await client.query('ROLLBACK');
+        return reply.code(401).send({ error: 'Active guest session required' });
+      }
       const participantRes = await client.query<{
         id: string;
         subjectType: SubjectType;

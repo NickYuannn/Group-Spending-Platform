@@ -138,8 +138,17 @@ describe('guest negotiation, approval, claim and external payment reporting (#93
       amount: { kind: 'fixed', cents: 6000 }, allocation: { mode: 'equal' }, payoutMethodId: null,
     });
     expect(agreement.statusCode, agreement.body).toBe(201);
-    expect((await request('POST', '/api/group-guest/convert', owner.cookie + '; ' + guest, { confirm: true })).statusCode).toBe(409);
-    const convert = () => request('POST', '/api/group-guest/convert', destination.cookie + '; ' + guest, { confirm: true });
+    const switched = await request('POST', '/api/group-guest/convert', destination.cookie + '; ' + guest, {
+      confirm: true, destinationAccountId: owner.id,
+    });
+    expect(switched.statusCode).toBe(409);
+    expect(switched.json().error).toContain('signed-in account changed');
+    expect((await request('POST', '/api/group-guest/convert', owner.cookie + '; ' + guest, {
+      confirm: true, destinationAccountId: owner.id,
+    })).statusCode).toBe(409);
+    const convert = () => request('POST', '/api/group-guest/convert', destination.cookie + '; ' + guest, {
+      confirm: true, destinationAccountId: destination.id,
+    });
     expect((await Promise.all([convert(), convert()])).map(response => response.statusCode).sort()).toEqual([200, 401]);
     expect((await request('GET', guestUrl, guest)).statusCode).toBe(401);
     expect((await request('GET', url, destination.cookie)).statusCode).toBe(404);
@@ -157,6 +166,47 @@ describe('guest negotiation, approval, claim and external payment reporting (#93
     const consent = await pool.query('SELECT "participantKey" FROM recurring_consent WHERE "templateId" = $1', [agreement.json().id]);
     expect(consent.rows).toEqual([{ participantKey: 'g:' + guestId }]);
     expect((await request('GET', '/api/group-guest/recurring-templates?linkedGroup=' + group, owner.cookie)).statusCode).toBe(404);
+  });
+
+  it('serializes persistent and one-off conversions to the same account and proposal', async () => {
+    const [owner, destination] = await Promise.all([42, 43].map(signup));
+    const post = (cookie: string, url: string, payload: object) =>
+      app.inject({ method: 'POST', url, headers: { cookie, origin: baseURL }, payload });
+    const groupId = (await post(owner.cookie, '/api/groups', { name: 'Mixed conversion' })).json().id;
+    const invite = await post(owner.cookie, `/api/groups/${groupId}/private-invites`, { mode: 'link_only' });
+    const token = new URLSearchParams(new URL(invite.json().link).hash.slice(1)).get('group-guest');
+    const joined = await post('', '/api/group-guest/join', {
+      token, username: 'conversion-race', displayName: 'Persistent guest', password: 'persistent-guest-test-password',
+    });
+    expect(joined.statusCode, joined.body).toBe(200);
+    const groupCookie = joined.cookies.find(cookie => cookie.name === GROUP_GUEST_SESSION_COOKIE_NAME)!;
+    const guestId = (await app.inject({ url: `/api/groups/${groupId}/guest-members`, headers: { cookie: owner.cookie } })).json().guestMembers[0].id;
+    const draft = await post(owner.cookie, `/api/groups/${groupId}/proposals`, {
+      item: 'Shared tent', budgetCents: 10000, totalCents: null, requirements: '', productUrl: null, participantIds: [owner.id],
+    });
+    expect(draft.statusCode, draft.body).toBe(201);
+    const proposalId = draft.json().id;
+    const path = `/api/proposals/${proposalId}/guests`;
+    expect((await post(owner.cookie, path, { groupGuestMemberId: guestId })).statusCode).toBe(201);
+    const invited = await post(owner.cookie, path, { displayName: 'One-off guest' });
+    expect(invited.statusCode).toBe(201);
+    const legacy = await post('', '/api/guest/redeem', { token: tokenFromLink(invited.json().invitation.link) });
+    expect(legacy.statusCode).toBe(200);
+    const legacyCookie = guestCookiePair(legacy.headers);
+    const responses = await Promise.all([
+      post(destination.cookie + '; ' + groupCookie.name + '=' + groupCookie.value, '/api/group-guest/convert',
+        { confirm: true, destinationAccountId: destination.id }),
+      post(destination.cookie + '; ' + legacyCookie, '/api/guest/convert', { confirm: true }),
+    ]);
+    expect(responses.map(result => result.statusCode).sort(), responses.map(result => result.body).join('\n')).toEqual([200, 409]);
+    const participants = await pool.query(
+      `SELECT "userId", status FROM transaction_participant WHERE "subjectType" = 'proposal'
+       AND "subjectId" = $1 AND kind = 'guest' ORDER BY status`, [proposalId],
+    );
+    expect(participants.rows).toEqual([
+      { userId: null, status: 'active' },
+      { userId: destination.id, status: 'converted' },
+    ]);
   });
 
   it('allows a current guest to accept a scoped join request while preserving odd-cent splits and identity', async () => {

@@ -219,15 +219,17 @@ describe('private group invite links with optional codes and approval', () => {
       headers: { origin: baseURL, cookie }, payload: { token, ...payload },
     });
     const wrongCode = invite.joinCode === '000000' ? '111111' : '000000';
-    expect((await join('', { useAccount: true, code: invite.joinCode })).statusCode).toBe(401);
-    expect((await join(account.cookie, { useAccount: true, code: wrongCode })).statusCode).toBe(403);
-    expect((await join(account.cookie, { useAccount: true, code: invite.joinCode })).json()).toEqual({
+    const accountInput = { useAccount: true, destinationAccountId: account.id, code: invite.joinCode };
+    expect((await join('', accountInput)).statusCode).toBe(401);
+    expect((await join(otherAccount.cookie, accountInput)).statusCode).toBe(409);
+    expect((await join(account.cookie, { ...accountInput, code: wrongCode })).statusCode).toBe(403);
+    expect((await join(account.cookie, accountInput)).json()).toEqual({
       status: 'pending_approval', groupLocator: group.id,
     });
-    expect((await join(account.cookie, { useAccount: true, code: invite.joinCode })).statusCode).toBe(200);
+    expect((await join(account.cookie, accountInput)).statusCode).toBe(200);
     expect((await app.inject({ url: `/api/groups/${group.id}`, headers: { cookie: account.cookie } })).statusCode).toBe(404);
     expect((await join('', { displayName: 'Scoped guest', username: 'scoped-guest', password: 'guest-test-only-password', code: invite.joinCode })).statusCode).toBe(200);
-    expect((await join(otherAccount.cookie, { useAccount: true, code: invite.joinCode })).statusCode).toBe(409);
+    expect((await join(otherAccount.cookie, { ...accountInput, destinationAccountId: otherAccount.id })).statusCode).toBe(409);
     const path = `/api/groups/${group.id}/guest-members`;
     const ownerHeaders = { origin: baseURL, cookie: owner.cookie };
     const list = await app.inject({ url: path, headers: ownerHeaders });

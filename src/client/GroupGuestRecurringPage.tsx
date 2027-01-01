@@ -17,6 +17,7 @@ type GuestSession = {
 type RecoveryDetails = { groupLocator: string; username: string; recoveryKey: string };
 type Invitation = { groupName: string; requiresCode: boolean; requiresApproval: boolean };
 type ProposalItem = { id: string; item: string; status: string };
+type DestinationAccount = { id: string; name: string; email: string };
 const root = '/api/group-guest';
 
 async function guestRequest<T>(path: string, body?: object): Promise<T> {
@@ -31,9 +32,9 @@ async function guestRequest<T>(path: string, body?: object): Promise<T> {
   return (response.status === 204 ? undefined : await response.json()) as T;
 }
 
-export function GroupGuestRecurringPage({ token, accountName, onJoined, onExit }: {
+export function GroupGuestRecurringPage({ token, account, onJoined, onExit }: {
   token: string | null;
-  accountName?: string;
+  account: DestinationAccount | null;
   onJoined: () => void;
   onExit: () => void;
 }) {
@@ -48,8 +49,9 @@ export function GroupGuestRecurringPage({ token, accountName, onJoined, onExit }
   const [checking, setChecking] = useState(true);
   const [recovering, setRecovering] = useState(false);
   const [usingAccount, setUsingAccount] = useState(false);
-  const [pendingAccountGroup, setPendingAccountGroup] = useState<string | null>(null);
-  const [accountReady, setAccountReady] = useState(false);
+  const [pendingAccountGroup, setPendingAccountGroup] = useState(() => new URLSearchParams(window.location.search).get('pendingAdmission'));
+  const [signedAccount, setSignedAccount] = useState<DestinationAccount | null>(null);
+  const destination = signedAccount ?? account;
   const [converting, setConverting] = useState(false);
   const [creatingAccount, setCreatingAccount] = useState(false);
   const [proposals, setProposals] = useState<ProposalItem[]>([]);
@@ -159,24 +161,31 @@ export function GroupGuestRecurringPage({ token, accountName, onJoined, onExit }
       }),
     });
     if (!response.ok) throw new Error('Could not sign in or create the account. Check your details and try again.');
-    setAccountReady(true);
+    const sessionResponse = await fetch('/api/me', { cache: 'no-store' });
+    if (!sessionResponse.ok) throw new Error('Could not confirm the signed-in account.');
+    const current = await sessionResponse.json() as DestinationAccount;
+    setSignedAccount(current);
+    return current;
   }
 
   function joinWithAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     void act(async () => {
+      const selectedAccount = destination ?? await authenticateAccount(fields);
       if (pendingAccountGroup) {
         const current = await guestRequest<{ status: string }>('/account-admission/' + pendingAccountGroup);
         if (current.status === 'active') window.location.assign('/groups?joinedGroup=' + encodeURIComponent(pendingAccountGroup));
         return;
       }
-      if (!accountName && !accountReady) await authenticateAccount(fields);
       const admission = await guestRequest<{ status: 'active' | 'pending_approval'; groupLocator: string }>('/join', {
-        token, useAccount: true, code: fields.get('code') ?? undefined,
+        token, useAccount: true, destinationAccountId: selectedAccount.id, code: fields.get('code') ?? undefined,
       });
       if (admission.status === 'active') window.location.assign('/groups?joinedGroup=' + encodeURIComponent(admission.groupLocator));
-      else setPendingAccountGroup(admission.groupLocator);
+      else {
+        window.history.replaceState(null, '', '/group-guest?pendingAdmission=' + encodeURIComponent(admission.groupLocator));
+        setPendingAccountGroup(admission.groupLocator);
+      }
     });
   }
 
@@ -184,8 +193,11 @@ export function GroupGuestRecurringPage({ token, accountName, onJoined, onExit }
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     void act(async () => {
-      if (!accountName && !accountReady) await authenticateAccount(fields, creatingAccount);
-      await guestRequest('/convert', { confirm: fields.has('confirmConversion') });
+      if (!destination) {
+        await authenticateAccount(fields, creatingAccount);
+        return;
+      }
+      await guestRequest('/convert', { confirm: fields.has('confirmConversion'), destinationAccountId: destination.id });
       window.location.assign('/account');
     });
   }
@@ -231,17 +243,18 @@ export function GroupGuestRecurringPage({ token, accountName, onJoined, onExit }
       <button className="primary-button" disabled={busy}>Join as a group guest</button>
       <button type="button" className="text-button" disabled={busy} onClick={() => { setUsingAccount(true); setError(''); }}>Use an existing account</button>
     </form>}
-    {invitation && token && usingAccount && <form className="cp-form" onSubmit={joinWithAccount}>
+    {((invitation && token && usingAccount) || pendingAccountGroup) && <form className="cp-form" onSubmit={joinWithAccount}>
       {pendingAccountGroup && <p role="status">The organizer has yet to approve your group membership.</p>}
-      {!accountName && !accountReady && <>
+      {destination && !pendingAccountGroup && <p>Join as {destination.name} ({destination.email}).</p>}
+      {!destination && <>
         <label>Email<input name="email" type="email" autoComplete="email" required /></label>
         <label>Password<input name="accountPassword" type="password" autoComplete="current-password" required /></label>
       </>}
-      {invitation.requiresCode && !pendingAccountGroup && <label>Group joining code<input name="code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required /></label>}
+      {invitation?.requiresCode && !pendingAccountGroup && <label>Group joining code<input name="code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required /></label>}
       <button className="primary-button" disabled={busy}>{pendingAccountGroup ? 'Check membership' : 'Join with your account'}</button>
-      <button type="button" className="text-button" disabled={busy} onClick={() => { setUsingAccount(false); setError(''); }}>Join as a guest instead</button>
+      {!pendingAccountGroup && <button type="button" className="text-button" disabled={busy} onClick={() => { setUsingAccount(false); setError(''); }}>Join as a guest instead</button>}
     </form>}
-    {!token && !linkedGroup && !session && !checking && !recoveryDetails && <form className="cp-form" onSubmit={signIn}>
+    {!token && !linkedGroup && !pendingAccountGroup && !session && !checking && !recoveryDetails && <form className="cp-form" onSubmit={signIn}>
       <h2>{recovering ? 'Reset guest password' : 'Guest sign-in'}</h2>
       <label>Group ID<input name="groupLocator" required autoCapitalize="none" maxLength={36} /></label>
       <label>Guest username<input name="username" required autoComplete="username" autoCapitalize="none" maxLength={32} /></label>
@@ -308,7 +321,7 @@ export function GroupGuestRecurringPage({ token, accountName, onJoined, onExit }
       </details>
       {!converting && <button type="button" className="text-button" disabled={busy} onClick={() => setConverting(true)}>Link to a regular account</button>}
       {converting && <form className="cp-form" onSubmit={convert}>
-        {!accountName && !accountReady && <>
+        {!destination && <>
           {creatingAccount && <label>Name<input name="accountName" autoComplete="name" required /></label>}
           <label>Email<input name="email" type="email" autoComplete="email" required /></label>
           <label>Account password<input name="accountPassword" type="password" autoComplete={creatingAccount ? 'new-password' : 'current-password'}
@@ -317,9 +330,11 @@ export function GroupGuestRecurringPage({ token, accountName, onJoined, onExit }
             {creatingAccount ? 'Use an existing account' : 'Create a regular account'}
           </button>
         </>}
-        {accountName && <p>Link your guest history to {accountName}.</p>}
-        <label><input name="confirmConversion" type="checkbox" required /> Move my guest history to this account and end guest sign-in.</label>
-        <button className="primary-button" disabled={busy}>Link guest history</button>
+        {destination && <>
+          <p>Link your guest history to {destination.name} ({destination.email}).</p>
+          <label><input name="confirmConversion" type="checkbox" required /> Move my guest history to this account and end guest sign-in.</label>
+        </>}
+        <button className="primary-button" disabled={busy}>{destination ? 'Link guest history' : 'Continue'}</button>
       </form>}
     </>}
     {error && <p className="error-text" role="alert">{error}</p>}

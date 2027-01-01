@@ -132,7 +132,7 @@ function App() {
 
   if (groupGuestMode && !loading) {
     return <div className="app-shell">
-      <GroupGuestRecurringPage key={groupGuestMode.token ?? 'session'} token={groupGuestMode.token} accountName={user?.name}
+      <GroupGuestRecurringPage key={groupGuestMode.token ?? 'session'} token={groupGuestMode.token} account={user}
         onJoined={() => {
           window.history.replaceState(null, '', '/group-guest');
           setGroupGuestMode({ token: null });
