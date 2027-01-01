@@ -232,6 +232,13 @@
       "when": 1798683990796,
       "tag": "0032_item_pins",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1798761220777,
+      "tag": "0033_item_pin_order",
+      "breakpoints": true
     }
   ]
 }

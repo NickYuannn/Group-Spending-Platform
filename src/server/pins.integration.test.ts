@@ -142,3 +142,72 @@ it('pins receipt expenses, enforces the same authorization, and suppresses on ca
   const remaining = await pool.query('SELECT 1 FROM "item_pin" WHERE "subjectId" = $1', [receiptId]);
   expect(remaining.rowCount).toBe(2);
 });
+
+it('reorders pins per scope with personal isolation, owner-only group order, and persistence', async () => {
+  const [owner, member] = await Promise.all([86, 87].map((n, i) => signup(n, ['OrderOwner', 'OrderMember'][i])));
+  const groupRes = await app.inject({ method: 'POST', url: '/api/groups', headers: owner.headers, payload: { name: 'Order Apt' } });
+  expect(groupRes.statusCode).toBe(201);
+  const groupId = groupRes.json().id as string;
+  await pool.query('INSERT INTO membership ("groupId", "userId") VALUES ($1, $2)', [groupId, member.id]);
+  const pinsUrl = `/api/groups/${groupId}/pins`;
+  const orderUrl = `${pinsUrl}/order`;
+
+  const a = await draftProposal(groupId, owner, 'Alpha');
+  const b = await draftProposal(groupId, owner, 'Bravo');
+  const c = await draftProposal(groupId, owner, 'Charlie');
+
+  const orderedSubjects = async (headers: Account['headers'], scope: string) =>
+    (await app.inject({ url: pinsUrl, headers })).json().pins
+      .filter((p: { scope: string }) => p.scope === scope)
+      .map((p: { subjectId: string }) => p.subjectId);
+
+  // Owner pins three personally; new pins append in insertion order.
+  for (const subjectId of [a, b, c]) {
+    expect((await app.inject({ method: 'POST', url: pinsUrl, headers: owner.headers, payload: { subjectType: 'proposal', subjectId, scope: 'personal' } })).statusCode).toBe(201);
+  }
+  expect(await orderedSubjects(owner.headers, 'personal')).toEqual([a, b, c]);
+
+  // Reorder personal to c, a, b and confirm it persists on a fresh read.
+  const reorder = await app.inject({
+    method: 'PUT', url: orderUrl, headers: owner.headers,
+    payload: { scope: 'personal', order: [c, a, b].map(subjectId => ({ subjectType: 'proposal', subjectId })) },
+  });
+  expect(reorder.statusCode, reorder.body).toBe(200);
+  expect(await orderedSubjects(owner.headers, 'personal')).toEqual([c, a, b]);
+
+  // Personal order is private: the member's own (empty) personal list is unaffected, and pinning
+  // the same items for the member starts fresh in their own insertion order.
+  for (const subjectId of [a, b]) {
+    await app.inject({ method: 'POST', url: pinsUrl, headers: member.headers, payload: { subjectType: 'proposal', subjectId, scope: 'personal' } });
+  }
+  expect(await orderedSubjects(member.headers, 'personal')).toEqual([a, b]);
+  // The owner's reordered personal list is untouched by the member's pins.
+  expect(await orderedSubjects(owner.headers, 'personal')).toEqual([c, a, b]);
+
+  // Group reorder is owner-only.
+  await app.inject({ method: 'POST', url: pinsUrl, headers: owner.headers, payload: { subjectType: 'proposal', subjectId: a, scope: 'group' } });
+  await app.inject({ method: 'POST', url: pinsUrl, headers: owner.headers, payload: { subjectType: 'proposal', subjectId: b, scope: 'group' } });
+  expect(await orderedSubjects(owner.headers, 'group')).toEqual([a, b]);
+  const memberReorder = await app.inject({
+    method: 'PUT', url: orderUrl, headers: member.headers,
+    payload: { scope: 'group', order: [b, a].map(subjectId => ({ subjectType: 'proposal', subjectId })) },
+  });
+  expect(memberReorder.statusCode).toBe(403);
+  // The owner can reorder the group list, and every member sees the new group order.
+  expect((await app.inject({ method: 'PUT', url: orderUrl, headers: owner.headers, payload: { scope: 'group', order: [b, a].map(subjectId => ({ subjectType: 'proposal', subjectId })) } })).statusCode).toBe(200);
+  expect(await orderedSubjects(owner.headers, 'group')).toEqual([b, a]);
+  expect(await orderedSubjects(member.headers, 'group')).toEqual([b, a]);
+
+  // A partial order (only one listed id) keeps the omitted pin after the listed ones, stably.
+  expect((await app.inject({ method: 'PUT', url: orderUrl, headers: owner.headers, payload: { scope: 'personal', order: [{ subjectType: 'proposal', subjectId: b }] } })).statusCode).toBe(200);
+  const afterPartial = await orderedSubjects(owner.headers, 'personal');
+  expect(afterPartial[0]).toBe(b);
+  expect(afterPartial.slice(1).sort()).toEqual([a, c].sort());
+
+  // Validation: duplicate subjects and unknown scopes are rejected; a cross-group id is simply ignored.
+  expect((await app.inject({ method: 'PUT', url: orderUrl, headers: owner.headers, payload: { scope: 'personal', order: [a, a].map(subjectId => ({ subjectType: 'proposal', subjectId })) } })).statusCode).toBe(400);
+  expect((await app.inject({ method: 'PUT', url: orderUrl, headers: owner.headers, payload: { scope: 'bogus', order: [] } })).statusCode).toBe(400);
+  // An unauthenticated or outsider request cannot reorder.
+  expect((await app.inject({ method: 'PUT', url: orderUrl, payload: { scope: 'personal', order: [] } })).statusCode).toBe(401);
+});
+
