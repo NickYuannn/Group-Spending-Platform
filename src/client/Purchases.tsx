@@ -30,7 +30,7 @@ export {
 type Member = { id: string; name: string };
 type Share = { userId: string; amountCents: number };
 type GuestParticipantView = { participantId: string; displayName: string; amountCents: number | null; approved: boolean; responses: { type: string; amountCents: number | null }[] };
-type Version = { version: number; item: string; budgetCents: number; requirements: string; productUrl: string | null; totalCents: number | null; unallocatedCents?: number | null; participantIds: string[]; guestParticipants?: GuestParticipantView[]; allocation: { mode: 'equal' | 'custom'; shares: Share[] } | null; buyerId?: string | null; offer?: ProductOfferSnapshot | null; approvals?: { userId: string }[]; responses?: { userId: string; type: string; amountCents: number | null }[] };
+type Version = { id: string; version: number; item: string; budgetCents: number; requirements: string; productUrl: string | null; totalCents: number | null; unallocatedCents?: number | null; participantIds: string[]; guestParticipants?: GuestParticipantView[]; allocation: { mode: 'equal' | 'custom'; shares: Share[] } | null; buyerId?: string | null; offer?: ProductOfferSnapshot | null; approvals?: { userId: string }[]; responses?: { userId: string; type: string; amountCents: number | null }[] };
 type JoinRequest = {
   id: string;
   requesterUserId: string;
@@ -41,6 +41,7 @@ type JoinRequest = {
 type JoinNotice = { id: string; proposalId: string; title: string; body: string };
 type Detail = {
   proposal: PurchaseListItem & {
+    groupId: string;
     groupOwnerId?: string;
     createdBy?: string;
     fundingVersionId?: string | null;
@@ -57,7 +58,6 @@ export type PendingOffer = {
   offer?: SelectedOfferDraft;
   productUrl?: string;
   requirements?: string;
-  returnTo?: 'discover';
 };
 
 const dollars = formatDollars;
@@ -84,8 +84,9 @@ export function Purchases({
   members,
   userId,
   pendingOffer,
-  onPendingOfferConsumed,
-  onReturnFromNewProposal,
+  focusedProposalId,
+  onCloseFocused,
+  onFocusedDraftSaved,
   onListChange,
   listRetry = 0,
   historyTarget,
@@ -99,8 +100,9 @@ export function Purchases({
   members: Member[];
   userId: string;
   pendingOffer?: PendingOffer | null;
-  onPendingOfferConsumed?: (nonce: string) => void;
-  onReturnFromNewProposal?: () => void;
+  focusedProposalId?: string;
+  onCloseFocused?: () => void;
+  onFocusedDraftSaved?: (id: string) => void;
   onListChange?: (snapshot: PurchaseListSnapshot) => void;
   listRetry?: number;
   historyTarget?: { id: string; kind: 'purchase' | 'receipt' } | null;
@@ -114,10 +116,12 @@ export function Purchases({
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
-  const [creating, setCreating] = useState(false);
+  const focused = Boolean(onCloseFocused);
+  const ProposalHeading = focused ? 'h2' : 'h4';
+  const [creating, setCreating] = useState(Boolean(pendingOffer));
   const [editBase, setEditBase] = useState<Detail | null>(null);
   const editing = editBase !== null;
-  const [stagedOffer, setStagedOffer] = useState<PendingOffer | null>(null);
+  const [stagedOffer, setStagedOffer] = useState<PendingOffer | null>(pendingOffer ?? null);
   const [formKey, setFormKey] = useState('new');
   const [groupGuestState, setGroupGuestState] = useState<{ groupId: string; guests: Array<{ id: string; displayName: string }> } | null>(null);
   const [showHistory, setShowHistory] = useState(false);
@@ -127,7 +131,7 @@ export function Purchases({
   const viewHeading = useRef<HTMLHeadingElement>(null);
   const returnCard = useRef<string | null>(null);
   const returnToList = useRef(false);
-  const selection = useRef<string | null>(null);
+  const selection = useRef<string | null>(focusedProposalId ?? null);
   const latestDetail = useRef(createLatestOnly());
   const latestList = useRef(createLatestOnly());
   const latestPins = useRef(createLatestOnly());
@@ -141,7 +145,7 @@ export function Purchases({
     setError('');
   }
 
-  const listActive = active || preloadList;
+  const listActive = !focused && (active || preloadList);
   useEffect(() => {
     if (!listActive) return;
     let listening = true;
@@ -182,19 +186,13 @@ export function Purchases({
     return () => { listening = false; req.invalidate(); };
   }, [creating, active, groupId, groupOwnerId, userId]);
 
-  useEffect(() => {
-    if (!pendingOffer) return;
-    clearDetail();
-    setEditBase(null);
-    setCreating(true);
-    setStagedOffer(pendingOffer);
-    setFormKey(`pending-${pendingOffer.nonce}`);
-    onPendingOfferConsumed?.(pendingOffer.nonce);
-  }, [pendingOffer, onPendingOfferConsumed]);
-
   async function loadDetail(id: string) {
     if (selection.current !== id) return;
-    const current = await latestDetail.current(() => request('/api/proposals/' + id));
+    const current = await latestDetail.current(async (): Promise<Detail> => {
+      const proposal = await request('/api/proposals/' + id) as Detail;
+      if (proposal.proposal.groupId !== groupId) throw new Error('This purchase is unavailable in the selected group.');
+      return proposal;
+    });
     if (current && selection.current === id) setDetail(current);
   }
   async function refresh(id?: string) {
@@ -202,7 +200,7 @@ export function Purchases({
       const data = await latestList.current(() => request('/api/groups/' + groupId + '/proposals'));
       if (data) setList(data.proposals);
     };
-    await Promise.all([loadList(), loadPins(), id ? loadDetail(id) : undefined]);
+    await Promise.all([focused ? undefined : loadList(), focused ? undefined : loadPins(), id ? loadDetail(id) : undefined]);
     setLoadError('');
   }
 
@@ -249,19 +247,26 @@ export function Purchases({
   useEffect(() => {
     const runner = latestJoinNotices.current;
     setJoinNotices([]);
-    if (active) {
+    if (active && !focused) {
       void runner(() => request('/api/groups/' + groupId + '/proposal-join-notifications'))
         .then(data => { if (data) setJoinNotices(data.notifications); })
         .catch(() => {});
     }
     return () => { runner.invalidate(); };
-  }, [active, groupId]);
+  }, [active, focused, groupId]);
 
   async function reload() {
-    void refreshJoinNotices().catch(() => {});
+    if (!focused) void refreshJoinNotices().catch(() => {});
     try { await refresh(selection.current ?? undefined); }
-    catch { setLoadError('Could not load the latest purchases.'); }
+    catch (e) {
+      setLoadError(focused && e instanceof Error ? e.message : 'Could not load the latest purchases.');
+    }
   }
+
+  const loadFocusedProposal = useEffectEvent(reload);
+  useEffect(() => {
+    if (focusedProposalId) void loadFocusedProposal();
+  }, [focusedProposalId]);
 
   useRevalidate(active, reload, busy);
   async function action(task: () => Promise<void>) {
@@ -278,6 +283,8 @@ export function Purchases({
   }
   const proposalLocked = detail ? isProposalLockedStatus(detail.proposal.status) : false;
   const version = detail?.versions.find(v => v.version === detail.proposal.currentVersion);
+  const isSimulated = detail && version && (detail.proposal.mode === 'sandbox'
+    || (detail.proposal.mode == null && detail.proposal.fundingVersionId === version.id));
   const editVersion = editBase?.versions.find(v => v.version === editBase.proposal.currentVersion);
   const editIsStale = editing && (version?.version !== editVersion?.version || proposalLocked);
   async function save(event: FormEvent<HTMLFormElement>, offerSelection: OfferSelection | null | undefined) {
@@ -306,7 +313,14 @@ export function Purchases({
         ...(offerSelection !== undefined ? { offer: offerSelection } : {}),
       };
       let id = detail?.proposal.id;
-      if (creating) { const result = await request(`/api/groups/${groupId}/proposals`, json('POST', body)); id = result.id; }
+      if (creating) {
+        const result = await request(`/api/groups/${groupId}/proposals`, json('POST', body));
+        id = result.id;
+        if (onFocusedDraftSaved && id) {
+          onFocusedDraftSaved(id);
+          return;
+        }
+      }
       else if (editBase && editVersion && !editIsStale) {
         const revision = editBase.proposal.status !== 'DRAFT';
         const existingDraftGuests = !revision ? (editVersion.guestParticipants ?? []) : [];
@@ -350,6 +364,10 @@ export function Purchases({
     if (!detail || !version) return;
     await action(async () => {
       await request(`/api/proposals/${detail.proposal.id}`, json('DELETE', { expectedVersion: version.version }));
+      if (onCloseFocused) {
+        onCloseFocused();
+        return;
+      }
       returnToList.current = true;
       clearDetail();
       await refresh();
@@ -412,13 +430,15 @@ export function Purchases({
   }, [viewKey, stagedOffer]);
 
   function backToList() {
-    const returnToDiscover = creating && stagedOffer?.returnTo === 'discover';
-    returnToList.current = !returnToDiscover;
+    if (onCloseFocused) {
+      onCloseFocused();
+      return;
+    }
+    returnToList.current = true;
     clearDetail();
     setEditBase(null);
     setCreating(false);
     setStagedOffer(null);
-    if (returnToDiscover) onReturnFromNewProposal?.();
   }
 
   const currentShare = version?.allocation?.shares.find(share => share.userId === userId)?.amountCents;
@@ -459,7 +479,7 @@ export function Purchases({
     : [];
 
   return <section className="purchase-workspace space-y-4" aria-label="Purchases">
-    <div ref={indexRef} className="purchase-index space-y-3" hidden={!!viewKey}>
+    {!focused && <div ref={indexRef} className="purchase-index space-y-3" hidden={!!viewKey}>
       <div className="group-detail-header">
         <h4 id="purchases-heading" className="purchase-heading">Purchases</h4>
         <button data-new-proposal className="ink-button-small" disabled={busy} onClick={() => { returnCard.current = null; clearDetail(); setEditBase(null); setStagedOffer(null); setFormKey(`new-${Date.now()}`); setCreating(true); }}>New proposal</button>
@@ -487,7 +507,7 @@ export function Purchases({
           />
         </>
       )}
-    </div>
+    </div>}
 
     {joinNotices.length > 0 && (
       <section id={PROPOSAL_NOTIFICATIONS_ID} tabIndex={-1} className="proposal-section space-y-2" aria-label="Proposal notifications">
@@ -510,20 +530,21 @@ export function Purchases({
       </section>
     )}
 
-    {!viewKey && import.meta.env.VITE_RECEIPT_PILOT === 'true' && <ReceiptExpensesPanel key={groupId}
+    {!focused && !viewKey && import.meta.env.VITE_RECEIPT_PILOT === 'true' && <ReceiptExpensesPanel key={groupId}
       groupId={groupId} members={members} userId={userId} active={active}
       historyId={historyTarget?.kind === 'receipt' ? historyTarget.id : null} onHistoryOpened={onHistoryOpened} />}
 
-    {viewKey && (
+    {!focused && viewKey && (
       <button type="button" className="proposals-back" disabled={busy} onClick={backToList}>
-        <span aria-hidden="true">&larr;</span> {creating && stagedOffer?.returnTo === 'discover' ? 'Discover' : 'Proposals'}
+        <span aria-hidden="true">&larr;</span> Proposals
       </button>
     )}
+    {focusedProposalId && !viewKey && !loadError && <p role="status" className="prompt-muted">Loading purchase…</p>}
 
     {formVisible && <div className="proposal-editor space-y-3">
-      <h4 ref={viewHeading} tabIndex={-1} className="purchase-heading">
+      <ProposalHeading ref={viewHeading} tabIndex={-1} className="purchase-heading">
         {creating ? 'New proposal' : editBase?.proposal.status === 'DRAFT' ? 'Edit draft' : 'Revise proposal'}
-      </h4>
+      </ProposalHeading>
       {editIsStale && <p className="status-banner" role="status">The proposal changed while you were editing. Your entries are still here. Cancel to see the latest proposal.</p>}
       <ProposalForm
         key={creating ? formKey : editBase?.proposal.id}
@@ -550,10 +571,10 @@ export function Purchases({
           <div className="proposal-card-badges proposal-status-eyebrow">
             <ProposalStatus status={detail.proposal.status} />
             {detail.proposal.archivedAt && <span className="pill pill-draft">Archived</span>}
-            {list.find(proposal => proposal.id === detail.proposal.id)?.isSimulated && <span className="sandbox-badge">Simulation</span>}
+            {isSimulated && <span className="sandbox-badge">Simulation</span>}
           </div>
           <div className="proposal-product-heading">
-            <h4 ref={viewHeading} tabIndex={-1} className="split-title">{version.item}</h4>
+            <ProposalHeading ref={viewHeading} tabIndex={-1} className="split-title">{version.item}</ProposalHeading>
             {!version.offer && version.productUrl && !isDemoMerchantUrl(version.productUrl) && <ProductPageLink url={version.productUrl} />}
           </div>
           <dl className="proposal-card-meta">

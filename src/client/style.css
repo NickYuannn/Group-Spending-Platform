@@ -2081,6 +2081,25 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   grid-template-columns: minmax(0, 1fr);
   grid-template-areas: "content";
 }
+.workspace.workspace-layout.workspace-proposal {
+  width: min(1160px, 100%);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "content";
+}
+.workspace-proposal .workspace-rail[hidden] { display: none; }
+.discover-proposal-nav,
+.discover-proposal-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.discover-proposal-nav {
+  justify-content: space-between;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.discover-proposal-group { color: var(--muted); overflow-wrap: anywhere; }
 .context-sidebar {
   grid-area: context;
   min-width: 0;

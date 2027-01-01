@@ -30,13 +30,18 @@ test('Discover continues into a manual draft with an optional editable link', as
   await page.getByLabel('Group name').fill('Manual launchpad group');
   await page.getByRole('button', { name: 'Create group' }).click();
   await expect(productLink).toHaveValue('');
+  const focused = page.getByRole('region', { name: 'Discover proposal', exact: true });
+  await expect(focused.getByRole('heading', { name: 'New proposal' })).toBeFocused();
+  await expect(focused.getByText('Manual launchpad group', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeHidden();
 
   await page.getByLabel('Item', { exact: true }).fill('No-link draft');
   await page.getByLabel('Budget ($)').fill('12.34');
   const withoutLink = page.waitForResponse(response => response.request().method() === 'POST' && /\/api\/groups\/[^/]+\/proposals$/.test(response.url()));
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   const noLinkResponse = await withoutLink;
-  expect(await noLinkResponse.json()).toMatchObject({ status: 'DRAFT' });
+  const noLinkDraft = await noLinkResponse.json() as { id: string; status: string };
+  expect(noLinkDraft).toMatchObject({ status: 'DRAFT' });
   expect(noLinkResponse.request().postDataJSON().productUrl).toBeNull();
   await expect(page.getByRole('heading', { name: 'No-link draft', exact: true })).toBeVisible();
 
@@ -88,6 +93,41 @@ test('Discover continues into a manual draft with an optional editable link', as
   expect(linkResponse.request().postDataJSON().productUrl).toBe(editedUrl);
   await expect(page.getByRole('heading', { name: 'Linked draft', exact: true })).toBeVisible();
   expect(imports).toEqual([]);
+
+  await focused.getByRole('button', { name: 'Edit draft' }).click();
+  await expect(focused.getByRole('heading', { name: 'Edit draft' })).toBeFocused();
+  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeHidden();
+  await focused.getByRole('button', { name: 'Back to Discover' }).click();
+  await expect(page.getByRole('heading', { name: 'Plan a purchase' })).toBeFocused();
+  await page.getByRole('button', { name: 'View all', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
+  await discover.click();
+  const linkedRow = page.getByRole('button', { name: /Linked draft/ });
+  const noLinkRow = page.getByRole('button', { name: /No-link draft/ });
+  await expect(linkedRow).toBeVisible();
+  await expect(noLinkRow).toBeVisible();
+  await noLinkRow.click();
+  await expect(focused.getByRole('heading', { name: 'No-link draft', exact: true })).toBeFocused();
+  await expect(focused.getByRole('heading', { name: 'Linked draft', exact: true })).toBeHidden();
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'Plan a purchase' })).toBeFocused();
+  await linkedRow.click();
+  await expect(focused.getByRole('heading', { name: 'Linked draft', exact: true })).toBeFocused();
+  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeHidden();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  await focused.getByRole('button', { name: 'Open group' }).click();
+  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Linked draft', exact: true })).toBeVisible();
+
+  const groupResponse = page.waitForResponse(response => response.request().method() === 'POST' && /\/api\/groups$/.test(response.url()));
+  await page.getByRole('button', { name: 'New group', exact: true }).click();
+  await page.getByLabel('Group name').fill('Other launchpad group');
+  await page.getByRole('button', { name: 'Create group' }).click();
+  const otherGroup = await (await groupResponse).json() as { id: string };
+  await page.goto('/?' + new URLSearchParams({ proposalGroup: otherGroup.id, proposal: noLinkDraft.id }));
+  await expect(focused.getByText('Other launchpad group', { exact: true })).toBeVisible();
+  await expect(focused.getByRole('alert')).toContainText('This purchase is unavailable in the selected group.');
+  await expect(focused.getByRole('heading', { name: 'No-link draft', exact: true })).toBeHidden();
 });
 
 test('launchpad imports into the group proposal, keeps edits and falls back to manual entry', async ({ page }) => {
@@ -137,8 +177,8 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole('heading', { name: 'Plan a purchase' })).toBeVisible();
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Discover', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Discover', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Back to Discover', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Back to Discover', exact: true }).click();
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole('heading', { name: 'Plan a purchase' })).toBeVisible();
   const url = 'https://vendor.example/products/kettle';
