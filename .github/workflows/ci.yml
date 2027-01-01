@@ -48,15 +48,21 @@ jobs:
         env:
           DATABASE_URL: postgresql://test:test@localhost:5432/group_purchasing_test
           VITE_ENABLE_LINK_AUTOFILL: 'true'
+          ENABLE_SANDBOX: 'true'
+          VITE_ENABLE_SANDBOX: 'true'
       - run: npm run test:e2e -- e2e/launchpad.e2e.ts
         env:
           DATABASE_URL: postgresql://test:test@localhost:5432/group_purchasing_test
           VITE_ENABLE_DISCOVERY: 'false'
+          ENABLE_SANDBOX: 'true'
+          VITE_ENABLE_SANDBOX: 'true'
       - run: npm run test:e2e -- e2e/launchpad.e2e.ts
         env:
           DATABASE_URL: postgresql://test:test@localhost:5432/group_purchasing_test
           VITE_ENABLE_DISCOVERY: 'false'
           VITE_ENABLE_LINK_AUTOFILL: 'true'
+          ENABLE_SANDBOX: 'true'
+          VITE_ENABLE_SANDBOX: 'true'
       - run: npm run build
       - run: npm run test:discovery-build
       - run: python3 scripts/verify_workflow.py

@@ -3,6 +3,7 @@ export const databaseEnvSchema = z.object({ DATABASE_URL: z.string().refine(valu
 export const serverEnvSchema = z.object({
   HOST: z.string().min(1).default('127.0.0.1'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  ENABLE_SANDBOX: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
   TRUST_PROXY_ADDRESSES: z.string().default('')
     .transform(value => value.trim() ? value.split(',').map(address => address.trim()) : [])
     .pipe(z.array(z.union([z.ipv4(), z.ipv6()]))),

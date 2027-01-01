@@ -9,6 +9,7 @@ import {
   fundingProgressPercent,
   memberFundingLabel,
   memberFundingTone,
+  shouldLoadSandboxFunding,
 } from './SandboxFunding.js';
 
 function makeSummary(overrides: Partial<FundingSummary> = {}): FundingSummary {
@@ -101,5 +102,17 @@ describe('SandboxFunding UI helpers', () => {
     expect(canCompleteRefunds(makeSummary({ status: 'REFUND_PENDING' }), 'm1')).toBe(true);
     expect(canCompleteRefunds(makeSummary({ status: 'REFUND_PENDING' }), 'outsider')).toBe(false);
     expect(canCompleteRefunds(active, 'm1')).toBe(false);
+  });
+
+  it('hides fresh APPROVED funding when sandbox is disabled while keeping existing sandbox states visible', () => {
+    expect(shouldLoadSandboxFunding('APPROVED', true)).toBe(true);
+    expect(shouldLoadSandboxFunding('APPROVED', false)).toBe(false);
+    for (const status of ['AWAITING_FUNDING', 'READY_FOR_CHECKOUT', 'REFUND_PENDING', 'CANCELLED', 'EXPIRED', 'REFUNDED', 'PURCHASE_RECORDED', 'SETTLED']) {
+      expect(shouldLoadSandboxFunding(status, false), status).toBe(true);
+    }
+    for (const status of ['DRAFT', 'NEGOTIATING']) {
+      expect(shouldLoadSandboxFunding(status, true), status).toBe(false);
+      expect(shouldLoadSandboxFunding(status, false), status).toBe(false);
+    }
   });
 });

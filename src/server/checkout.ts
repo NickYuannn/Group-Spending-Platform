@@ -99,7 +99,7 @@ function mapPurchaseRecord(row: PurchaseRecordDbRow): PurchaseRecordView {
   };
 }
 
-export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, baseURL: string, programs: readonly AffiliateProgramConfig[] = []) {
+export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, baseURL: string, programs: readonly AffiliateProgramConfig[] = [], sandboxEnabled = true) {
   async function actor(request: FastifyRequest): Promise<string | null> {
     return (await auth.api.getSession({ headers: fromNodeHeaders(request.headers) }))?.user.id ?? null;
   }
@@ -283,7 +283,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
       ? resolveAffiliateLink(merchantUrl, programs)
       : null;
     const canOpenPilot = proposal.status === 'APPROVED' && !!version.buyerId && version.totalCents !== null && merchantUrl !== null;
-    const canOpenSandbox = sandboxReady && !!version.buyerId && version.totalCents !== null && isValidMerchantUrl(version.productUrl);
+    const canOpenSandbox = sandboxEnabled && sandboxReady && !!version.buyerId && version.totalCents !== null && isValidMerchantUrl(version.productUrl);
     const isSimulated = mode === 'sandbox' || (mode === null && proposal.status === 'READY_FOR_CHECKOUT');
     // Pilot mode MUST NEVER claim verified funds.
     const verifiedFunds = mode === 'sandbox' ? sandboxEligible : false;
@@ -308,7 +308,7 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
       settledAt: toIso(proposal.settledAt),
       canOpenSandbox,
       canOpenPilot,
-      warning: checkoutModeWarning(mode),
+      warning: checkoutModeWarning(mode, sandboxEnabled),
       purchaseRecord: record && version.shares.some(share => share.userId === userId) ? mapPurchaseRecord(record) : null,
       purchaseSummary: record ? await loadPurchaseSummary(client, record.id, userId, null) : undefined,
       earlyPurchaseAck,
@@ -349,6 +349,9 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
     if (!params.success) return reply.code(404).send({ error: 'Not found' });
     const input = openCheckoutSchema.safeParse(request.body);
     if (!input.success) return reply.code(400).send({ error: 'Invalid checkout open request' });
+    if (input.data.mode === 'sandbox' && !sandboxEnabled) {
+      return reply.code(403).send({ error: 'Sandbox simulation is disabled on this server.' });
+    }
 
     const client = await pool.connect();
     try {
@@ -509,6 +512,9 @@ export function registerCheckout(app: FastifyInstance, auth: Auth, pool: Pool, b
     if (!params.success) return reply.code(404).send({ error: 'Not found' });
     const input = confirmPurchaseSchema.safeParse(request.body);
     if (!input.success) return reply.code(400).send({ error: 'Invalid purchase confirmation request' });
+    if (input.data.mode === 'sandbox' && !sandboxEnabled) {
+      return reply.code(403).send({ error: 'Sandbox simulation is disabled on this server.' });
+    }
 
     const client = await pool.connect();
     try {

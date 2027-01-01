@@ -32,6 +32,7 @@ import { MockSandboxPaymentProvider, type SandboxPaymentProvider } from './sandb
 export type FundingOptions = {
   provider?: SandboxPaymentProvider;
   fundingTtlMs?: number;
+  enabled?: boolean;
 };
 
 type ProposalLockRow = {
@@ -81,6 +82,7 @@ export function registerFunding(
 ) {
   const provider = options.provider ?? new MockSandboxPaymentProvider();
   const fundingTtlMs = options.fundingTtlMs ?? DEFAULT_FUNDING_TTL_MS;
+  const sandboxEnabled = options.enabled ?? true;
   if (!Number.isInteger(fundingTtlMs) || fundingTtlMs <= 0) {
     throw new Error('fundingTtlMs must be a positive integer');
   }
@@ -487,6 +489,7 @@ export function registerFunding(
     if (invalidOrigin(request)) return reply.code(403).send({ error: 'Forbidden origin' });
     const userId = await actor(request);
     if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
+    if (!sandboxEnabled) return reply.code(403).send({ error: 'Sandbox simulation is disabled on this server.' });
     const params = idParamsSchema.safeParse(request.params);
     if (!params.success) return reply.code(404).send({ error: 'Not found' });
     const input = startFundingSchema.safeParse(request.body);
@@ -607,6 +610,7 @@ export function registerFunding(
     if (invalidOrigin(request)) return reply.code(403).send({ error: 'Forbidden origin' });
     const userId = await actor(request);
     if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
+    if (!sandboxEnabled) return reply.code(403).send({ error: 'Sandbox simulation is disabled on this server.' });
     const params = idParamsSchema.safeParse(request.params);
     if (!params.success) return reply.code(404).send({ error: 'Not found' });
     const input = simulateContributionSchema.safeParse(request.body);
@@ -733,6 +737,7 @@ export function registerFunding(
     if (invalidOrigin(request)) return reply.code(403).send({ error: 'Forbidden origin' });
     const userId = await actor(request);
     if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
+    if (!sandboxEnabled) return reply.code(403).send({ error: 'Sandbox simulation is disabled on this server.' });
     const params = contributionParamsSchema.safeParse(request.params);
     if (!params.success) return reply.code(404).send({ error: 'Not found' });
     const input = settlePendingSchema.safeParse(request.body);

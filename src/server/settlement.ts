@@ -100,7 +100,7 @@ function isPilotReportableStatus(status: string): boolean {
   return status === 'PURCHASE_REPORTED' || status === 'EXTERNAL_SETTLEMENT_REPORTED';
 }
 
-export function registerSettlement(app: FastifyInstance, auth: Auth, pool: Pool, baseURL: string) {
+export function registerSettlement(app: FastifyInstance, auth: Auth, pool: Pool, baseURL: string, sandboxEnabled = true) {
   const expectedOrigin = new URL(baseURL).origin;
 
   async function actor(request: FastifyRequest): Promise<string | null> {
@@ -308,6 +308,7 @@ export function registerSettlement(app: FastifyInstance, auth: Auth, pool: Pool,
   app.post('/api/proposals/:id/settlement/sandbox', async (request, reply) => {
     const userId = await actor(request);
     if (!userId) return reply.code(401).send({ error: 'Unauthorized' });
+    if (!sandboxEnabled) return reply.code(403).send({ error: 'Sandbox simulation is disabled on this server.' });
     const params = idParamsSchema.safeParse(request.params);
     if (!params.success) return reply.code(404).send({ error: 'Not found' });
     const input = sandboxSettleSchema.safeParse(request.body);

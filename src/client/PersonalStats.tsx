@@ -159,7 +159,8 @@ export function PersonalStats({ userId }: { userId: string }) {
     setAppliedTo(customTo);
   }
 
-  const sandbox = mode === 'sandbox';
+  const sandboxEnabled = import.meta.env.VITE_ENABLE_SANDBOX === 'true';
+  const sandbox = sandboxEnabled && mode === 'sandbox';
   const visibleStats = stats !== null && stats.mode === mode ? stats : null;
   const hasActivity = visibleStats !== null && hasAnyPersonalStatsActivity(visibleStats);
   const completedCount = visibleStats ? visibleStats.purchaseCount + visibleStats.receiptCount : 0;
@@ -175,7 +176,7 @@ export function PersonalStats({ userId }: { userId: string }) {
               : 'User-reported, not bank-verified. Sandbox activity is excluded.'}
           </p>
         </div>
-        <div className="discovery-mode-switch stats-mode-switch" role="group" aria-label="Statistics mode">
+        {sandboxEnabled && <div className="discovery-mode-switch stats-mode-switch" role="group" aria-label="Statistics mode">
           <button
             type="button"
             className={mode === 'reported' ? 'mode-tab is-active' : 'mode-tab'}
@@ -192,7 +193,7 @@ export function PersonalStats({ userId }: { userId: string }) {
           >
             Sandbox (simulated)
           </button>
-        </div>
+        </div>}
       </div>
 
       <div className="stats-controls">

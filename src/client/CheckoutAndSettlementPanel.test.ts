@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { checkoutModeWarning } from '../shared/checkout.js';
 import {
   canShowCheckoutPanel,
   checkoutModeLabel,
@@ -13,6 +14,13 @@ describe('CheckoutAndSettlementPanel helpers (#15)', () => {
 
     expect(settlementStatusLabel('settled')).toMatch(/Simulated/i);
     expect(settlementStatusLabel('self_reported_unverified')).toMatch(/UNVERIFIED/i);
+
+    expect(checkoutModeLabel(null, true)).toBe('Choose checkout mode');
+    expect(checkoutModeLabel(null, false)).toBe('Pilot · Unverified funds');
+    expect(checkoutModeLabel('sandbox', false)).toMatch(/Simulated/i);
+    expect(checkoutModeWarning(null, false)).not.toMatch(/sandbox/i);
+    expect(checkoutModeWarning(null, false)).toMatch(/NOT verified/i);
+    expect(checkoutModeWarning('sandbox', false)).toMatch(/Sandbox simulation/i);
   });
 
   it('shows panel only for approved, checkout, and settlement lifecycle statuses', () => {
