@@ -35,6 +35,27 @@ test('Discover continues into a manual draft with an optional editable link', as
   await expect(focused.getByText('Manual launchpad group', { exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeHidden();
 
+  // Verify Item price, Shipping, and Tax inputs align horizontally on desktop and test % tax + shipping toggle.
+  const priceInput = page.getByLabel('Item price ($)');
+  const shippingInput = page.getByLabel('Shipping ($)');
+  const taxInput = page.getByRole('textbox', { name: /^Tax \(/ });
+  const tops = await Promise.all([priceInput, shippingInput, taxInput].map(loc => loc.evaluate(el => el.getBoundingClientRect().top)));
+  expect(Math.abs(tops[0] - tops[1]), 'price and shipping tops').toBeLessThanOrEqual(0.5);
+  expect(Math.abs(tops[0] - tops[2]), 'price and tax tops').toBeLessThanOrEqual(0.5);
+  await priceInput.fill('100.00');
+  await shippingInput.fill('10.00');
+  await page.getByRole('group', { name: 'Tax input mode' }).getByRole('button', { name: '%', exact: true }).click();
+  await taxInput.fill('8.25');
+  await expect(page.getByText('= $9.08 tax')).toBeVisible();
+  await expect(page.getByLabel('Estimated total ($)')).toHaveValue('119.08');
+  await page.getByLabel('Include shipping in tax').uncheck();
+  await expect(page.getByText('= $8.25 tax')).toBeVisible();
+  await expect(page.getByLabel('Estimated total ($)')).toHaveValue('118.25');
+  await page.getByRole('group', { name: 'Tax input mode' }).getByRole('button', { name: '$', exact: true }).click();
+  await priceInput.clear();
+  await shippingInput.clear();
+  await taxInput.clear();
+
   await page.getByLabel('Item', { exact: true }).fill('No-link draft');
   await page.getByLabel('Budget ($)').fill('12.34');
   const withoutLink = page.waitForResponse(response => response.request().method() === 'POST' && /\/api\/groups\/[^/]+\/proposals$/.test(response.url()));

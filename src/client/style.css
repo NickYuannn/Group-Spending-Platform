@@ -1539,7 +1539,53 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
+  align-items: start;
   min-width: 0;
+}
+.proposal-row-costs > label > span {
+  height: 28px;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+}
+.proposal-tax-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 28px;
+  white-space: nowrap;
+}
+.proposal-tax-switch {
+  flex-shrink: 0;
+  gap: 2px;
+  padding: 2px;
+}
+.proposal-tax-switch .mode-tab {
+  min-height: 22px;
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+  line-height: 1;
+}
+.proposal-tax-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.proposal-tax-shipping-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.proposal-tax-computed {
+  font-size: 12px;
+  font-weight: 500;
 }
 .proposal-row-totals {
   display: grid;
@@ -1816,6 +1862,17 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   .proposal-form-card input:not([type="checkbox"]),
   .proposal-form-card select {
     min-height: 40px;
+  }
+  .proposal-row-costs > label > span,
+  .proposal-tax-head {
+    height: auto;
+    min-height: 36px;
+  }
+  .proposal-tax-switch .mode-tab {
+    height: 32px;
+    min-height: 32px;
+    padding: 0 11px;
+    font-size: 12px;
   }
   .participant-chip {
     min-height: 36px;
