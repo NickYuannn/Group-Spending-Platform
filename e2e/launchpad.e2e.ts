@@ -89,7 +89,8 @@ test('Discover continues into a manual draft with an optional editable link', as
   const withLink = page.waitForResponse(response => response.request().method() === 'POST' && /\/api\/groups\/[^/]+\/proposals$/.test(response.url()));
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   const linkResponse = await withLink;
-  expect(await linkResponse.json()).toMatchObject({ status: 'DRAFT' });
+  const linkedDraft = await linkResponse.json() as { id: string; status: string };
+  expect(linkedDraft).toMatchObject({ status: 'DRAFT' });
   expect(linkResponse.request().postDataJSON().productUrl).toBe(editedUrl);
   await expect(page.getByRole('heading', { name: 'Linked draft', exact: true })).toBeVisible();
   expect(imports).toEqual([]);
@@ -125,6 +126,25 @@ test('Discover continues into a manual draft with an optional editable link', as
   await page.getByRole('button', { name: 'View all', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
   await expect(groupProposal).toBeVisible();
+
+  const proposalPath = `/api/proposals/${linkedDraft.id}`;
+  const isProposalPath = (url: URL) => url.pathname === proposalPath;
+  const pendingDetail = Promise.withResolvers<void>();
+  await page.route(isProposalPath, async route => {
+    await pendingDetail.promise;
+    await route.continue();
+  }, { times: 1 });
+  const openingProposal = page.waitForRequest(request => isProposalPath(new URL(request.url())));
+  await groupProposal.click();
+  await openingProposal;
+  await discover.click();
+  await page.getByRole('button', { name: 'View all', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
+  const loadedProposal = page.waitForResponse(response => isProposalPath(new URL(response.url())));
+  pendingDetail.resolve();
+  await loadedProposal;
+  await expect(groupProposal).toBeEnabled();
+  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
 
   const groupResponse = page.waitForResponse(response => response.request().method() === 'POST' && /\/api\/groups$/.test(response.url()));
   await page.getByRole('button', { name: 'New group', exact: true }).click();

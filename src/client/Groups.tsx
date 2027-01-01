@@ -662,7 +662,8 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
   const groupDashboardActive = tab === 'groups' && !showingGroupProposal;
 
   function openGroupDashboard() {
-    if (showingGroupProposal) setGroupVisit(visit => visit + 1);
+    clearHistoryTarget();
+    setGroupVisit(visit => visit + 1);
     navigate('groups');
   }
 
