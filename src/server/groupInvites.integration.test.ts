@@ -123,6 +123,90 @@ describe('private group invite links with optional codes and approval', () => {
     await pool.end();
   });
 
+  it('reuses a private invite for persistent guests and preserves their scope through recovery and removal', async () => {
+    const owner = await signup('Persistent group owner');
+    const group = await createGroup(owner.cookie);
+    const otherGroup = await createGroup(owner.cookie);
+    const invite = await createPrivateInvite(owner.cookie, group.id, { mode: 'code_and_approval', maxUses: 2 });
+    const otherInvite = await createPrivateInvite(owner.cookie, otherGroup.id, { mode: 'link_only' });
+    const password = 'guest-password-example-01';
+    const replacement = 'guest-password-example-02';
+    const origin = { origin: baseURL };
+    const join = (username: string, link = invite.link, code = invite.joinCode) => app.inject({
+      method: 'POST', url: '/api/group-guest/join', remoteAddress: '198.51.100.210',
+      headers: origin, payload: { token: tokenFromLink(link), code, username, password, displayName: username },
+    });
+    const signIn = (groupLocator: string, candidate: string, username = 'first-guest') => app.inject({
+      method: 'POST', url: '/api/group-guest/sign-in', remoteAddress: '198.51.100.211',
+      headers: origin, payload: { groupLocator, username, password: candidate },
+    });
+    const recover = (recoveryKey: string) => app.inject({
+      method: 'POST', url: '/api/group-guest/recover', remoteAddress: '198.51.100.212',
+      headers: origin, payload: { groupLocator: group.id, username: 'first-guest', password: replacement, recoveryKey },
+    });
+    const session = (cookie: string) => app.inject({ method: 'GET', url: '/api/group-guest/session', headers: { cookie } });
+    const ownerHeaders = { ...origin, cookie: owner.cookie };
+
+    const wrongCode = invite.joinCode === '000000' ? '111111' : '000000';
+    expect((await join('First-Guest', invite.link, wrongCode)).statusCode).toBe(403);
+    const first = await join('First-Guest');
+    expect(first.statusCode).toBe(200);
+    const { groupLocator, recoveryKey } = first.json();
+    expect(groupLocator).toBe(group.id);
+    expect(first.json()).toMatchObject({ username: 'first-guest', status: 'pending_approval' });
+    const initialCookie = extractGroupGuestCookie(first.headers).pair;
+    expect((await join('first-guest')).statusCode).toBe(409);
+    expect((await join('second-guest')).statusCode).toBe(200);
+    expect((await join('third-guest')).statusCode).toBe(409);
+    expect((await join('first-guest', otherInvite.link)).statusCode).toBe(200);
+
+    const guestPrefix = `/api/groups/${group.id}/guest-members`;
+    const members = await app.inject({ method: 'GET', url: guestPrefix, headers: ownerHeaders });
+    const guestId = (members.json().guestMembers as Array<{ id: string; displayName: string }>)
+      .find(member => member.displayName === 'First-Guest')!.id;
+    expect((await session(initialCookie)).json().status).toBe('pending_approval');
+    expect((await app.inject({ method: 'POST', url: `${guestPrefix}/${guestId}/approve`, headers: ownerHeaders })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'DELETE', url: `/api/groups/${group.id}/private-invites/${invite.id}`, headers: ownerHeaders })).statusCode).toBe(204);
+
+    const invalid = await signIn(group.id, 'wrong password');
+    expect(invalid.statusCode).toBe(401);
+    expect((await signIn(randomUUID(), password)).json()).toEqual(invalid.json());
+    expect((await signIn(group.id, password, 'unknown-guest')).json()).toEqual(invalid.json());
+    const signedIn = await signIn(group.id, password, 'FIRST-GUEST');
+    expect(signedIn.statusCode).toBe(204);
+    const rotatedCookie = extractGroupGuestCookie(signedIn.headers).pair;
+    expect((await session(initialCookie)).statusCode).toBe(401);
+    expect((await session(rotatedCookie)).json()).toMatchObject({ groupLocator, status: 'active' });
+    for (const url of ['/api/me', `/api/groups/${otherGroup.id}`, `/api/groups/${otherGroup.id}/proposals`]) {
+      expect((await app.inject({ method: 'GET', url, headers: { cookie: rotatedCookie } })).statusCode, url).toBe(401);
+    }
+    expect((await app.inject({
+      method: 'POST', url: '/api/account/export', headers: { ...origin, cookie: rotatedCookie },
+    })).statusCode).toBe(401);
+    expect((await app.inject({
+      method: 'POST', url: '/api/group-guest/sign-in', headers: { origin: 'https://wrong.example' },
+      payload: { groupLocator, username: 'first-guest', password },
+    })).statusCode).toBe(403);
+
+    const resets = await Promise.all([recover(recoveryKey), recover(recoveryKey)]);
+    expect(resets.map(result => result.statusCode).sort()).toEqual([200, 401]);
+    expect(resets.find(result => result.statusCode === 200)!.json().recoveryKey).not.toBe(recoveryKey);
+    expect((await session(rotatedCookie)).statusCode).toBe(401);
+    expect((await signIn(group.id, password)).statusCode).toBe(401);
+    const recovered = await signIn(group.id, replacement);
+    expect(recovered.statusCode).toBe(204);
+    const recoveredCookie = extractGroupGuestCookie(recovered.headers).pair;
+    expect((await app.inject({ method: 'POST', url: '/api/group-guest/logout', headers: { ...origin, cookie: recoveredCookie } })).statusCode).toBe(204);
+    expect((await session(recoveredCookie)).statusCode).toBe(401);
+    const returning = await signIn(group.id, replacement);
+    expect(returning.statusCode).toBe(204);
+    const returningCookie = extractGroupGuestCookie(returning.headers).pair;
+    expect((await app.inject({ method: 'DELETE', url: `${guestPrefix}/${guestId}`, headers: ownerHeaders })).statusCode).toBe(204);
+    expect((await session(returningCookie)).statusCode).toBe(401);
+    expect((await signIn(group.id, replacement)).statusCode).toBe(401);
+    expect((await signIn(group.id, replacement)).statusCode).toBe(429);
+  });
+
   it('uses CSPRNG tokens, 6-digit codes, per-invite salted HMAC, and constant-time comparison', () => {
     const token = generateGroupInviteToken();
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { createLatestOnly } from './latest.js';
+import { GroupGuestAccessPanel } from './GroupGuestAccessPanel.js';
 
 export type GroupDeletionCounts = {
   members: number;
@@ -214,6 +215,8 @@ export function GroupSettingsPanel({
       </div>
 
       {panelError && <p className="error-text" role="alert">{panelError}</p>}
+
+      {step === 'idle' && <GroupGuestAccessPanel key={group.id} groupId={group.id} archived={isArchived} />}
 
       {step === 'idle' && (
         <div className="row-actions">

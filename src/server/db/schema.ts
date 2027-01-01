@@ -156,6 +156,9 @@ export const groupGuestMember = pgTable('group_guest_member', {
   groupId: text('groupId').notNull().references(() => group.id, { onDelete: 'cascade' }),
   inviteId: text('inviteId').notNull().references(() => privateGroupInvite.id),
   displayName: text('displayName').notNull(),
+  username: text('username'),
+  passwordHash: text('passwordHash'),
+  recoveryKeyHash: text('recoveryKeyHash'),
   status: text('status').notNull(),
   sessionTokenHash: text('sessionTokenHash').notNull().unique(),
   sessionExpiresAt: timestamp('sessionExpiresAt', { withTimezone: true }).notNull(),
@@ -167,9 +170,23 @@ export const groupGuestMember = pgTable('group_guest_member', {
 }, table => [
   index('group_guest_member_group_idx').on(table.groupId),
   index('group_guest_member_invite_idx').on(table.inviteId),
+  uniqueIndex('group_guest_member_group_username_uidx').on(table.groupId, table.username),
+  check('group_guest_member_credentials_chk', sql`
+    (${table.username} IS NULL AND ${table.passwordHash} IS NULL AND ${table.recoveryKeyHash} IS NULL)
+    OR (${table.username} IS NOT NULL AND ${table.username} ~ '^[a-z0-9][a-z0-9_.-]{2,31}$'
+        AND ${table.passwordHash} IS NOT NULL AND ${table.recoveryKeyHash} IS NOT NULL)
+  `),
   check('group_guest_member_name_chk', sql`char_length(btrim(${table.displayName})) > 0`),
   check('group_guest_member_status_chk', sql`${table.status} IN ('pending_approval', 'active', 'rejected', 'removed')`),
   check('group_guest_member_session_expiry_chk', sql`${table.sessionExpiresAt} > ${table.createdAt}`),
+]);
+
+export const groupGuestThrottle = pgTable('group_guest_throttle', {
+  key: text('key').primaryKey(),
+  attempts: integer('attempts').notNull(),
+  expiresAt: timestamp('expiresAt', { withTimezone: true }).notNull(),
+}, table => [
+  index('group_guest_throttle_expiry_idx').on(table.expiresAt),
 ]);
 
 export const groupInviteAttempt = pgTable('group_invite_attempt', {

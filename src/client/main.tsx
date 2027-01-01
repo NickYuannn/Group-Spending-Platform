@@ -46,6 +46,13 @@ function App() {
       if (!readGuestModeFromHash()) {
         const guestRes = await fetch('/api/guest/session');
         if (guestRes.ok) setGuestMode({ kind: 'session' });
+        else if (!readGroupGuestMode()) {
+          const groupGuestRes = await fetch('/api/group-guest/session', { cache: 'no-store' });
+          if (groupGuestRes.ok && !readGuestModeFromHash() && !readGroupGuestMode()) {
+            window.history.replaceState(null, '', '/group-guest');
+            setGroupGuestMode({ token: null });
+          }
+        }
       }
     } else throw new Error('Unable to check session');
   }
@@ -169,6 +176,7 @@ function App() {
           <label>Password<input name="password" type="password" minLength={12} required autoComplete={creating ? 'new-password' : 'current-password'} placeholder="At least 12 characters" /></label>
           <button className="primary-button" disabled={busy}>{creating ? 'Create account' : 'Sign in'}</button>
           <p className="auth-switch">{creating ? 'Already have an account?' : 'New here?'} <button type="button" onClick={() => { setCreating(!creating); setError(''); }}>{creating ? 'Sign in' : 'Create an account'}</button></p>
+          <a href="/group-guest">Guest sign-in</a>
         </form>
         </>}
       </main>

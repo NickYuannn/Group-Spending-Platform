@@ -5,6 +5,8 @@ test('a group guest reviews and accepts exact recurring terms without opening a 
   await new Promise(resolve => setTimeout(resolve, 11_000));
   const owner = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const guest = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const secondGuest = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const returningGuests = await Promise.all([guest, secondGuest].map(() => browser.newContext({ viewport: { width: 390, height: 844 } })));
   try {
     const page = await owner.newPage();
     await page.goto('/');
@@ -17,13 +19,51 @@ test('a group guest reviews and accepts exact recurring terms without opening a 
     const group = await owner.request.post('/api/groups', { data: { name: 'Household bills' } });
     expect(group.status()).toBe(201);
     const { id } = await group.json();
-    const invite = await owner.request.post(`/api/groups/${id}/private-invites`, { data: { mode: 'link_only' } });
-    expect(invite.status()).toBe(201);
-    const guestPage = await guest.newPage();
-    await guestPage.goto((await invite.json()).link);
-    await guestPage.getByLabel('Display name').fill('Utility guest');
-    await guestPage.getByRole('button', { name: 'Join as a group guest' }).click();
-    await expect(guestPage.getByText('No recurring agreements assigned to you.')).toBeVisible();
+    await page.goto('/groups');
+    await page.getByText('Private guest access', { exact: true }).click();
+    await page.getByLabel('Approve each guest').check();
+    await page.getByLabel('Maximum joins (optional)').fill('3');
+    await page.getByRole('button', { name: 'Create private guest link' }).click();
+    const inviteField = page.getByRole('textbox', { name: 'Private guest link' });
+    await expect(inviteField).toHaveValue(/#group-guest=[A-Za-z0-9_-]{43}$/);
+    const inviteLink = await inviteField.inputValue();
+    const guestPassword = 'example-group-guest-password';
+    for (const [index, context] of [guest, secondGuest].entries()) {
+      const page = await context.newPage();
+      await page.goto(inviteLink);
+      const name = index === 0 ? 'Utility guest' : 'Second guest';
+      await page.getByLabel('Display name').fill(name);
+      await page.getByLabel('Guest username').fill(`guest-${index}`);
+      await page.getByLabel('Password', { exact: true }).fill(guestPassword);
+      await page.getByRole('button', { name: 'Join as a group guest' }).click();
+      await expect(page.getByLabel('Group ID')).toHaveValue(id);
+      await expect(page.getByLabel('Recovery key')).toHaveValue(/^[A-Za-z0-9_-]{43}$/);
+      await page.getByRole('button', { name: 'Continue' }).click();
+      await expect(page.getByText('The organizer has yet to approve your group membership.')).toBeVisible();
+      const accessPanel = owner.pages()[0].locator('details').filter({ hasText: 'Private guest access' });
+      await accessPanel.getByRole('button', { name: 'Refresh guest access' }).click();
+      const admission = accessPanel.getByRole('listitem').filter({ hasText: name });
+      await admission.getByRole('button', { name: 'Approve', exact: true }).click();
+      await expect(admission.getByRole('button', { name: 'Remove guest' })).toBeVisible();
+      await page.getByRole('button', { name: 'Refresh guest access' }).click();
+      await expect(page.getByText('No recurring agreements assigned to you.')).toBeVisible();
+      await page.getByRole('button', { name: 'Sign out as group guest' }).click();
+      await expect(page.getByRole('link', { name: 'Guest sign-in' })).toBeVisible();
+    }
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', { name: 'Revoke link' }).click();
+    await expect(page.getByRole('button', { name: 'Revoke link' })).toHaveCount(0);
+    const guestPage = await returningGuests[0].newPage();
+    const secondGuestPage = await returningGuests[1].newPage();
+    for (const [index, page] of [guestPage, secondGuestPage].entries()) {
+      await page.goto('/');
+      await page.getByRole('link', { name: 'Guest sign-in' }).click();
+      await page.getByLabel('Group ID').fill(id);
+      await page.getByLabel('Guest username').fill(`guest-${index}`);
+      await page.getByLabel('Password', { exact: true }).fill(guestPassword);
+      await page.getByRole('button', { name: 'Sign in as guest' }).click();
+      await expect(page.getByText('No recurring agreements assigned to you.')).toBeVisible();
+    }
 
     await page.goto('/groups');
     await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
@@ -50,6 +90,6 @@ test('a group guest reviews and accepts exact recurring terms without opening a 
     await guestPage.getByRole('button', { name: 'Withdraw future consent' }).click();
     await expect(guestPage.getByText('Paused', { exact: false })).toBeVisible();
   } finally {
-    await Promise.all([owner.close(), guest.close()]);
+    await Promise.all([owner, guest, secondGuest, ...returningGuests].map(context => context.close()));
   }
 });

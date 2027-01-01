@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { fromNodeHeaders } from 'better-auth/node';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { hashPassword, verifyPassword } from 'better-auth/crypto';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { idParamsSchema } from '../shared/contracts.js';
 import {
@@ -16,6 +17,8 @@ import {
   groupGuestJoinSchema,
   groupGuestMemberParamsSchema,
   groupGuestPreviewSchema,
+  groupGuestRecoverSchema,
+  groupGuestSignInSchema,
   modeRequiresApproval,
   modeRequiresCode,
   parseCookieHeader,
@@ -28,6 +31,7 @@ import { GROUP_ARCHIVED_ERROR, lockGroup } from './deletionGuards.js';
 
 const GENERIC_UNAVAILABLE_ERROR = 'Unable to join with this invite link.';
 const GENERIC_THROTTLED_ERROR = 'Too many attempts. Please try again later.';
+const GENERIC_CREDENTIAL_ERROR = 'Unable to verify guest credentials.';
 
 export interface GroupGuestSessionContext {
   id: string;
@@ -35,8 +39,10 @@ export interface GroupGuestSessionContext {
   inviteId: string;
   groupName: string;
   displayName: string;
+  username: string | null;
   status: 'pending_approval' | 'active';
   sessionExpiresAt: string;
+  sessionTokenHash: string;
 }
 
 export function generateGroupInviteToken(): string {
@@ -98,12 +104,13 @@ export async function getAuthenticatedGroupGuest(
     inviteId: string;
     groupName: string;
     displayName: string;
+    username: string | null;
     status: 'pending_approval' | 'active';
     sessionTokenHash: string;
     sessionExpiresAt: Date | string;
   }>(
     `SELECT gm.id, gm."groupId", gm."inviteId", g.name AS "groupName",
-            gm."displayName", gm.status, gm."sessionTokenHash", gm."sessionExpiresAt"
+            gm."displayName", gm.username, gm.status, gm."sessionTokenHash", gm."sessionExpiresAt"
      FROM "group_guest_member" gm
      JOIN "group" g ON g.id = gm."groupId"
      WHERE gm."sessionTokenHash" = $1
@@ -121,8 +128,10 @@ export async function getAuthenticatedGroupGuest(
     inviteId: row.inviteId,
     groupName: row.groupName,
     displayName: row.displayName,
+    username: row.username,
     status: row.status,
     sessionExpiresAt: toIso(row.sessionExpiresAt),
+    sessionTokenHash: row.sessionTokenHash,
   };
 }
 
@@ -143,6 +152,34 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
     return !['GET', 'HEAD'].includes(request.method)
       && !!request.headers.origin
       && request.headers.origin !== expectedOrigin;
+  }
+
+  async function reserveAttempt(scope: string, actorKey: string, limit: number): Promise<boolean> {
+    const key = hashGroupInviteToken(`${scope}\0${actorKey}`);
+    await pool.query(
+      `DELETE FROM "group_guest_throttle" WHERE key IN (
+         SELECT key FROM "group_guest_throttle" WHERE "expiresAt" <= clock_timestamp()
+         ORDER BY "expiresAt" LIMIT 50 FOR UPDATE SKIP LOCKED
+       )`,
+    );
+    const result = await pool.query(
+      `INSERT INTO "group_guest_throttle" (key, attempts, "expiresAt")
+       VALUES ($1, 1, clock_timestamp() + ($2::integer * INTERVAL '1 minute'))
+       ON CONFLICT (key) DO UPDATE SET
+         attempts = CASE WHEN "group_guest_throttle"."expiresAt" <= clock_timestamp()
+                         THEN 1 ELSE "group_guest_throttle".attempts + 1 END,
+         "expiresAt" = CASE WHEN "group_guest_throttle"."expiresAt" <= clock_timestamp()
+                            THEN excluded."expiresAt" ELSE "group_guest_throttle"."expiresAt" END
+       WHERE "group_guest_throttle"."expiresAt" <= clock_timestamp() OR "group_guest_throttle".attempts < $3
+       RETURNING key`,
+      [key, GROUP_INVITE_THROTTLE_WINDOW_MINUTES, limit],
+    );
+    return result.rowCount === 1;
+  }
+
+  function throttled(reply: FastifyReply) {
+    return reply.header('retry-after', String(GROUP_INVITE_THROTTLE_WINDOW_MINUTES * 60))
+      .code(429).send({ error: GENERIC_THROTTLED_ERROR });
   }
 
   async function isOwner(groupId: string, userId: string): Promise<boolean> {
@@ -510,6 +547,7 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
 
   // Public minimal preview for a private group invite link (zero member directory or expenses).
   app.post('/api/group-guest/preview', async (request, reply) => {
+    if (!(await reserveAttempt('preview', request.ip, 30))) return throttled(reply);
     const input = groupGuestPreviewSchema.safeParse(request.body);
     if (!input.success) return reply.code(400).send({ error: 'Invalid invite preview request' });
 
@@ -556,8 +594,15 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
     const input = groupGuestJoinSchema.safeParse(request.body);
     if (!input.success) return reply.code(400).send({ error: 'Invalid join request' });
 
+    const { username, password } = input.data;
+    if (username && request.headers.origin !== expectedOrigin) {
+      return reply.code(403).send({ error: 'Forbidden origin' });
+    }
+    if (username && !(await reserveAttempt('signup', request.ip, 8))) return throttled(reply);
+    const passwordHash = password === undefined ? null : await hashPassword(password);
+    const recoveryKey = username === undefined ? null : generateGroupInviteToken();
     const presentedTokenHash = hashGroupInviteToken(input.data.token);
-    const existingGuest = await getAuthenticatedGroupGuest(pool, request);
+    const existingGuest = username === undefined ? await getAuthenticatedGroupGuest(pool, request) : null;
 
     const client = await pool.connect();
     try {
@@ -616,11 +661,12 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
            SET "updatedAt" = clock_timestamp()
            WHERE id = $1
              AND "inviteId" = $2
+             AND "sessionTokenHash" = $3
              AND "sessionRevokedAt" IS NULL
              AND "sessionExpiresAt" > clock_timestamp()
              AND status IN ('pending_approval', 'active')
            RETURNING "displayName", status, "sessionExpiresAt"`,
-          [existingGuest.id, invite.id],
+          [existingGuest.id, invite.id, existingGuest.sessionTokenHash],
         );
         if (resumed.rowCount === 1) {
           await client.query('COMMIT');
@@ -659,8 +705,7 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
       const { clientFailed, inviteFailed } = throttleRes.rows[0];
       if (clientFailed >= GROUP_INVITE_MAX_FAILED_PER_CLIENT || inviteFailed >= GROUP_INVITE_MAX_FAILED_PER_INVITE) {
         await client.query('ROLLBACK');
-        reply.header('retry-after', String(GROUP_INVITE_THROTTLE_WINDOW_MINUTES * 60));
-        return reply.code(429).send({ error: GENERIC_THROTTLED_ERROR });
+        return throttled(reply);
       }
 
       if (modeRequiresCode(invite.mode)) {
@@ -702,10 +747,13 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
         `WITH now_ts AS (SELECT clock_timestamp() AS now)
          INSERT INTO "group_guest_member" (
            id, "groupId", "inviteId", "displayName", status,
-           "sessionTokenHash", "sessionExpiresAt", "createdAt", "updatedAt"
+           "sessionTokenHash", "sessionExpiresAt", "createdAt", "updatedAt",
+           username, "passwordHash", "recoveryKeyHash"
          )
-         SELECT $1, $2, $3, $4, $5, $6, now_ts.now + ($7::integer * INTERVAL '1 hour'), now_ts.now, now_ts.now
+         SELECT $1, $2, $3, $4, $5, $6, now_ts.now + ($7::integer * INTERVAL '1 hour'), now_ts.now, now_ts.now,
+                $8, $9, $10
          FROM now_ts
+         ON CONFLICT ("groupId", username) DO NOTHING
          RETURNING "sessionExpiresAt"`,
         [
           guestMemberId,
@@ -715,9 +763,16 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
           initialStatus,
           sessionTokenHash,
           GROUP_GUEST_SESSION_TTL_HOURS,
+          username ?? null,
+          passwordHash,
+          recoveryKey === null ? null : hashGroupInviteToken(recoveryKey),
         ],
       );
 
+      if (inserted.rowCount !== 1) {
+        await client.query('ROLLBACK');
+        return reply.code(409).send({ error: GENERIC_UNAVAILABLE_ERROR });
+      }
       await client.query('COMMIT');
       reply.header('set-cookie', buildGroupGuestSessionCookie(sessionToken, { secure: secureCookie }));
       return reply.code(200).send({
@@ -726,6 +781,7 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
         status: initialStatus,
         expiresAt: toIso(inserted.rows[0].sessionExpiresAt),
         resumed: false,
+        ...(recoveryKey ? { groupLocator: invite.groupId, username, recoveryKey } : {}),
       });
     } catch (error) {
       await client.query('ROLLBACK');
@@ -733,6 +789,65 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
     } finally {
       client.release();
     }
+  });
+
+  app.post('/api/group-guest/sign-in', async (request, reply) => {
+    if (request.headers.origin !== expectedOrigin) return reply.code(403).send({ error: 'Forbidden origin' });
+    if (!(await reserveAttempt('sign-in-ip', request.ip, 8))) return throttled(reply);
+    const input = groupGuestSignInSchema.safeParse(request.body);
+    if (!input.success) return reply.code(401).send({ error: GENERIC_CREDENTIAL_ERROR });
+    const { groupLocator, username, password } = input.data;
+    if (!(await reserveAttempt('sign-in-account', `${groupLocator}\0${username}`, 20))) return throttled(reply);
+
+    const candidate = await pool.query<{ id: string; passwordHash: string }>(
+      `SELECT id, "passwordHash" FROM "group_guest_member"
+       WHERE "groupId" = $1 AND username = $2 AND status IN ('pending_approval', 'active')`,
+      [groupLocator, username],
+    );
+    const guest = candidate.rows[0];
+    // Perform the same password hashing work for unknown and inactive accounts.
+    if (!guest) {
+      await hashPassword(password);
+      return reply.code(401).send({ error: GENERIC_CREDENTIAL_ERROR });
+    }
+    if (!(await verifyPassword({ hash: guest.passwordHash, password }))) {
+      return reply.code(401).send({ error: GENERIC_CREDENTIAL_ERROR });
+    }
+
+    const token = generateGroupInviteToken();
+    const rotated = await pool.query(
+      `UPDATE "group_guest_member"
+       SET "sessionTokenHash" = $2, "sessionRevokedAt" = NULL,
+           "sessionExpiresAt" = clock_timestamp() + ($3::integer * INTERVAL '1 hour'),
+           "updatedAt" = clock_timestamp()
+       WHERE id = $1 AND "passwordHash" = $4 AND status IN ('pending_approval', 'active')
+       RETURNING id`,
+      [guest.id, hashGroupInviteToken(token), GROUP_GUEST_SESSION_TTL_HOURS, guest.passwordHash],
+    );
+    if (rotated.rowCount !== 1) return reply.code(401).send({ error: GENERIC_CREDENTIAL_ERROR });
+    return reply.header('set-cookie', buildGroupGuestSessionCookie(token, { secure: secureCookie })).code(204).send();
+  });
+
+  app.post('/api/group-guest/recover', async (request, reply) => {
+    if (request.headers.origin !== expectedOrigin) return reply.code(403).send({ error: 'Forbidden origin' });
+    if (!(await reserveAttempt('recover-ip', request.ip, 5))) return throttled(reply);
+    const input = groupGuestRecoverSchema.safeParse(request.body);
+    if (!input.success) return reply.code(401).send({ error: GENERIC_CREDENTIAL_ERROR });
+    const { groupLocator, username, recoveryKey, password } = input.data;
+    if (!(await reserveAttempt('recover-account', `${groupLocator}\0${username}`, 15))) return throttled(reply);
+
+    const nextKey = generateGroupInviteToken();
+    const reset = await pool.query(
+      `UPDATE "group_guest_member"
+       SET "passwordHash" = $4, "recoveryKeyHash" = $5, "sessionRevokedAt" = clock_timestamp(),
+           "updatedAt" = clock_timestamp()
+       WHERE "groupId" = $1 AND username = $2 AND "recoveryKeyHash" = $3
+         AND status IN ('pending_approval', 'active')
+       RETURNING id`,
+      [groupLocator, username, hashGroupInviteToken(recoveryKey), await hashPassword(password), hashGroupInviteToken(nextKey)],
+    );
+    if (reset.rowCount !== 1) return reply.code(401).send({ error: GENERIC_CREDENTIAL_ERROR });
+    return { recoveryKey: nextKey };
   });
 
   // Minimal group guest session endpoint (zero member directory, zero historical expenses, zero account access).
@@ -744,6 +859,7 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
       displayName: guest.displayName,
       status: guest.status,
       expiresAt: guest.sessionExpiresAt,
+      ...(guest.username ? { username: guest.username, groupLocator: guest.groupId } : {}),
     };
   });
 
@@ -755,8 +871,8 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
         `UPDATE "group_guest_member"
          SET "sessionRevokedAt" = COALESCE("sessionRevokedAt", clock_timestamp()),
              "updatedAt" = clock_timestamp()
-         WHERE id = $1`,
-        [guest.id],
+         WHERE id = $1 AND "sessionTokenHash" = $2`,
+        [guest.id, guest.sessionTokenHash],
       );
     }
     reply.header('set-cookie', buildClearedGroupGuestSessionCookie({ secure: secureCookie }));
