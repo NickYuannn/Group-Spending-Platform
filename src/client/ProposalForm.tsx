@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { allocate, allocatePartial, MAX_CENTS, unallocatedCents } from '../shared/allocation.js';
-import { knownOfferSubtotalCents, type ManualOffer, type OfferSelection, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
+import { knownOfferSubtotalCents, manualEstimateSourceName, type ManualOffer, type OfferSelection, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
 import { bookingOfferSourceName, cleanImportUrl, linkImportObservationSchema, parsePublicHttpsUrl, sameImportLocation, suggestLinkDetails, type LinkImportResult } from '../shared/linkImport.js';
 import { DiscoveryPanel, OfferSummary, formatDollars, parseDollarCents, type SelectedOfferDraft } from './DiscoveryPanel.js';
 
@@ -1187,8 +1187,12 @@ export function ProposalForm({
   }, [imported]);
   const bookingNeedsConfirmation = booking && (!bookingConfirmed || parsedTotalCents === null || !bookingUrl);
   const snapshotPrice = booking ? parsedTotalCents : breakdown.priceCents;
-  const manualLinkUrl = merchantText.trim() && (!offerDraft || !offerMatchesUrl) && parsePublicHttpsUrl(urlText)
-    ? urlText.trim() : undefined;
+  const merchantEdited = offerDraft?.selection.source === 'existing'
+    && offerDraft.preview.provenance.kind === 'manual'
+    && offerDraft.preview.provenance.sourceName === manualEstimateSourceName
+    && merchantText.trim() !== offerDraft.preview.merchant;
+  const reusableOffer = offerDraft && offerMatchesUrl && !merchantEdited ? offerDraft : null;
+  const manualLinkUrl = merchantText.trim() && !reusableOffer && parsePublicHttpsUrl(urlText) ? urlText.trim() : undefined;
   const effectiveSelection: OfferSelection | null | undefined = (imported || bookingUrl || manualLinkUrl) && snapshotPrice !== null
     ? {
         source: 'manual',
@@ -1204,9 +1208,7 @@ export function ProposalForm({
         ...(imported ? { importProof: imported.proof } : {}),
         ...(bookingConfirmed ? { bookingTotalConfirmed: true } : {}),
       }
-    : offerDraft && offerMatchesUrl
-    ? offerDraft.selection
-    : initial?.offer ? null : undefined;
+    : reusableOffer?.selection ?? (initial?.offer ? null : undefined);
   const subtotalInfo = offerDraft ? knownOfferSubtotalCents(offerDraft.preview) : null;
 
   const isNewWithGroupName = !initial && !revision && Boolean(groupName?.trim());

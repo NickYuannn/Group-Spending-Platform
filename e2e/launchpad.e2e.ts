@@ -160,6 +160,11 @@ test('Discover suggests local product details and saves drafts with optional lin
   await expect(focused.getByRole('heading', { name: 'Edit draft' })).toBeFocused();
   await expect(merchant).toHaveValue('My merchant');
   await expect(priceInput).toHaveValue('40.01');
+  await merchant.fill('Updated merchant');
+  await focused.getByRole('button', { name: 'Save', exact: true }).click();
+  await focused.getByRole('button', { name: 'Edit draft' }).click();
+  await expect(merchant).toHaveValue('Updated merchant');
+  await expect(priceInput).toHaveValue('40.01');
   await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeHidden();
   await focused.getByRole('button', { name: 'Back to Discover' }).click();
   await expect(page.getByRole('heading', { name: 'Plan a purchase' })).toBeFocused();

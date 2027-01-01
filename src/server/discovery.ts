@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { FastifyInstance } from 'fastify';
-import { catalogSchema, catalogEntrySchema, manualOfferSchema, persistedManualOfferSchema, searchSchema, type CatalogEntry, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
+import { manualEstimateSourceName, catalogSchema, catalogEntrySchema, manualOfferSchema, persistedManualOfferSchema, searchSchema, type CatalogEntry, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
 import type { Auth } from './auth.js';
 import { catalogBrowseSchema, isDemoMerchantUrl, type CatalogBrowseQuery, type CatalogBrowseResult } from '../shared/discovery.js';
 import { linkImportRequestSchema } from '../shared/linkImport.js';
@@ -154,7 +154,7 @@ export class DiscoveryService {
   manual(input: unknown): ProductOffer {
     const offer = manualOfferSchema.parse(input);
     const timestamp = this.now().toISOString();
-    return { ...offer, id: randomUUID(), observedAt: timestamp, retrievedAt: timestamp, provenance: { kind: 'manual', sourceName: 'User-entered estimate', sourceUrl: offer.url, verified: false } };
+    return { ...offer, id: randomUUID(), observedAt: timestamp, retrievedAt: timestamp, provenance: { kind: 'manual', sourceName: manualEstimateSourceName, sourceUrl: offer.url, verified: false } };
   }
 }
 export function registerDiscovery(app: FastifyInstance, auth: Auth, baseURL: string, service: DiscoveryService) {

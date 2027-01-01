@@ -16,6 +16,8 @@ export const persistedFeeSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('known'), cents: persistedCentsSchema }).strict(),
   z.object({ status: z.literal('unknown') }).strict(),
 ]);
+export const manualEstimateSourceName = 'User-entered estimate';
+
 export const manualOfferSchema = z.object({
   title: z.string().trim().min(1).max(200), merchant: z.string().trim().min(1).max(100),
   url: merchantUrlSchema, priceCents: centsSchema, currency: z.literal('USD'),
