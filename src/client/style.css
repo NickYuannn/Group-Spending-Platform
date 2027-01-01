@@ -3046,32 +3046,33 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   display: grid;
   gap: 4px;
 }
-.launchpad-primary-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
+.launchpad-entry {
+  display: grid;
+  gap: 6px;
+}
+.launchpad-link-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 8px;
+}
+.workspace .launchpad-link-row input {
+  min-width: 0;
+  margin-top: 0;
+}
+.launchpad-link-row input[aria-invalid="true"] {
+  border-color: var(--danger);
 }
 .launchpad-action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
   min-height: 44px;
   padding: 9px 18px;
   border-radius: 999px;
   font-size: 14px;
   font-weight: 600;
   white-space: nowrap;
-}
-.launchpad-secondary-action {
-  border: 1px solid #d6cfc3;
-  background: var(--blue-soft);
-  color: var(--ink);
-}
-.launchpad-secondary-action:hover {
-  border-color: var(--ink);
-  background: #e6e1d7;
 }
 .launchpad-categories {
   display: grid;

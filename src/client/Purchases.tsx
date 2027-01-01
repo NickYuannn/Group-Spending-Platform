@@ -55,7 +55,7 @@ export type PurchaseListSnapshot = { groupId: string; items: PurchaseListItem[];
 export type PendingOffer = {
   nonce: string;
   offer?: SelectedOfferDraft;
-  startWithImport?: boolean;
+  productUrl?: string;
   requirements?: string;
   returnTo?: 'discover';
 };
@@ -359,10 +359,10 @@ export function Purchases({
 
   useEffect(() => {
     if (viewKey) {
-      const importField = viewKey === 'create' && stagedOffer?.startWithImport
+      const productLinkField = viewKey === 'create' && stagedOffer?.productUrl
         ? viewHeading.current?.parentElement?.querySelector<HTMLInputElement>('input[name="url"]')
         : null;
-      (importField ?? viewHeading.current)?.focus();
+      (productLinkField ?? viewHeading.current)?.focus();
     } else if (returnToList.current) {
       const card = [...(indexRef.current?.querySelectorAll<HTMLButtonElement>('[data-proposal-id]') ?? [])]
         .find(button => button.dataset.proposalId === returnCard.current);
@@ -493,6 +493,7 @@ export function Purchases({
         initial={creating ? undefined : editVersion}
         initialOffer={creating ? stagedOffer?.offer ?? null : editVersion?.offer ? { selection: { source: 'existing', id: editVersion.offer.id }, preview: editVersion.offer } : null}
         initialRequirements={creating ? stagedOffer?.requirements : undefined}
+        initialProductUrl={creating ? stagedOffer?.productUrl : undefined}
         revision={editing && editBase.proposal.status !== 'DRAFT'}
         busy={busy}
         saveDisabled={editIsStale}

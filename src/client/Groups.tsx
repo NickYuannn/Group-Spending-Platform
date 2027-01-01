@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { Account, type AccountUser } from './Account.js';
 import { idParamsSchema } from '../shared/contracts.js';
+import { parsePublicHttpsUrl } from '../shared/linkImport.js';
 import {
   DiscoverContextSidebar,
   GroupsContextSidebar,
@@ -128,6 +129,8 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
   const [createError, setCreateError] = useState('');
   const [busy, setBusy] = useState(false);
   const [pendingOffer, setPendingOffer] = useState<(PendingOffer & { groupId: string | null }) | null>(null);
+  const [launchpadLink, setLaunchpadLink] = useState('');
+  const [launchpadLinkError, setLaunchpadLinkError] = useState(false);
   const [selectedOffer, setSelectedOffer] = useState<SelectedOfferDraft | null>(null);
   const [groupList, setGroupList] = useState<PurchaseListSnapshot | null>(null);
   const [listRetry, setListRetry] = useState(0);
@@ -428,7 +431,20 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
     finally { setBusy(false); }
   }
 
+  function continueFromDiscover(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const productUrl = launchpadLink.trim();
+    if (productUrl && !parsePublicHttpsUrl(productUrl)) {
+      setLaunchpadLinkError(true);
+      event.currentTarget.querySelector('input')?.focus();
+      return;
+    }
+    startProposal({ productUrl });
+  }
+
   function startProposal(options: Omit<PendingOffer, 'nonce'>) {
+    setLaunchpadLink('');
+    setLaunchpadLinkError(false);
     const staged: PendingOffer = {
       ...options,
       nonce: crypto.randomUUID(),
@@ -747,21 +763,23 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
                   {selected ? `Starts a draft in ${selected.name}.` : 'Create a group to start splitting together.'}
                 </p>
               </div>
-              <div className="launchpad-primary-actions">
-                <button type="button" className="ink-button launchpad-action" onClick={() => startProposal({ startWithImport: true })}>
-                  <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M6.8 9.2a3 3 0 0 0 4.2 0l2-2a3 3 0 0 0-4.2-4.2l-1 1" />
-                    <path d="M9.2 6.8a3 3 0 0 0-4.2 0l-2 2a3 3 0 0 0 4.2 4.2l1-1" />
-                  </svg>
-                  Import a link
-                </button>
-                <button type="button" className="launchpad-secondary-action launchpad-action" onClick={() => startProposal({})}>
-                  <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-                    <path d="M8 3.5v9M3.5 8h9" />
-                  </svg>
-                  Add purchase
-                </button>
-              </div>
+              <form className="launchpad-entry" onSubmit={continueFromDiscover} noValidate>
+                <label className="proposal-field" htmlFor="launchpad-product-url">Paste a product or booking link</label>
+                <div className="launchpad-link-row">
+                  <input id="launchpad-product-url" name="productUrl" type="url" inputMode="url" value={launchpadLink}
+                    aria-invalid={launchpadLinkError || undefined}
+                    aria-describedby={launchpadLinkError ? 'launchpad-link-error launchpad-link-help' : 'launchpad-link-help'}
+                    onChange={event => {
+                      setLaunchpadLink(event.target.value);
+                      setLaunchpadLinkError(false);
+                    }} />
+                  <button type="submit" className="ink-button launchpad-action">Continue</button>
+                </div>
+                {launchpadLinkError && <p className="error-text" id="launchpad-link-error" role="alert">
+                  Enter a public HTTPS link (up to 2,048 characters) or clear the field to continue.
+                </p>}
+                <p className="prompt-muted" id="launchpad-link-help">Don’t have a link? Just press Continue.</p>
+              </form>
               <div className="launchpad-categories">
                 <span className="launchpad-categories-label">Categories</span>
                 <div className="launchpad-category-row" role="group" aria-label="Quick add by category">
