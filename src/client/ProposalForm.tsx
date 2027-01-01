@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { allocate, allocatePartial, MAX_CENTS, unallocatedCents } from '../shared/allocation.js';
 import { knownOfferSubtotalCents, type ManualOffer, type OfferSelection, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
 import { bookingOfferSourceName, cleanImportUrl, linkImportObservationSchema, sameImportLocation, type LinkImportResult } from '../shared/linkImport.js';
@@ -567,6 +567,8 @@ export function ProposalForm({
   groupId,
   groupName,
   members,
+  groupGuests,
+  existingGuests,
   initial,
   initialOffer,
   initialRequirements,
@@ -580,6 +582,8 @@ export function ProposalForm({
   groupId?: string;
   groupName?: string;
   members: ProposalFormMember[];
+  groupGuests?: Array<{ id: string; displayName: string }>;
+  existingGuests?: Array<{ participantId: string; displayName: string; amountCents?: number | null }>;
   initial?: ProposalVersionLike;
   initialOffer: SelectedOfferDraft | null;
   initialRequirements?: string;
@@ -592,7 +596,10 @@ export function ProposalForm({
 }) {
   const sourceOffer = initialOffer?.preview ?? initial?.offer ?? null;
   const [mode, setMode] = useState<'equal' | 'custom'>(initial?.allocation?.mode ?? 'equal');
-  const [participants, setParticipants] = useState<string[]>(() => initial?.participantIds ?? members.map(member => member.id));
+  const [participants, setParticipants] = useState<string[]>(() => [
+    ...(initial?.participantIds ?? members.map(member => member.id)),
+    ...(existingGuests ?? []).map(guest => `existing-guest:${guest.participantId}`),
+  ]);
   const [offerDraft, setOfferDraft] = useState<SelectedOfferDraft | null>(initialOffer);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [manualSeed, setManualSeed] = useState<ManualOffer | null>(null);
@@ -636,17 +643,39 @@ export function ProposalForm({
   const [customUnit, setCustomUnit] = useState<'amount' | 'percent'>('amount');
   const [shareValues, setShareValues] = useState<Record<string, string>>(() => {
     if (initial?.allocation?.mode !== 'custom') return {};
-    return Object.fromEntries(initial.allocation.shares.map(share => [share.userId, dollars(share.amountCents)]));
+    const initialShares: Record<string, string> = Object.fromEntries(initial.allocation.shares.map(share => [share.userId, dollars(share.amountCents)]));
+    for (const guest of existingGuests ?? []) {
+      if (guest.amountCents != null) initialShares[`existing-guest:${guest.participantId}`] = dollars(guest.amountCents);
+    }
+    return initialShares;
   });
   const [percentValues, setPercentValues] = useState<Record<string, string>>({});
   const [sharesDirty, setSharesDirty] = useState(() => initial?.allocation?.mode === 'custom');
   const prevGroupIdRef = useRef<string | undefined>(groupId);
+  const guestFormMembers = useMemo(
+    () => (groupGuests ?? []).map(guest => ({ id: `guest:${guest.id}`, rawId: guest.id, name: guest.displayName, existing: false })),
+    [groupGuests],
+  );
+  const existingGuestFormMembers = useMemo(
+    () => (existingGuests ?? []).map(guest => ({ id: `existing-guest:${guest.participantId}`, rawId: guest.participantId, name: guest.displayName, existing: true })),
+    [existingGuests],
+  );
+  const allSelectableMembers = useMemo<ProposalFormMember[]>(
+    () => [...members, ...guestFormMembers.map(({ id, name }) => ({ id, name })), ...existingGuestFormMembers.map(({ id, name }) => ({ id, name }))],
+    [members, guestFormMembers, existingGuestFormMembers],
+  );
+  const guestRawIdByKey = useMemo(
+    () => new Map([...guestFormMembers, ...existingGuestFormMembers].map(guest => [guest.id, { rawId: guest.rawId, existing: guest.existing }])),
+    [guestFormMembers, existingGuestFormMembers],
+  );
 
   useEffect(() => {
     const prevGroupId = prevGroupIdRef.current;
     prevGroupIdRef.current = groupId;
     setParticipants(current => {
-      const next = reconcileGroupMembers(prevGroupId, groupId, current, members);
+      const next = prevGroupId !== undefined && groupId !== undefined && prevGroupId !== groupId
+        ? members.map(member => member.id)
+        : reconcileGroupMembers(prevGroupId, groupId, current, allSelectableMembers);
       if (next.length === current.length && next.every((id, index) => id === current[index])) {
         return current;
       }
@@ -658,9 +687,10 @@ export function ProposalForm({
       setSharesDirty(false);
       setSplitError('');
     }
-  }, [groupId, members]);
+  }, [groupId, members, allSelectableMembers]);
 
   const activeMembers = members.filter(member => participants.includes(member.id));
+  const activeParticipants = allSelectableMembers.filter(member => participants.includes(member.id));
   const breakdown = computeEstimatedTotalCents(itemPriceText, shippingText, taxText);
   const parsedTotalCents = tryParseCents(totalText);
   const urlError = validateProductUrl(urlText, revision);
@@ -676,7 +706,7 @@ export function ProposalForm({
     totalText,
     mode,
     customUnit,
-    participants: activeMembers,
+    participants: activeParticipants,
     shareValues,
     percentValues,
     breakdownError: breakdown.hasAnyPart && !breakdown.valid ? breakdown.error : null,
@@ -805,7 +835,7 @@ export function ProposalForm({
     event.preventDefault();
     if (bookingNeedsConfirmation || importBusy) return;
     if (activeMembers.length === 0) {
-      setSplitError('Select at least one participant.');
+      setSplitError(activeParticipants.length > 0 ? 'Select at least one group member.' : 'Select at least one participant.');
       return;
     }
     if (breakdown.hasAnyPart && !breakdown.valid) {
@@ -825,7 +855,10 @@ export function ProposalForm({
         const form = new FormData(event.currentTarget);
         const totalCents = cents(form.get('total'), true);
         if (totalCents !== null) {
-          const ids = form.getAll('participant').map(String);
+          const memberIds = form.getAll('participant').map(String);
+          const guestIds = form.getAll('groupGuest').map(id => `guest:${String(id)}`);
+          const existingGuestKeys = existingGuestFormMembers.map(guest => guest.id);
+          const ids = [...memberIds, ...guestIds, ...existingGuestKeys];
           if (customUnit === 'percent') {
             const entries = ids.map(id => {
               const bps = parsePercentBasisPoints(percentValues[id] ?? '');
@@ -839,8 +872,14 @@ export function ProposalForm({
             }
           }
           // Validate every custom share parses as a nonnegative finite USD amount within bounds.
-          for (const id of ids) {
+          for (const id of memberIds) {
             cents(form.get(`share-${id}`));
+          }
+          for (const guestId of form.getAll('groupGuest').map(String)) {
+            cents(form.get(`guest-share-${guestId}`));
+          }
+          for (const guest of existingGuestFormMembers) {
+            cents(form.get(`existing-guest-share-${guest.rawId}`));
           }
         }
       } catch (error) {
@@ -1044,10 +1083,10 @@ export function ProposalForm({
         ? 'proposal-preview-status is-muted'
         : 'proposal-preview-status is-warn';
 
-  const allSharesValid = activeMembers.every(member => tryParseCents(shareValues[member.id] ?? '') !== null);
-  const allocatedCents = activeMembers.reduce((sum, member) => sum + (tryParseCents(shareValues[member.id] ?? '') ?? 0), 0);
+  const allSharesValid = activeParticipants.every(member => tryParseCents(shareValues[member.id] ?? '') !== null);
+  const allocatedCents = activeParticipants.reduce((sum, member) => sum + (tryParseCents(shareValues[member.id] ?? '') ?? 0), 0);
   const diffCents = parsedTotalCents !== null ? parsedTotalCents - allocatedCents : null;
-  const canCoverRemaining = customUnit === 'amount' && parsedTotalCents !== null && diffCents !== null && diffCents > 0 && allSharesValid && activeMembers.length > 0;
+  const canCoverRemaining = customUnit === 'amount' && parsedTotalCents !== null && diffCents !== null && diffCents > 0 && allSharesValid && activeParticipants.length > 0;
 
   function coverRemaining(userId: string) {
     if (!diffCents || diffCents <= 0) return;
@@ -1059,13 +1098,13 @@ export function ProposalForm({
   }
 
   function splitRemainingEqually() {
-    if (!diffCents || diffCents <= 0 || activeMembers.length === 0) return;
-    const extras = new Map(allocate(diffCents, activeMembers.map(m => m.id), { mode: 'equal' }).map(s => [s.userId, s.amountCents]));
+    if (!diffCents || diffCents <= 0 || activeParticipants.length === 0) return;
+    const extras = new Map(allocate(diffCents, activeParticipants.map(m => m.id), { mode: 'equal' }).map(s => [s.userId, s.amountCents]));
     setSplitError('');
     setSharesDirty(true);
     setShareValues(prev => {
       const next = { ...prev };
-      for (const member of activeMembers) {
+      for (const member of activeParticipants) {
         const current = tryParseCents(prev[member.id] ?? '');
         if (current !== null) next[member.id] = dollars(current + (extras.get(member.id) ?? 0));
       }
@@ -1294,6 +1333,38 @@ export function ProposalForm({
                     </label>
                   );
                 })}
+                {guestFormMembers.map(guest => {
+                  const checked = participants.includes(guest.id);
+                  return (
+                    <label
+                      className={checked ? 'participant-chip is-selected' : 'participant-chip'}
+                      key={guest.id}
+                    >
+                      <input
+                        type="checkbox"
+                        name="groupGuest"
+                        value={guest.rawId}
+                        checked={checked}
+                        onChange={event => toggleParticipant(guest.id, event.target.checked)}
+                      />
+                      <span className="member-avatar participant-chip-avatar" aria-hidden="true">
+                        {memberInitial(guest.name)}
+                      </span>
+                      <span className="participant-chip-name">{guest.name}</span>
+                      <span className="guest-kind-tag">Guest</span>
+                    </label>
+                  );
+                })}
+                {existingGuestFormMembers.map(guest => (
+                  <label className="participant-chip is-selected" key={guest.id}>
+                    <input type="checkbox" checked disabled readOnly />
+                    <span className="member-avatar participant-chip-avatar" aria-hidden="true">
+                      {memberInitial(guest.name)}
+                    </span>
+                    <span className="participant-chip-name">{guest.name}</span>
+                    <span className="guest-kind-tag">Guest</span>
+                  </label>
+                ))}
               </div>
             </fieldset>
 
@@ -1329,7 +1400,11 @@ export function ProposalForm({
                   <button type="button" className="text-button" onClick={splitRemainingEqually}>Split remaining equally</button>
                 )}
               </div>
-              {activeMembers.map(member => {
+              {activeParticipants.map(member => {
+                const guestMeta = guestRawIdByKey.get(member.id);
+                const shareInputName = guestMeta
+                  ? (guestMeta.existing ? `existing-guest-share-${guestMeta.rawId}` : `guest-share-${guestMeta.rawId}`)
+                  : `share-${member.id}`;
                 const shareValue = shareValues[member.id] ?? '';
                 const shareCents = tryParseCents(shareValue);
                 const pctValue = percentValues[member.id] ?? '';
@@ -1338,7 +1413,7 @@ export function ProposalForm({
                   <div key={member.id} className="custom-split-row">
                     {customUnit === 'amount' ? (
                       <>
-                        <label className="block">{member.name} share ($)<input name={`share-${member.id}`} inputMode="decimal" value={shareValue} required={!!totalText.trim()} onChange={event => handleShareChange(member.id, event.target.value)} /></label>
+                        <label className="block">{member.name} share ($)<input name={shareInputName} inputMode="decimal" value={shareValue} required={!!totalText.trim()} onChange={event => handleShareChange(member.id, event.target.value)} /></label>
                         <div className="custom-split-trailing">
                           {canCoverRemaining && (
                             <button
@@ -1356,7 +1431,7 @@ export function ProposalForm({
                     ) : (
                       <>
                         <label className="block">{member.name} share (%)<input inputMode="decimal" value={pctValue} required={!!totalText.trim()} onChange={event => handlePercentChange(member.id, event.target.value)} /></label>
-                        <input type="hidden" name={`share-${member.id}`} value={shareValue} />
+                        <input type="hidden" name={shareInputName} value={shareValue} />
                         <output className="custom-split-indicator" aria-label={`${member.name} amount`}>{shareCents !== null ? `$${dollars(shareCents)}` : '—'}</output>
                       </>
                     )}

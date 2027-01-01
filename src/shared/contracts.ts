@@ -29,11 +29,20 @@ const proposalContentSchema = z.object({
   totalCents: cents.nullable(),
 }).strict();
 export const groupGuestProposalDraftSchema = proposalContentSchema;
-export const proposalDraftSchema = proposalContentSchema.extend({
+export const groupGuestShareSchema = z.object({
+  groupGuestMemberId: z.uuid(),
+  amountCents: centsSchema,
+}).strict();
+export const guestParticipantShareSchema = z.object({
+  participantId: z.string().min(1).max(128),
+  amountCents: centsSchema,
+}).strict();
+const proposalDraftFields = proposalContentSchema.extend({
   participantIds: participantIdsSchema,
   allocation: allocationSchema.optional(),
   offer: offerSelectionSchema.nullable().optional(),
-}).strict().superRefine((draft, context) => {
+});
+export const proposalDraftSchema = proposalDraftFields.strict().superRefine((draft, context) => {
   if (draft.totalCents === null) {
     if (draft.allocation) context.addIssue({ code: 'custom', message: 'Allocation requires a total', path: ['allocation'] });
     return;
@@ -41,7 +50,111 @@ export const proposalDraftSchema = proposalContentSchema.extend({
   try { allocateNegotiation(draft.totalCents, draft.participantIds, draft.allocation); }
   catch { context.addIssue({ code: 'custom', message: 'Invalid contribution allocation', path: ['allocation'] }); }
 });
+export const createProposalSchema = proposalDraftFields.extend({
+  groupGuestMemberIds: z.array(z.uuid()).max(100)
+    .refine(ids => new Set(ids).size === ids.length, 'Group guests must be unique')
+    .optional(),
+  guestShares: z.array(groupGuestShareSchema).min(1).max(100).optional(),
+}).strict().superRefine((draft, context) => {
+  const guestIds = draft.groupGuestMemberIds ?? [];
+  if (draft.participantIds.length + guestIds.length > 100) {
+    context.addIssue({ code: 'custom', message: 'Too many participants', path: ['groupGuestMemberIds'] });
+    return;
+  }
+  if (draft.totalCents === null) {
+    if (draft.allocation) context.addIssue({ code: 'custom', message: 'Allocation requires a total', path: ['allocation'] });
+    if (draft.guestShares) context.addIssue({ code: 'custom', message: 'Guest shares require a total', path: ['guestShares'] });
+    return;
+  }
+  if (guestIds.length === 0) {
+    if (draft.guestShares) context.addIssue({ code: 'custom', message: 'Guest shares require selected guests', path: ['guestShares'] });
+    try { allocateNegotiation(draft.totalCents, draft.participantIds, draft.allocation); }
+    catch { context.addIssue({ code: 'custom', message: 'Invalid contribution allocation', path: ['allocation'] }); }
+    return;
+  }
+  // Use short index-based keys so 128-character user IDs never overflow allocation key limits.
+  const memberKeys = new Map(draft.participantIds.map((id, index) => [id, `m:${index}`]));
+  const guestKeys = new Map(guestIds.map((id, index) => [id, `g:${index}`]));
+  const combinedIds = [...memberKeys.values(), ...guestKeys.values()];
+  if (draft.allocation?.mode === 'custom') {
+    const guestShares = draft.guestShares ?? [];
+    if (guestShares.length !== guestIds.length || new Set(guestShares.map(s => s.groupGuestMemberId)).size !== guestIds.length
+      || guestIds.some(id => !guestShares.some(s => s.groupGuestMemberId === id))) {
+      context.addIssue({ code: 'custom', message: 'Guest shares must match selected guests', path: ['guestShares'] });
+      return;
+    }
+    try {
+      allocateNegotiation(draft.totalCents, combinedIds, {
+        mode: 'custom',
+        shares: [
+          ...draft.allocation.shares.map(s => ({ userId: memberKeys.get(s.userId) ?? `u:${s.userId}`, amountCents: s.amountCents })),
+          ...guestShares.map(s => ({ userId: guestKeys.get(s.groupGuestMemberId) ?? `x:${s.groupGuestMemberId}`, amountCents: s.amountCents })),
+        ],
+      });
+    } catch {
+      context.addIssue({ code: 'custom', message: 'Invalid contribution allocation', path: ['allocation'] });
+    }
+    return;
+  }
+  if (draft.guestShares) {
+    context.addIssue({ code: 'custom', message: 'Guest shares require custom allocation', path: ['guestShares'] });
+    return;
+  }
+  try { allocateNegotiation(draft.totalCents, combinedIds, { mode: 'equal' }); }
+  catch { context.addIssue({ code: 'custom', message: 'Invalid contribution allocation', path: ['allocation'] }); }
+});
 export const editProposalSchema = proposalDraftSchema.safeExtend({ expectedVersion: z.number().int().min(1).max(2147483646) }).strict();
+export const editDraftProposalSchema = proposalDraftFields.extend({
+  expectedVersion: z.number().int().min(1).max(2147483646),
+  preserveGuests: z.literal(true).optional(),
+  guestParticipantShares: z.array(guestParticipantShareSchema).min(1).max(100).optional(),
+}).strict().superRefine((draft, context) => {
+  if (draft.preserveGuests && draft.guestParticipantShares) {
+    context.addIssue({ code: 'custom', message: 'Provide either preserveGuests or guestParticipantShares', path: ['preserveGuests'] });
+    return;
+  }
+  if (draft.totalCents === null) {
+    if (draft.allocation) context.addIssue({ code: 'custom', message: 'Allocation requires a total', path: ['allocation'] });
+    if (draft.guestParticipantShares) context.addIssue({ code: 'custom', message: 'Guest shares require a total', path: ['guestParticipantShares'] });
+    return;
+  }
+  if (draft.guestParticipantShares) {
+    const guestIds = draft.guestParticipantShares.map(s => s.participantId);
+    if (new Set(guestIds).size !== guestIds.length || draft.participantIds.length + guestIds.length > 100) {
+      context.addIssue({ code: 'custom', message: 'Invalid guest participants', path: ['guestParticipantShares'] });
+      return;
+    }
+    if (draft.allocation?.mode !== 'custom') {
+      context.addIssue({ code: 'custom', message: 'Guest shares require custom allocation', path: ['guestParticipantShares'] });
+      return;
+    }
+    const memberKeys = new Map(draft.participantIds.map((id, index) => [id, `m:${index}`]));
+    const guestKeys = new Map(guestIds.map((id, index) => [id, `g:${index}`]));
+    try {
+      allocateNegotiation(draft.totalCents, [...memberKeys.values(), ...guestKeys.values()], {
+        mode: 'custom',
+        shares: [
+          ...draft.allocation.shares.map(s => ({ userId: memberKeys.get(s.userId) ?? `u:${s.userId}`, amountCents: s.amountCents })),
+          ...draft.guestParticipantShares.map(s => ({ userId: guestKeys.get(s.participantId) ?? `x:${s.participantId}`, amountCents: s.amountCents })),
+        ],
+      });
+    } catch {
+      context.addIssue({ code: 'custom', message: 'Invalid contribution allocation', path: ['allocation'] });
+    }
+    return;
+  }
+  if (draft.preserveGuests) {
+    if (draft.allocation?.mode === 'custom') {
+      context.addIssue({ code: 'custom', message: 'Guest shares are required for custom allocation', path: ['guestParticipantShares'] });
+      return;
+    }
+    try { allocateNegotiation(draft.totalCents, draft.participantIds, { mode: 'equal' }); }
+    catch { context.addIssue({ code: 'custom', message: 'Invalid contribution allocation', path: ['allocation'] }); }
+    return;
+  }
+  try { allocateNegotiation(draft.totalCents, draft.participantIds, draft.allocation); }
+  catch { context.addIssue({ code: 'custom', message: 'Invalid contribution allocation', path: ['allocation'] }); }
+});
 export const submitProposalSchema = z.object({ expectedVersion: z.number().int().min(1).max(2147483646) }).strict();
 
 // "Looking to Buy" planning needs (#109): a lightweight, title-only shared item a group wants

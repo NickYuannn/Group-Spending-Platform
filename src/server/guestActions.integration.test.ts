@@ -209,6 +209,147 @@ describe('guest negotiation, approval, claim and external payment reporting (#93
     ]);
   });
 
+  it('allows the organizer to select eligible group guests when creating a proposal with equal, custom, or pending splits', async () => {
+    const [owner, member, otherOwner] = await Promise.all([44, 45, 46].map(signup));
+    const post = (cookie: string, url: string, payload: object) =>
+      app.inject({ method: 'POST', url, headers: { cookie, origin: baseURL }, payload });
+    const get = (cookie: string, url: string) =>
+      app.inject({ method: 'GET', url, headers: { cookie } });
+
+    const groupId = (await post(owner.cookie, '/api/groups', { name: 'Direct guest draft' })).json().id;
+    const otherGroupId = (await post(otherOwner.cookie, '/api/groups', { name: 'Other group' })).json().id;
+    await pool.query('INSERT INTO "membership" ("groupId", "userId") VALUES ($1,$2)', [groupId, member.id]);
+
+    const invite = await post(owner.cookie, `/api/groups/${groupId}/private-invites`, { mode: 'link_only' });
+    const approvalInvite = await post(owner.cookie, `/api/groups/${groupId}/private-invites`, { mode: 'approval_required' });
+    const otherInvite = await post(otherOwner.cookie, `/api/groups/${otherGroupId}/private-invites`, { mode: 'link_only' });
+    const token = new URLSearchParams(new URL(invite.json().link).hash.slice(1)).get('group-guest');
+    const approvalToken = new URLSearchParams(new URL(approvalInvite.json().link).hash.slice(1)).get('group-guest');
+    const otherToken = new URLSearchParams(new URL(otherInvite.json().link).hash.slice(1)).get('group-guest');
+
+    const activeJoin = await post('', '/api/group-guest/join', {
+      token, username: 'direct-guest', displayName: 'Jordan', password: 'persistent-guest-test-password',
+    });
+    expect(activeJoin.statusCode, activeJoin.body).toBe(200);
+    const guestCookie = activeJoin.cookies.find(c => c.name === GROUP_GUEST_SESSION_COOKIE_NAME)!;
+    const passwordlessJoin = await post('', '/api/group-guest/join', { token, displayName: 'LegacyRecurring' });
+    expect(passwordlessJoin.statusCode).toBe(200);
+    const pendingJoin = await post('', '/api/group-guest/join', {
+      token: approvalToken, username: 'pending-guest', displayName: 'Taylor', password: 'persistent-guest-test-password',
+    });
+    expect(pendingJoin.statusCode).toBe(200);
+    const otherJoin = await post('', '/api/group-guest/join', {
+      token: otherToken, username: 'other-guest', displayName: 'Morgan', password: 'persistent-guest-test-password',
+    });
+    expect(otherJoin.statusCode).toBe(200);
+
+    const listed = (await get(owner.cookie, `/api/groups/${groupId}/guest-members`)).json().guestMembers as Array<{ id: string; displayName: string; canJoinProposals: boolean }>;
+    const jordan = listed.find(g => g.displayName === 'Jordan')!;
+    const legacy = listed.find(g => g.displayName === 'LegacyRecurring')!;
+    const taylor = listed.find(g => g.displayName === 'Taylor')!;
+    expect(jordan.canJoinProposals).toBe(true);
+    expect(legacy.canJoinProposals).toBe(false);
+    expect(taylor.canJoinProposals).toBe(false);
+    const otherGuestId = (await get(otherOwner.cookie, `/api/groups/${otherGroupId}/guest-members`)).json().guestMembers[0].id as string;
+
+    // Non-owner regular member cannot include group guests.
+    expect((await post(member.cookie, `/api/groups/${groupId}/proposals`, {
+      item: 'Forbidden', budgetCents: 3000, totalCents: 3000, requirements: '', productUrl: 'https://merchant.example/a',
+      participantIds: [owner.id, member.id], groupGuestMemberIds: [jordan.id],
+    })).statusCode).toBe(403);
+
+    // Passwordless, pending, and cross-group guests are rejected.
+    for (const badId of [legacy.id, taylor.id, otherGuestId]) {
+      expect((await post(owner.cookie, `/api/groups/${groupId}/proposals`, {
+        item: 'Bad guest', budgetCents: 3000, totalCents: 3000, requirements: '', productUrl: 'https://merchant.example/a',
+        participantIds: [owner.id], groupGuestMemberIds: [badId],
+      })).statusCode).toBe(400);
+    }
+
+    // Equal split across 2 members + 1 guest sums exactly to totalCents (10000).
+    const equalDraft = await post(owner.cookie, `/api/groups/${groupId}/proposals`, {
+      item: 'Cooler', budgetCents: 10000, totalCents: 10000, requirements: '', productUrl: 'https://merchant.example/cooler',
+      participantIds: [owner.id, member.id], groupGuestMemberIds: [jordan.id], allocation: { mode: 'equal' },
+    });
+    expect(equalDraft.statusCode, equalDraft.body).toBe(201);
+    const equalDetail = (await get(owner.cookie, `/api/proposals/${equalDraft.json().id}`)).json();
+    const equalV1 = equalDetail.versions[0];
+    expect(equalV1.guestParticipants).toHaveLength(1);
+    expect(equalV1.guestParticipants[0].displayName).toBe('Jordan');
+    const equalShares = [
+      ...equalV1.allocation.shares.map((s: { amountCents: number }) => s.amountCents),
+      equalV1.guestParticipants[0].amountCents,
+    ].sort((a, b) => a - b);
+    expect(equalShares).toEqual([3333, 3333, 3334]);
+
+    // Guest can immediately see and submit keeps the guest in the split.
+    const guestList = await get(`${guestCookie.name}=${guestCookie.value}`, '/api/group-guest/proposals');
+    expect(guestList.statusCode).toBe(200);
+    expect(guestList.json().proposals).toEqual([expect.objectContaining({ id: equalDraft.json().id, item: 'Cooler' })]);
+    const submitted = await post(owner.cookie, `/api/proposals/${equalDraft.json().id}/submit`, { expectedVersion: 1 });
+    expect(submitted.statusCode, submitted.body).toBe(200);
+    const equalV2 = (await get(owner.cookie, `/api/proposals/${equalDraft.json().id}`)).json().versions[1];
+    expect(equalV2.guestParticipants).toHaveLength(1);
+    expect([
+      ...equalV2.allocation.shares.map((s: { amountCents: number }) => s.amountCents),
+      equalV2.guestParticipants[0].amountCents,
+    ].sort((a, b) => a - b)).toEqual([3333, 3333, 3334]);
+
+    // Custom split and pending total.
+    const customDraft = await post(owner.cookie, `/api/groups/${groupId}/proposals`, {
+      item: 'Lantern', budgetCents: 10000, totalCents: 10000, requirements: '', productUrl: 'https://merchant.example/lantern',
+      participantIds: [owner.id, member.id], groupGuestMemberIds: [jordan.id],
+      allocation: { mode: 'custom', shares: [{ userId: owner.id, amountCents: 5000 }, { userId: member.id, amountCents: 3000 }] },
+      guestShares: [{ groupGuestMemberId: jordan.id, amountCents: 2000 }],
+    });
+    expect(customDraft.statusCode, customDraft.body).toBe(201);
+    const customV1 = (await get(owner.cookie, `/api/proposals/${customDraft.json().id}`)).json().versions[0];
+    expect(customV1.guestParticipants[0]).toMatchObject({ displayName: 'Jordan', amountCents: 2000 });
+
+    const pendingDraft = await post(owner.cookie, `/api/groups/${groupId}/proposals`, {
+      item: 'Tent', budgetCents: 15000, totalCents: null, requirements: '', productUrl: null,
+      participantIds: [owner.id], groupGuestMemberIds: [jordan.id],
+    });
+    expect(pendingDraft.statusCode, pendingDraft.body).toBe(201);
+    const pendingV1 = (await get(owner.cookie, `/api/proposals/${pendingDraft.json().id}`)).json().versions[0];
+    expect(pendingV1.guestParticipants[0]).toMatchObject({ displayName: 'Jordan', amountCents: null });
+    const pendingGuestPid = pendingV1.guestParticipants[0].participantId as string;
+
+    const put = (cookie: string, url: string, payload: object) =>
+      app.inject({ method: 'PUT', url, headers: { cookie, origin: baseURL }, payload });
+    // Editing a mixed draft without preserving guests must fail closed (409) instead of dropping them.
+    expect((await put(owner.cookie, `/api/proposals/${pendingDraft.json().id}/draft`, {
+      item: 'Tent', budgetCents: 15000, totalCents: 10000, requirements: '', productUrl: 'https://merchant.example/tent',
+      participantIds: [owner.id], allocation: { mode: 'equal' }, expectedVersion: 1,
+    })).statusCode).toBe(409);
+    // Preserving guests keeps the exact participantId and splits the new total across owner + guest.
+    const editedEqual = await put(owner.cookie, `/api/proposals/${pendingDraft.json().id}/draft`, {
+      item: 'Tent', budgetCents: 15000, totalCents: 10000, requirements: '', productUrl: 'https://merchant.example/tent',
+      participantIds: [owner.id], allocation: { mode: 'equal' }, expectedVersion: 1, preserveGuests: true,
+    });
+    expect(editedEqual.statusCode, editedEqual.body).toBe(200);
+    const pendingV2 = (await get(owner.cookie, `/api/proposals/${pendingDraft.json().id}`)).json().versions[1];
+    expect(pendingV2.guestParticipants).toEqual([expect.objectContaining({ participantId: pendingGuestPid, amountCents: 5000 })]);
+    expect(pendingV2.allocation.shares).toEqual([{ userId: owner.id, amountCents: 5000 }]);
+    // Custom edit with mismatched guest participant fails closed (409).
+    expect((await put(owner.cookie, `/api/proposals/${pendingDraft.json().id}/draft`, {
+      item: 'Tent', budgetCents: 15000, totalCents: 10000, requirements: '', productUrl: 'https://merchant.example/tent',
+      participantIds: [owner.id], allocation: { mode: 'custom', shares: [{ userId: owner.id, amountCents: 6000 }] },
+      guestParticipantShares: [{ participantId: 'wrong-pid', amountCents: 4000 }], expectedVersion: 2,
+    })).statusCode).toBe(409);
+    // Custom edit with matching guest participant preserves identity and updates shares.
+    const editedCustom = await put(owner.cookie, `/api/proposals/${pendingDraft.json().id}/draft`, {
+      item: 'Tent', budgetCents: 15000, totalCents: 10000, requirements: '', productUrl: 'https://merchant.example/tent',
+      participantIds: [owner.id], allocation: { mode: 'custom', shares: [{ userId: owner.id, amountCents: 6000 }] },
+      guestParticipantShares: [{ participantId: pendingGuestPid, amountCents: 4000 }], expectedVersion: 2,
+    });
+    expect(editedCustom.statusCode, editedCustom.body).toBe(200);
+    const pendingV3 = (await get(owner.cookie, `/api/proposals/${pendingDraft.json().id}`)).json().versions[2];
+    expect(pendingV3.guestParticipants).toEqual([expect.objectContaining({ participantId: pendingGuestPid, amountCents: 4000 })]);
+    expect(pendingV3.allocation.shares).toEqual([{ userId: owner.id, amountCents: 6000 }]);
+    expect((await post(owner.cookie, `/api/proposals/${pendingDraft.json().id}/submit`, { expectedVersion: 3 })).statusCode).toBe(200);
+  });
+
   it('allows a current guest to accept a scoped join request while preserving odd-cent splits and identity', async () => {
     const [owner, member, requester, converted, nextRequester] = await Promise.all([22, 23, 24, 25, 26].map(signup));
     const post = (cookie: string, url: string, payload: object = {}) =>

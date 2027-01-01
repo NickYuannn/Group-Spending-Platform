@@ -386,6 +386,7 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
       inviteId: string;
       displayName: string;
       status: GroupGuestStatus;
+      hasAccount: boolean;
       hasActiveSession: boolean;
       approvedBy: string | null;
       approvedAt: Date | string | null;
@@ -393,6 +394,7 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
       updatedAt: Date | string;
     }>(
       `SELECT id, "inviteId", "displayName", status,
+              (username IS NOT NULL) AS "hasAccount",
               ("sessionRevokedAt" IS NULL AND "sessionExpiresAt" > clock_timestamp() AND status IN ('pending_approval', 'active')) AS "hasActiveSession",
               "approvedBy", "approvedAt", "createdAt", "updatedAt"
        FROM "group_guest_member"
@@ -414,6 +416,7 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
         inviteId: row.inviteId,
         displayName: row.displayName,
         status: row.status,
+        canJoinProposals: row.status === 'active' && row.hasAccount,
         hasActiveSession: row.hasActiveSession,
         approvedBy: row.approvedBy,
         approvedAt: toIsoOrNull(row.approvedAt),
