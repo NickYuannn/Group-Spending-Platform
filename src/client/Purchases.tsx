@@ -108,7 +108,7 @@ export function Purchases({
 }) {
   const [joinNotices, setJoinNotices] = useState<JoinNotice[]>([]);
   const [list, setList] = useState<PurchaseListItem[]>([]);
-  const [pins, setPins] = useState<PinState>({ personal: new Set(), group: new Set() });
+  const [pins, setPins] = useState<PinState>({ personal: new Set(), group: new Set(), personalOrder: [], groupOrder: [] });
   const [detail, setDetail] = useState<Detail | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -186,9 +186,14 @@ export function Purchases({
   async function loadPins() {
     const data = await latestPins.current(() => request('/api/groups/' + groupId + '/pins').catch(() => ({ pins: [] })));
     if (data) {
+      const personalPins = data.pins.filter((p: { scope: string }) => p.scope === 'personal') as { subjectId: string }[];
+      const groupPins = data.pins.filter((p: { scope: string }) => p.scope === 'group') as { subjectId: string }[];
       setPins({
-        personal: new Set<string>(data.pins.filter((p: { scope: string }) => p.scope === 'personal').map((p: { subjectId: string }) => p.subjectId)),
-        group: new Set<string>(data.pins.filter((p: { scope: string }) => p.scope === 'group').map((p: { subjectId: string }) => p.subjectId)),
+        personal: new Set<string>(personalPins.map(p => p.subjectId)),
+        group: new Set<string>(groupPins.map(p => p.subjectId)),
+        // The API already returns each scope in saved display order (position, then createdAt).
+        personalOrder: personalPins.map(p => p.subjectId),
+        groupOrder: groupPins.map(p => p.subjectId),
       });
     }
   }
@@ -196,6 +201,18 @@ export function Purchases({
   async function togglePin(subjectId: string, scope: 'personal' | 'group', pinned: boolean) {
     await action(async () => {
       await request('/api/groups/' + groupId + '/pins', json(pinned ? 'POST' : 'DELETE', { subjectType: 'proposal', subjectId, scope }));
+      await loadPins();
+    });
+  }
+
+  // Persist a drag/keyboard reorder of one pin scope. The optimistic order was already applied in
+  // PurchaseList's local state; here we save it and reconcile against the server's canonical order.
+  async function reorderPins(scope: 'personal' | 'group', orderedSubjectIds: string[]) {
+    await action(async () => {
+      await request('/api/groups/' + groupId + '/pins/order', json('PUT', {
+        scope,
+        order: orderedSubjectIds.map(subjectId => ({ subjectType: 'proposal', subjectId })),
+      }));
       await loadPins();
     });
   }
@@ -426,6 +443,7 @@ export function Purchases({
             pins={pins}
             isGroupOwner={groupOwnerId === userId}
             onTogglePin={togglePin}
+            onReorderPins={reorderPins}
           />
         </>
       )}

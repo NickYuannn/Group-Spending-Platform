@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import {
   DASHBOARD_FILTERS,
   DASHBOARD_SORTS,
@@ -97,12 +97,137 @@ function StarGlyph({ filled }: { filled: boolean }) {
   );
 }
 
+/** Six-dot grab handle for drag reordering. */
+function GripGlyph() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="currentColor">
+      <circle cx="5.5" cy="4" r="1.3" /><circle cx="10.5" cy="4" r="1.3" />
+      <circle cx="5.5" cy="8" r="1.3" /><circle cx="10.5" cy="8" r="1.3" />
+      <circle cx="5.5" cy="12" r="1.3" /><circle cx="10.5" cy="12" r="1.3" />
+    </svg>
+  );
+}
+
+export type PinnedRow = { id: string; title: string; status: string };
+
+/** Moves the item at `from` to `to` in a new array, clamping the target index. */
+export function moveItem<T>(items: readonly T[], from: number, to: number): T[] {
+  const next = items.slice();
+  if (from < 0 || from >= next.length) return next;
+  const clamped = Math.max(0, Math.min(to, next.length - 1));
+  const [moved] = next.splice(from, 1);
+  next.splice(clamped, 0, moved);
+  return next;
+}
+
+/**
+ * One reorderable pinned list for a single scope. Order is drag-and-drop with a keyboard fallback
+ * (Move up / Move down), applied optimistically to local state and persisted via `onReorder`. A
+ * parent order change (from the server or a pin toggle) resyncs local state through `rowsKey`.
+ */
+function PinnedScopeList({
+  heading, scope, rows, busy, onOpen, onUnpin, onReorder,
+}: {
+  heading: string;
+  scope: 'personal' | 'group';
+  rows: readonly PinnedRow[];
+  busy: boolean;
+  onOpen: (id: string) => void;
+  onUnpin?: (id: string) => void;
+  onReorder?: (orderedIds: string[]) => void;
+}) {
+  const [order, setOrder] = useState<readonly string[]>(() => rows.map(row => row.id));
+  const dragIndex = useRef<number | null>(null);
+  const rowsKey = rows.map(row => row.id).join('|');
+  // Resync when the pin set/order changes upstream (toggle, reload, or another device).
+  const lastKey = useRef(rowsKey);
+  if (lastKey.current !== rowsKey) {
+    lastKey.current = rowsKey;
+    setOrder(rows.map(row => row.id));
+  }
+
+  const byId = new Map(rows.map(row => [row.id, row]));
+  const ordered = order.map(id => byId.get(id)).filter((row): row is PinnedRow => row !== undefined);
+  const canReorder = !!onReorder && ordered.length > 1;
+  const Glyph = scope === 'group' ? StarGlyph : PinGlyph;
+
+  function commit(nextIds: string[]) {
+    setOrder(nextIds);
+    onReorder?.(nextIds);
+  }
+
+  function move(from: number, to: number) {
+    if (from === to) return;
+    commit(moveItem(order.slice(), from, to).slice());
+  }
+
+  function onDrop(targetIndex: number) {
+    const from = dragIndex.current;
+    dragIndex.current = null;
+    if (from === null || from === targetIndex) return;
+    move(from, targetIndex);
+  }
+
+  return (
+    <section className="dashboard-pinned-scope space-y-2" aria-label={heading}>
+      <h5 className="dashboard-section-title">{heading}</h5>
+      <ul className="dashboard-pinned-list space-y-2">
+        {ordered.map((row, index) => (
+          <li
+            key={row.id}
+            className="dashboard-pinned-item"
+            draggable={canReorder && !busy}
+            onDragStart={() => { dragIndex.current = index; }}
+            onDragOver={event => { if (canReorder) event.preventDefault(); }}
+            onDrop={() => onDrop(index)}
+            onDragEnd={() => { dragIndex.current = null; }}
+          >
+            {canReorder && (
+              <span className="dashboard-pin-grip" aria-hidden="true" title="Drag to reorder"><GripGlyph /></span>
+            )}
+            <button type="button" className="dashboard-pinned-open" disabled={busy} onClick={() => onOpen(row.id)}>
+              <span className="dashboard-pinned-title">{row.title}</span>
+              <ProposalStatus status={row.status} />
+            </button>
+            {canReorder && (
+              <span className="dashboard-pin-move">
+                <button type="button" className="pin-icon-button" disabled={busy || index === 0}
+                  title={`Move ${row.title} up`} aria-label={`Move ${row.title} up`}
+                  onClick={() => move(index, index - 1)}>
+                  <span aria-hidden="true">↑</span>
+                </button>
+                <button type="button" className="pin-icon-button" disabled={busy || index === ordered.length - 1}
+                  title={`Move ${row.title} down`} aria-label={`Move ${row.title} down`}
+                  onClick={() => move(index, index + 1)}>
+                  <span aria-hidden="true">↓</span>
+                </button>
+              </span>
+            )}
+            {onUnpin && (
+              <button type="button" className={scope === 'group' ? 'pin-icon-button is-group' : 'pin-icon-button'} disabled={busy}
+                onClick={() => onUnpin(row.id)}
+                title={scope === 'group' ? `Unpin ${row.title} for everyone` : `Unpin ${row.title} from your dashboard`}
+                aria-label={scope === 'group' ? `Unpin ${row.title} for everyone` : `Unpin ${row.title} from your dashboard`}>
+                <Glyph filled />
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 
 export type PinState = {
   /** subjectIds the viewer has pinned personally. */
   personal: ReadonlySet<string>;
   /** subjectIds pinned for the whole group. */
   group: ReadonlySet<string>;
+  /** Personal pins in the viewer's saved display order (subjectIds). */
+  personalOrder: readonly string[];
+  /** Group pins in the group's saved display order (subjectIds). */
+  groupOrder: readonly string[];
 };
 
 export function PurchaseList({
@@ -113,6 +238,7 @@ export function PurchaseList({
   pins,
   isGroupOwner = false,
   onTogglePin,
+  onReorderPins,
 }: {
   proposals: readonly PurchaseListItem[];
   busy: boolean;
@@ -121,6 +247,7 @@ export function PurchaseList({
   pins?: PinState;
   isGroupOwner?: boolean;
   onTogglePin?: (subjectId: string, scope: 'personal' | 'group', pinned: boolean) => void;
+  onReorderPins?: (scope: 'personal' | 'group', orderedSubjectIds: string[]) => void;
 }) {
   const [filter, setFilter] = useState<DashboardFilter>('all');
   const [sort, setSort] = useState<DashboardSort>('action_recent');
@@ -135,14 +262,23 @@ export function PurchaseList({
     currentUserId,
   });
 
-  // Pinned items render in a compact area above the sections. A single logical item is pinned if
-  // the viewer pinned it personally or the group pinned it; it still appears once in its normal
-  // lifecycle section below (the pinned area is a shortcut, not a duplicate financial card).
-  const isPinned = (id: string) => Boolean(pins && (pins.personal.has(id) || pins.group.has(id)));
-  const pinnedEntries = pins
-    ? groupDashboardItems(proposals, { filter: 'all', sort: 'action_recent', currentUserId }).classified
-      .filter(entry => isPinned(entry.item.id))
-    : [];
+  // Pinned items render in a compact area above the sections, split into the viewer's personal pins
+  // and the group's shared pins. Each list is reorderable; an item still appears once in its normal
+  // lifecycle section below (the pinned area is a shortcut, not a duplicate financial card). Order
+  // follows the saved per-scope order from the server; suppressed items (cancelled/archived) are
+  // absent from `classified` and so drop out of both lists.
+  const classifiedById = new Map(
+    (pins ? groupDashboardItems(proposals, { filter: 'all', sort: 'action_recent', currentUserId }).classified : [])
+      .map(entry => [entry.item.id, entry.item]),
+  );
+  const toRows = (ids: readonly string[]): PinnedRow[] => ids.flatMap(id => {
+    const item = classifiedById.get(id);
+    return item ? [{ id, title: item.item ?? 'Untitled', status: item.status }] : [];
+  });
+  const personalRows = pins ? toRows(pins.personalOrder) : [];
+  // Group pins only ever show the owner the group-scope controls; everyone sees the group list.
+  const groupRows = pins ? toRows(pins.groupOrder) : [];
+  const hasPinned = personalRows.length > 0 || groupRows.length > 0;
 
   if (proposals.length === 0) {
     return <p className="prompt-muted">No proposals yet. Start one above or send a product from Discover.</p>;
@@ -206,41 +342,32 @@ export function PurchaseList({
         </div>
       </div>
 
-      {pins && pinnedEntries.length > 0 && (
-        <section className="dashboard-pinned space-y-2" aria-label="Pinned items">
-          <h5 className="dashboard-section-title">Pinned</h5>
-          <ul className="dashboard-pinned-list space-y-2">
-            {pinnedEntries.map(entry => {
-              const p = entry.item;
-              const groupPinned = pins.group.has(p.id);
-              const personalPinned = pins.personal.has(p.id);
-              return (
-                <li key={p.id} className="dashboard-pinned-item">
-                  <button type="button" className="dashboard-pinned-open" disabled={busy} onClick={() => onOpen(p.id)}>
-                    <span className="dashboard-pinned-title">{p.item ?? 'Untitled'}</span>
-                    <ProposalStatus status={p.status} />
-                  </button>
-                  {onTogglePin && (personalPinned || !groupPinned) && (
-                    <button type="button" className="pin-icon-button" disabled={busy}
-                      onClick={() => onTogglePin(p.id, 'personal', false)}
-                      title={`Unpin ${p.item ?? 'item'} from your dashboard`}
-                      aria-label={`Unpin ${p.item ?? 'item'} from your dashboard`}>
-                      <PinGlyph filled />
-                    </button>
-                  )}
-                  {onTogglePin && isGroupOwner && groupPinned && (
-                    <button type="button" className="pin-icon-button is-group" disabled={busy}
-                      onClick={() => onTogglePin(p.id, 'group', false)}
-                      title={`Unpin ${p.item ?? 'item'} for everyone`}
-                      aria-label={`Unpin ${p.item ?? 'item'} for everyone`}>
-                      <StarGlyph filled />
-                    </button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </section>
+      {pins && hasPinned && (
+        <div className="dashboard-pinned" aria-label="Pinned items">
+          {personalRows.length > 0 && (
+            <PinnedScopeList
+              heading="Your pins"
+              scope="personal"
+              rows={personalRows}
+              busy={busy}
+              onOpen={onOpen}
+              onUnpin={onTogglePin ? id => onTogglePin(id, 'personal', false) : undefined}
+              onReorder={onReorderPins ? ids => onReorderPins('personal', ids) : undefined}
+            />
+          )}
+          {groupRows.length > 0 && (
+            <PinnedScopeList
+              heading="Group pins"
+              scope="group"
+              rows={groupRows}
+              busy={busy}
+              onOpen={onOpen}
+              // Only the owner may unpin or reorder group items; members see the list read-only.
+              onUnpin={onTogglePin && isGroupOwner ? id => onTogglePin(id, 'group', false) : undefined}
+              onReorder={onReorderPins && isGroupOwner ? ids => onReorderPins('group', ids) : undefined}
+            />
+          )}
+        </div>
       )}
 
       {visibleCount === 0 ? (

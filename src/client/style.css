@@ -525,15 +525,38 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   box-shadow: 0 10px 28px #26231f20;
 }
 .help-popover p { margin: 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
-.dashboard-pinned { padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.dashboard-pinned {
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  gap: 10px 20px;
+  align-items: start;
+}
+/* Two columns (Your pins | Group pins) when there is room; stacks on narrow/mobile widths. */
+@media (min-width: 640px) {
+  .dashboard-pinned:has(.dashboard-pinned-scope + .dashboard-pinned-scope) {
+    grid-template-columns: 1fr 1fr;
+  }
+}
 .dashboard-pinned-list { list-style: none; margin: 0; padding: 0; }
 .dashboard-pinned-item {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 10px;
+  gap: 6px 8px;
   min-width: 0;
 }
+.dashboard-pin-grip {
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--muted);
+  cursor: grab;
+  touch-action: none;
+}
+.dashboard-pinned-item[draggable="true"]:active .dashboard-pin-grip { cursor: grabbing; }
+.dashboard-pin-move { display: inline-flex; gap: 2px; flex: none; }
+.dashboard-pin-move .pin-icon-button { width: 26px; height: 26px; font-size: 13px; }
 .dashboard-pinned-open {
   display: flex;
   align-items: center;
