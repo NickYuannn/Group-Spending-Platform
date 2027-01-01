@@ -141,6 +141,20 @@ test('Discover continues into a manual draft with an optional editable link', as
   await page.getByRole('button', { name: 'Manual launchpad group', exact: true }).click();
   await expect(focused.getByText('Manual launchpad group', { exact: true })).toBeVisible();
   await expect(productLink).toHaveValue(originalUrl);
+
+  await focused.getByRole('button', { name: 'Back to Discover' }).click();
+  await page.getByRole('button', { name: 'Other launchpad group', exact: true }).click();
+  await link.fill(originalUrl);
+  await continueButton.click();
+  const unavailableGroupPath = new URL(noLinkResponse.url()).pathname.replace(/\/proposals$/, '');
+  await page.route(url => url.pathname === unavailableGroupPath, route => route.fulfill({ status: 503 }));
+  await page.getByRole('button', { name: 'Manual launchpad group', exact: true }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'Could not load this group.' })).toBeVisible();
+  await page.getByRole('button', { name: 'New group', exact: true }).click();
+  await page.getByLabel('Group name').fill('New destination group');
+  await page.getByRole('button', { name: 'Create group' }).click();
+  await expect(focused.getByText('New destination group', { exact: true })).toBeVisible();
+  await expect(productLink).toHaveValue(originalUrl);
 });
 
 test('launchpad imports into the group proposal, keeps edits and falls back to manual entry', async ({ page }) => {

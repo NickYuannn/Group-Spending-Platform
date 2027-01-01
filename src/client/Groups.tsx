@@ -187,6 +187,9 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
   const latestGroups = useRef(createLatestOnly());
   const latestPreview = useRef(createLatestOnly());
   const selectedId = useRef<string | null>(null);
+  const bindPendingOffer = useCallback((nonce: string | undefined, groupId: string) => {
+    setPendingOffer(current => current && current.nonce === nonce ? { ...current, groupId } : current);
+  }, []);
 
   useEffect(() => () => {
     if (toastTimer.current !== null) clearTimeout(toastTimer.current);
@@ -406,7 +409,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
       form.closest<HTMLElement>('[popover]')?.hidePopover();
       latestGroups.current.invalidate();
       setGroups(current => current.some(entry => entry.id === group.id) ? current : [...current, group]);
-      setPendingOffer(current => current && !current.groupId ? { ...current, groupId: group.id } : current);
+      bindPendingOffer(pendingOffer?.nonce, group.id);
       navigate('groups');
       await select(group);
       try { await listGroups(); }
@@ -432,7 +435,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
       const loaded = await listGroups();
       const target = loaded.find(group => group.id === joined.groupId);
       if (target) {
-        setPendingOffer(current => current && !current.groupId ? { ...current, groupId: target.id } : current);
+        bindPendingOffer(pendingOffer?.nonce, target.id);
         setNotice(`Joined ${joined.groupName ?? target.name}.`);
         await select(target, false);
       } else {
@@ -564,10 +567,10 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
     const loaded = await listGroups();
     const target = loaded.find(group => group.id === groupId);
     if (target) {
-      setPendingOffer(current => current && !current.groupId ? { ...current, groupId: target.id } : current);
+      bindPendingOffer(pendingOffer?.nonce, target.id);
       await select(target, false);
     }
-  }, [listGroups, navigate, select]);
+  }, [bindPendingOffer, listGroups, navigate, pendingOffer?.nonce, select]);
 
   const handleOfferViewed = useCallback((chosen: SelectedOfferDraft) => {
     setRecentOffers(current => [
@@ -717,7 +720,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
                       onClick={() => {
                         if (tab === 'groups' && selectedId.current === group.id) setGroupVisit(visit => visit + 1);
                         clearHistoryTarget();
-                        setPendingOffer(current => current ? { ...current, groupId: group.id } : null);
+                        bindPendingOffer(pendingOffer?.nonce, group.id);
                         void select(group);
                       }}
                     >
