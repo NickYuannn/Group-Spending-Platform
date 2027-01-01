@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type FormEvent } from 'react';
 import { allocate, allocatePartial, MAX_CENTS, unallocatedCents } from '../shared/allocation.js';
 import { knownOfferSubtotalCents, type ManualOffer, type OfferSelection, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
-import { bookingOfferSourceName, cleanImportUrl, linkImportObservationSchema, sameImportLocation, type LinkImportResult } from '../shared/linkImport.js';
+import { bookingOfferSourceName, cleanImportUrl, linkImportObservationSchema, sameImportLocation, suggestLinkMerchant, type LinkImportResult } from '../shared/linkImport.js';
 import { DiscoveryPanel, OfferSummary, formatDollars, parseDollarCents, type SelectedOfferDraft } from './DiscoveryPanel.js';
 
 export type ProposalFormMember = { id: string; name: string };
@@ -624,17 +624,9 @@ function memberInitial(name: string): string {
   return Array.from(name.trim())[0]?.toLocaleUpperCase() ?? '';
 }
 
-/**
- * Decides whether a pasted value should auto-initiate a single import, and with which normalized href.
- * Returns null unless the value is one complete, cleanable HTTPS link with no trailing query or extra text,
- * and is not the link that was already auto-imported. Typing never reaches this; only paste does.
- */
 export function autoImportHref(nextValue: string, lastImportedHref: string | null): string | null {
-  // cleanImportUrl already requires a single whitespace-free HTTPS token without credentials,
-  // so multi-word pastes and malformed input return null here.
   const url = cleanImportUrl(nextValue);
-  // Leftover query (e.g. a variant selector) stays usable for manual Import but never auto-fires.
-  if (!url || url.search) return null;
+  if (!url) return null;
   if (lastImportedHref === url.href) return null;
   return url.href;
 }
@@ -702,7 +694,8 @@ export function ProposalForm({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [manualSeed, setManualSeed] = useState<ManualOffer | null>(null);
   const [itemText, setItemText] = useState(() => initial?.item ?? initialOffer?.preview.title ?? '');
-  const [merchantText, setMerchantText] = useState(() => sourceOffer?.merchant ?? '');
+  const initialMerchant = suggestLinkMerchant(initialProductUrl ?? '');
+  const [merchantText, setMerchantText] = useState(() => sourceOffer?.merchant ?? initialMerchant);
   const [itemPriceText, setItemPriceText] = useState(() => sourceOffer ? dollars(sourceOffer.priceCents) : '');
   const [shippingText, setShippingText] = useState(() => (sourceOffer?.shipping.status === 'known' ? dollars(sourceOffer.shipping.cents) : ''));
   const [taxText, setTaxText] = useState(() => (sourceOffer?.tax.status === 'known' ? dollars(sourceOffer.tax.cents) : ''));
@@ -722,7 +715,9 @@ export function ProposalForm({
   const [bookingConfirmed, setBookingConfirmed] = useState(false);
   const importRequest = useRef<AbortController | null>(null);
   const formEdits = useRef(new Set<string>());
-  const sourceValues = useRef(!initial && initialOffer ? offerFieldValues(initialOffer.preview) : {});
+  const sourceValues = useRef<Partial<Record<SourceField, string>>>(
+    !initial && initialOffer ? offerFieldValues(initialOffer.preview) : initialMerchant ? { merchant: initialMerchant } : {},
+  );
   const totalIsDerived = useRef(sourceValues.current.budget !== undefined);
   // Debounced auto-import on paste: fires one import after the field settles, never per keystroke.
   const autoImportTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -733,7 +728,7 @@ export function ProposalForm({
       autoImportTimer.current = null;
     }
   };
-  useEffect(() => () => { importRequest.current?.abort(); cancelAutoImport(); }, [groupId]);
+
   const [totalText, setTotalText] = useState(() => {
     if (initial) return dollars(initial.totalCents);
     const known = initialOffer ? knownOfferSubtotalCents(initialOffer.preview).allInCents : null;
@@ -907,7 +902,7 @@ export function ProposalForm({
     setSplitError('');
     const nextBreakdown = computeEstimatedTotalCents(nextPrice, nextShipping, nextTax, nextTaxUnit, nextTaxShipping);
     const missingImportedCost = imported && [nextPrice, nextShipping, nextTax].some(value => !value.trim());
-    if (importBusy || booking || missingImportedCost) {
+    if (booking || missingImportedCost) {
       if (totalIsDerived.current) handleTotalChange('');
       return;
     }
@@ -957,7 +952,7 @@ export function ProposalForm({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (bookingNeedsConfirmation || importBusy) return;
+    if (bookingNeedsConfirmation) return;
     if (activeMembers.length === 0) {
       setSplitError(activeParticipants.length > 0 ? 'Select at least one group member.' : 'Select at least one participant.');
       return;
@@ -1057,7 +1052,9 @@ export function ProposalForm({
   }
 
   function clearImport() {
+    cancelAutoImport();
     importRequest.current?.abort();
+    autoImportedHref.current = null;
     setImported(null);
     setImportBusy(false);
     setImportStatus('');
@@ -1087,14 +1084,13 @@ export function ProposalForm({
 
   async function importLink(explicitHref?: string) {
     if (!linkAutofillEnabled) return;
-    const previous = discardSourceValues();
-    clearImport();
+    cancelAutoImport();
     const url = cleanImportUrl(explicitHref ?? urlText);
     if (!url) {
       setImportStatus(importMessages.invalid);
       return;
     }
-    if (totalIsDerived.current) handleTotalChange('');
+    importRequest.current?.abort();
     const controller = new AbortController();
     importRequest.current = controller;
     setUrlText(url.href);
@@ -1121,13 +1117,13 @@ export function ProposalForm({
       const observation = linkImportObservationSchema.parse(result.observation);
       const fill = (name: SourceField, value: string | undefined) => {
         const field = importFields[name];
-        const hadManualValue = field.value.trim() && field.value !== previous[name];
-        if (value === undefined || hadManualValue || editedWhileLoading.has(name)) return;
+        const localMerchant = name === 'merchant' && sourceValues.current.merchant === field.value
+          && field.value === suggestLinkMerchant(url.href);
+        if (value === undefined || (field.value.trim() && !localMerchant) || editedWhileLoading.has(name)) return;
         sourceValues.current[name] = value;
         if (name === 'tax') setTaxUnit('amount');
         field.set(value);
       };
-      setUrlText(observation.url);
       setOfferDraft(null);
       fill('item', observation.title);
       fill('merchant', observation.merchant);
@@ -1144,21 +1140,29 @@ export function ProposalForm({
     }
   }
 
-  // Milliseconds to wait after a paste before auto-initiating a single import.
-  const autoImportDelayMs = 600;
+  const runScheduledImport = useRef(importLink);
+  useEffect(() => { runScheduledImport.current = importLink; });
 
-  /** Schedules one debounced import when a complete, supported link is pasted. Never fires per keystroke. */
   function scheduleAutoImport(nextValue: string) {
     cancelAutoImport();
     const href = autoImportHref(nextValue, autoImportedHref.current);
     if (!href) return;
     autoImportTimer.current = setTimeout(() => {
       autoImportTimer.current = null;
-      // A newer paste/edit cancels this timer, so reaching here means the field still holds this link.
-      autoImportedHref.current = href;
-      void importLink(href);
-    }, autoImportDelayMs);
+      void runScheduledImport.current(href);
+    }, 600);
   }
+
+  const scheduleHandoff = useEffectEvent(() => {
+    if (linkAutofillEnabled && initialProductUrl) scheduleAutoImport(initialProductUrl);
+  });
+  useEffect(() => {
+    scheduleHandoff();
+    return () => {
+      importRequest.current?.abort();
+      if (autoImportTimer.current !== null) clearTimeout(autoImportTimer.current);
+    };
+  }, []);
 
   const offerMatchesUrl = !offerDraft || urlText.trim() === offerDraft.preview.url;
   const knownBooking = imported?.observation.kind === 'booking' || recognizedBookingLink || (
@@ -1192,7 +1196,7 @@ export function ProposalForm({
   const isNewWithGroupName = !initial && !revision && Boolean(groupName?.trim());
   const submitLabel = isNewWithGroupName ? `Send to ${groupName!.trim()}` : 'Save';
   const termsInvalid = (
-    importBusy || bookingNeedsConfirmation || activeMembers.length === 0
+    bookingNeedsConfirmation || activeMembers.length === 0
     || (breakdown.hasAnyPart && !breakdown.valid)
     || urlError !== null
     || budgetError !== null
@@ -1305,24 +1309,32 @@ export function ProposalForm({
                 <span>Product link <span className="proposal-optional">(optional)</span></span>
                 <input name="url" type="url" value={urlText}
                   onChange={event => {
-                    cancelAutoImport();
                     const nextValue = event.target.value;
-                    const pasted = linkAutofillEnabled && (event.nativeEvent as InputEvent).inputType === 'insertFromPaste';
-                    // Reset the auto-import de-dup marker on any manual edit that is not the paste itself.
-                    if (!pasted) autoImportedHref.current = null;
-                    discardSourceValues();
-                    clearImport();
-                    setBookingLink(false);
-                    if (!sameImportLocation(urlText, nextValue)) setRecognizedBookingLink(false);
-                    setUrlText(nextValue);
-                    // Pasting a complete supported link auto-initiates one debounced import; typing never does.
-                    if (pasted) scheduleAutoImport(nextValue);
+                    const pasted = (event.nativeEvent as InputEvent).inputType === 'insertFromPaste';
+                    const nextUrl = cleanImportUrl(nextValue);
+                    const sameUrl = nextUrl !== null && nextUrl.href === cleanImportUrl(urlText)?.href;
+                    if (!sameUrl) {
+                      const previous = discardSourceValues();
+                      clearImport();
+                      setBookingLink(false);
+                      if (!sameImportLocation(urlText, nextValue)) setRecognizedBookingLink(false);
+                      const suggestion = suggestLinkMerchant(nextValue);
+                      if (suggestion && (!merchantText.trim() || merchantText === previous.merchant)) {
+                        sourceValues.current.merchant = suggestion;
+                        setMerchantText(suggestion);
+                      }
+                    }
+                    setUrlText(sameUrl && pasted && linkAutofillEnabled ? nextUrl.href : nextValue);
+                    if (linkAutofillEnabled && pasted) {
+                      if (!sameUrl || autoImportTimer.current === null) scheduleAutoImport(nextValue);
+                      if (!nextUrl && nextValue.trim()) setImportStatus(importMessages.invalid);
+                    }
                   }}
                   placeholder="https://merchant.example/item" maxLength={2048} required={false}
                   aria-invalid={urlError ? true : undefined} />
               </label>
               {linkAutofillEnabled && <button type="button" className="ghost-button" disabled={!urlText.trim() || importBusy || busy} onClick={() => void importLink()}>
-                {importBusy ? 'Importing…' : 'Import'}
+                {importBusy ? 'Importing…' : importStatus ? 'Retry' : 'Import'}
               </button>}
             </div>
             {urlError && <p role="alert" className="error-text proposal-inline-error">{urlError}</p>}
@@ -1332,7 +1344,6 @@ export function ProposalForm({
               {imported.observation.priceCents !== undefined && <p>Observed USD estimate: ${dollars(imported.observation.priceCents)}. Check shipping, tax, and the all-in total.</p>}
               {imported.observation.warnings.includes('ambiguous') && <p>Multiple or conflicting prices were found. Enter the price for your selection.</p>}
               {imported.observation.warnings.includes('currency') && <p>A single USD price was unavailable. Enter your USD estimate.</p>}
-              {imported.observation.description && <p>{imported.observation.description}</p>}
               {imported.observation.availability && <p>Observed availability: {imported.observation.availability.replaceAll('-', ' ')}</p>}
               {!booking && <button type="button" className="text-button" onClick={() => { sourceValues.current = {}; clearImport(); }}>Use manual estimate</button>}
             </div>}

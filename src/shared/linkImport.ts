@@ -31,6 +31,20 @@ export function sameImportLocation(left: string, right: string): boolean {
   return !!a && !!b && a.origin === b.origin && a.pathname === b.pathname;
 }
 
+const merchantNames = new Map([
+  ['amazon.com', 'Amazon'], ['www.amazon.com', 'Amazon'],
+  ['amazon.ca', 'Amazon'], ['www.amazon.ca', 'Amazon'],
+  ['amazon.co.uk', 'Amazon'], ['www.amazon.co.uk', 'Amazon'],
+  ['bestbuy.com', 'Best Buy'], ['www.bestbuy.com', 'Best Buy'],
+  ['walmart.com', 'Walmart'], ['www.walmart.com', 'Walmart'],
+  ['ikea.com', 'IKEA'], ['www.ikea.com', 'IKEA'],
+]);
+
+export function suggestLinkMerchant(input: string): string {
+  const host = parsePublicHttpsUrl(input)?.hostname;
+  return host ? (merchantNames.get(host) ?? host.replace(/^www\./, '')).slice(0, 100) : '';
+}
+
 export const linkImportRequestSchema = z.object({ url: z.string().max(2048) }).strict();
 export const linkImportObservationSchema = z.object({
   title: manualOfferSchema.shape.title.optional(),

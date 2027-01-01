@@ -324,9 +324,9 @@ describe('autoImportHref (auto-on-paste trigger decision)', () => {
     expect(autoImportHref(productUrl + '?utm_medium=test', null)).toBe(productUrl);
   });
 
-  it('does not auto-import links that still carry non-tracking query parameters', () => {
-    // Query-bearing links stay usable for manual Import, never auto-fire.
-    expect(autoImportHref(productUrl + '?variant=large', null)).toBeNull();
+  it('keeps non-tracking query parameters for authorized provider routing', () => {
+    // The server decides whether this exact query is supported by an authorized provider.
+    expect(autoImportHref(productUrl + '?variant=large', null)).toBe(productUrl + '?variant=large');
   });
 
   it('rejects incomplete, non-HTTPS, credential-bearing, or multi-token pastes', () => {

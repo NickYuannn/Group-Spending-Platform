@@ -16,6 +16,7 @@ const time = '2026-12-28T20:00:00.000Z';
 const fixture = `
   <title>Document title</title>
   <meta property="og:title" content="Open Graph title">
+  <meta property="og:site_name" content="Open Graph merchant">
   <script type="application/ld+json">
     {"@graph":[{"@type":"WebPage","mainEntity":{"@type":["Thing","Product"],"name":"Steel kettle",
     "description":"A plain description","offers":[{"@type":"Offer","price":"37.01","priceCurrency":"USD",
@@ -31,7 +32,7 @@ function parse(html: string, kind: 'product' | 'booking' = 'product') {
 describe('permitted link metadata', () => {
   it('uses structured product data, records provenance, and keeps unavailable fees unknown', () => {
     expect(parse(fixture)).toMatchObject({
-      title: 'Steel kettle', merchant: 'Fixture shop', priceCents: 3701, availability: 'in-stock',
+      title: 'Open Graph title', merchant: 'Open Graph merchant', priceCents: 3701, availability: 'in-stock',
       sourceUrl: url.href, url: url.href + '-canonical', observedAt: time,
       shipping: { status: 'unknown' }, tax: { status: 'unknown' }, warnings: ['unknown_fees'],
     });
@@ -45,7 +46,7 @@ describe('permitted link metadata', () => {
       <meta property="product:price:currency" content="USD">
       <link rel="canonical" href="https://other.example/products/kettle">`);
     expect(result).toMatchObject({ title: 'Bags & straps', priceCents: 1, url: url.href });
-    expect(result.description).toBeUndefined();
+    expect(result).not.toHaveProperty('description');
   });
 
   it.each([
@@ -86,16 +87,19 @@ describe('configured link import boundary', () => {
     const resolve = vi.fn(async () => [publicAddress]);
     const read = vi.fn(async () => fixture);
     const service = new LinkImportService([source], 'fixture secret', resolve, read, 4000, () => Date.parse(time));
-    for (const input of ['https://other.example/products/kettle', 'https://shop.example/search/q', url.href + '?sku=1']) {
+    for (const input of ['https://other.example/products/kettle', 'https://www.amazon.com/dp/B000000001', 'https://shop.example.attacker.example/products/kettle',
+      'https://shop.example/search/q', url.href + '?sku=1']) {
       await expect(service.import(input, 'user', 'client')).resolves.toEqual({ status: 'unsupported' });
     }
     expect(resolve).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
     const imported = await service.import(url.href + '?utm_source=lost#details', 'user', 'client');
     expect(read).toHaveBeenCalledWith(url, publicAddress, expect.any(AbortSignal));
     if (!('observation' in imported)) throw new Error('Expected an import observation');
     expect(service.verifyProof(imported.proof, 'user', imported.observation.url)?.sourceUrl).toBe(url.href);
     expect(service.verifyProof(imported.proof, 'other', imported.observation.url)).toBeNull();
-    expect(service.verifyProof(imported.proof, 'user', url.href)).toBeNull();
+    expect(imported.observation.url).toBe(url.href);
+    expect(service.verifyProof(imported.proof, 'user', url.href + '-canonical')).toBeNull();
   });
 
   it('blocks a mixed DNS answer before connecting and times out unresolved names', async () => {

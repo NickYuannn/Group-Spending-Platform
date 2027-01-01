@@ -280,12 +280,6 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole('heading', { name: 'Plan a purchase' })).toBeVisible();
   const url = 'https://vendor.example/products/kettle';
-  const launchpadLink = page.getByRole('textbox', { name: 'Paste a product or booking link' });
-  await launchpadLink.fill(url);
-  await launchpadLink.press('Enter');
-  const field = page.getByLabel('Product link');
-  await expect(field).toBeFocused();
-
   const secondUrl = 'https://other-vendor.example/products/kettle';
   const service = new LinkImportService([
     { host: 'vendor.example', pathPrefix: '/products/', kind: 'product', merchant: 'Fixture merchant', permissionReference: 'Local fixture' },
@@ -294,34 +288,86 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   async sourceUrl => '<meta property="og:title" content="Fixture title"><meta property="product:price:currency" content="USD">'
     + (sourceUrl.href === url ? '<meta property="product:price:amount" content="39.99">' : '<meta property="product:price:amount" content="49.99">'));
   const result = await service.import(url, user.id, 'client');
-  await page.route('**/api/discovery/import', route => route.fulfill({ json: result }), { times: 1 });
-  await page.getByLabel('Item', { exact: true }).fill('My kettle');
+  const secondResult = await service.import(secondUrl, user.id, 'client');
+  if (!('observation' in secondResult)) throw new Error('Expected fixture metadata');
+  const partialResult = { ...secondResult, status: 'partial', observation: { ...secondResult.observation, title: undefined } };
+  const staleUrl = 'https://vendor.example/products/stale';
+  let releaseHandoff!: () => void;
+  const handoffReady = new Promise<void>(resolve => { releaseHandoff = resolve; });
+  let releaseOldResponse!: () => void;
+  const oldResponse = new Promise<void>(resolve => { releaseOldResponse = resolve; });
+  const requests: string[] = [];
+  await page.route('**/api/discovery/import', async route => {
+    const { url: requested } = route.request().postDataJSON();
+    requests.push(requested);
+    if (requested === url) {
+      await handoffReady;
+      await route.fulfill({ json: result });
+      return;
+    }
+    if (requested === staleUrl) {
+      await oldResponse;
+      // A changed link can cancel the browser's request before the response arrives.
+      await route.fulfill({ json: result }).catch(() => {});
+      return;
+    }
+    const attempts = requests.filter(link => link === secondUrl).length;
+    await route.fulfill({
+      json: requested !== secondUrl ? { status: 'unsupported' }
+        : attempts === 1 ? { status: 'blocked' }
+        : partialResult,
+    });
+  });
+  const launchpadLink = page.getByRole('textbox', { name: 'Paste a product or booking link' });
+  await launchpadLink.fill(url);
+  await launchpadLink.press('Enter');
+  const field = page.getByLabel('Product link');
+  await expect(field).toBeFocused();
 
-  // Auto-on-paste: pasting a complete supported link imports once after a debounce without clicking Import.
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-  await field.click();
-  await page.evaluate(text => navigator.clipboard.writeText(text), url + '?utm_medium=test');
-  await page.keyboard.press('ControlOrMeta+v');
-  // The debounced auto-import fills fields and normalizes the link, with no explicit Import click.
+  await expect(page.getByLabel(/^Merchant/)).toHaveValue('vendor.example');
+  await expect.poll(() => requests).toEqual([url]);
+  await expect(page.getByText(/Importing link/)).toBeVisible();
+  await page.getByLabel('Item', { exact: true }).fill('My kettle');
+  releaseHandoff();
   await expect(page.getByLabel('Item price ($)')).toHaveValue('39.99');
-  await expect(field).toHaveValue(url);
+  await expect(page.getByLabel('Item', { exact: true })).toHaveValue('My kettle');
+
+  // Replace the URL during retrieval. The old response cannot affect the new link.
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await field.selectText();
+  await page.evaluate(text => navigator.clipboard.writeText(text), staleUrl);
+  await page.keyboard.press('ControlOrMeta+v');
+  await expect.poll(() => requests).toEqual([url, staleUrl]);
+  await field.selectText();
+  await page.evaluate(text => navigator.clipboard.writeText(text), secondUrl);
+  await page.keyboard.press('ControlOrMeta+v');
+  await expect(page.getByText(/This page could not be imported/)).toBeVisible();
+  releaseOldResponse();
+  await expect(page.getByLabel('Item price ($)')).toHaveValue('');
+  await expect(page.getByLabel(/^Merchant/)).toHaveValue('other-vendor.example');
+
+  // Pasting the same normalized URL again leaves the result and request count intact.
+  await field.selectText();
+  await page.evaluate(text => navigator.clipboard.writeText(text), secondUrl + '?utm_medium=test');
+  await page.keyboard.press('ControlOrMeta+v');
+  await expect(page.getByText(/This page could not be imported/)).toBeVisible();
+  await new Promise(resolve => setTimeout(resolve, 750));
+  expect(requests).toEqual([url, staleUrl, secondUrl]);
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(page.getByLabel('Item price ($)')).toHaveValue('49.99');
+  await expect(page.getByText(/Some details were unavailable/)).toBeVisible();
+  expect(requests).toEqual([url, staleUrl, secondUrl, secondUrl]);
+  await expect(field).toHaveValue(secondUrl);
+  await expect(page.getByLabel(/^Merchant/)).toHaveValue('Second merchant');
   await expect(page.getByLabel('Item', { exact: true })).toHaveValue('My kettle');
   await expect(page.getByLabel('Estimated total ($)')).toHaveValue('');
   await page.getByLabel('Shipping ($)').fill('10');
   await page.getByLabel('Tax ($)').fill('0');
-  await expect(page.getByLabel('Estimated total ($)')).toHaveValue('49.99');
+  await expect(page.getByLabel('Estimated total ($)')).toHaveValue('59.99');
   await page.getByLabel('Shipping ($)').fill('');
   await expect(page.getByLabel('Estimated total ($)')).toHaveValue('');
   await page.getByLabel('Shipping ($)').fill('0');
-  await expect(page.getByLabel('Estimated total ($)')).toHaveValue('39.99');
-  const secondResult = await service.import(secondUrl, user.id, 'client');
-  await page.route('**/api/discovery/import', route => route.fulfill({ json: secondResult }), { times: 1 });
-  await field.fill(secondUrl);
-  await page.getByRole('button', { name: 'Import', exact: true }).click();
-  await expect(page.getByLabel('Item', { exact: true })).toHaveValue('My kettle');
-  await expect(page.getByLabel(/^Merchant/)).toHaveValue('Second merchant');
-  await expect(page.getByLabel('Item price ($)')).toHaveValue('49.99');
-  await expect(page.getByLabel('Estimated total ($)')).toHaveValue('');
+  await expect(page.getByLabel('Estimated total ($)')).toHaveValue('49.99');
   await page.getByLabel('Item price ($)').fill('40.01');
   await page.getByLabel('Estimated total ($)').fill('45.01');
   await page.getByLabel('Budget ($)').fill('50');
@@ -348,6 +394,7 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await page.keyboard.press('ControlOrMeta+v');
   await expect(page.getByText(/Automatic import is unavailable/)).toBeVisible();
   await expect(page.getByLabel('Product link')).toHaveValue('https://other.example/purchase');
+  await expect(page.getByLabel(/^Merchant/)).toHaveValue('other.example');
   await page.getByLabel('Item', { exact: true }).fill('Manual purchase');
   await page.getByLabel('Budget ($)').fill('12.34');
   await page.getByRole('button', { name: 'Save', exact: true }).click();

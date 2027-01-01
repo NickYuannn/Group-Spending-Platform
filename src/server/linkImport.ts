@@ -163,7 +163,7 @@ export class LinkImportService {
     const release = () => { this.active--; };
     void addresses.then(() => { dnsSettled = true; }, () => { dnsSettled = true; });
     try {
-      const observation = await Promise.race([
+      const extracted = await Promise.race([
         (async () => {
           const resolved = await addresses;
           controller.signal.throwIfAborted();
@@ -176,6 +176,7 @@ export class LinkImportService {
           timer = setTimeout(() => { controller.abort(); reject(new Error('Import timed out')); }, this.timeoutMs);
         }),
       ]);
+      const observation = { ...extracted, url: url.href };
       const payload = Buffer.from(JSON.stringify({ actor, url: observation.url, sourceUrl: observation.sourceUrl, observedAt: observation.observedAt, kind: observation.kind })).toString('base64url');
       const proof = payload + '.' + this.signature(payload).toString('base64url');
       return { status: observation.title && observation.priceCents !== undefined ? 'ok' : 'partial', observation, proof };

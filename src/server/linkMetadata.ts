@@ -132,15 +132,14 @@ export function extractLinkMetadata(html: string, source: URL, kind: Kind, merch
   const availability = !ambiguous && typeof offer?.availability === 'string'
     ? availabilityByName.get(offer.availability.replace(/^https?:\/\/schema\.org\//, '')) : undefined;
   return linkImportObservationSchema.parse({
-    title: plainText(product?.name, 200) ?? plainText(meta('og:title'), 200) ?? title,
-    merchant,
+    title: plainText(meta('og:title'), 200) ?? plainText(product?.name, 200) ?? title,
+    merchant: plainText(meta('og:site_name'), 100) ?? merchant,
     url: canonicalUrl ?? source.href,
     sourceUrl: source.href,
     observedAt,
     kind,
     priceCents,
     availability,
-    description: plainText(product?.description, 500) ?? plainText(meta('og:description'), 500),
     shipping: unknownFee,
     tax: unknownFee,
     warnings,
