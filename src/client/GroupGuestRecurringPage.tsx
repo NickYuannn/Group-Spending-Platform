@@ -363,7 +363,7 @@ export function GroupGuestRecurringPage({ token, account, onJoined, onExit }: {
         </>}
         {destination && <>
           <p>Link your guest history to {destination.name} ({destination.email}).</p>
-          <label><input name="confirmConversion" type="checkbox" required /> Move my guest history to this account and end guest sign-in.</label>
+          <label><input key={destination.id} name="confirmConversion" type="checkbox" required /> Move my guest history to this account and end guest sign-in.</label>
         </>}
         <button className="primary-button" disabled={busy}>{destination ? 'Link guest history' : 'Continue'}</button>
       </form>}
