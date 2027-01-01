@@ -29,6 +29,7 @@ import { registerSocial } from './social.js';
 import { registerPayouts } from './payouts.js';
 import { registerAccountSettings } from './accountSettings.js';
 import { registerAccountData } from './accountData.js';
+import { registerPasswordReset } from './passwordReset.js';
 import { registerGuests } from './guests.js';
 import { registerGuestActions } from './guestActions.js';
 import { registerGuestManagement } from './guestManagement.js';
@@ -44,6 +45,7 @@ export function buildApp(auth?: Auth, baseURL = 'http://localhost:5173', pool?: 
   app.get('/api/health', async () => healthResponseSchema.parse({ status: 'ok' }));
   if (auth) {
     registerDiscovery(app, auth, baseURL, discovery);
+    if (pool) { registerPasswordReset(app, pool, baseURL); }
     app.route({
       method: ['GET', 'POST'], url: '/api/auth/*',
       async handler(request, reply) {

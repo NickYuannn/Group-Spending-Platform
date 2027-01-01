@@ -253,6 +253,13 @@
       "when": 1798769731253,
       "tag": "0035_group_guest_participation",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1798823284596,
+      "tag": "0036_password_reset_tokens",
+      "breakpoints": true
     }
   ]
 }

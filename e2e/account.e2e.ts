@@ -1,4 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
 import { expect, test, type Browser } from '@playwright/test';
 
 async function register(browser: Browser, name: string, run: string) {
@@ -184,5 +186,71 @@ test('personal account page shows the signed-in user, navigates, isolates users,
     await expect(alice.getByRole('navigation', { name: 'Workspace navigation' })).toHaveCount(0);
   } finally {
     await Promise.all([aliceReg.context.close(), bobReg.context.close()]);
+  }
+});
+
+test('beta manual password reset mints a link, resets password, rejects old password, and logs in with new password', async ({ browser }) => {
+  // Better Auth allows three sign-ups per IP per ten seconds; wait for prior specs sharing 127.0.0.1.
+  await new Promise(resolve => setTimeout(resolve, 11_000));
+  const run = randomUUID();
+  const aliceReg = await register(browser, 'ResetAlice', run);
+  const page = aliceReg.page;
+  try {
+    // Sign out first to verify the login screen's Forgot password? message.
+    await page.getByRole('link', { name: 'ResetAlice', exact: true }).click();
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Forgot password?' }).click();
+    await expect(page.getByText('During open beta, message Nick to get a password reset link.')).toBeVisible();
+
+    // Missing token shows a clear error state.
+    await page.goto('/reset-password');
+    await expect(page.getByRole('alert')).toContainText('Invalid or expired reset link');
+
+    // Mint a reset link using the CLI script.
+    const tsxBin = resolve('node_modules', 'tsx', 'dist', 'cli.mjs');
+    const resetUrl = execFileSync(process.execPath, [tsxBin, 'scripts/create_password_reset.ts', aliceReg.email], {
+      encoding: 'utf8',
+      env: { ...process.env, APP_URL: 'http://127.0.0.1:5179' },
+    }).trim();
+    const parsedReset = new URL(resetUrl);
+    expect(parsedReset.pathname).toBe('/reset-password');
+    expect(parsedReset.searchParams.get('token')).toMatch(/^[a-f0-9]{64}$/);
+
+    // Complete the reset form on mobile viewport (390x844).
+    await page.goto(parsedReset.pathname + parsedReset.search);
+    await expect(page.getByRole('heading', { name: 'Reset password', exact: true })).toBeVisible();
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+    expect(overflow, 'mobile reset password page should not overflow horizontally').toBe(false);
+
+    const newPassword = 'brand-new-e2e-password-789';
+    await page.getByLabel('New password', { exact: true }).fill(newPassword);
+    await page.getByLabel('Confirm new password', { exact: true }).fill('mismatched-password-789');
+    await page.getByRole('button', { name: 'Reset password', exact: true }).click();
+    await expect(page.getByRole('alert')).toContainText('Passwords do not match.');
+
+    await page.getByLabel('Confirm new password', { exact: true }).fill(newPassword);
+    const resetResponse = page.waitForResponse(res => res.url().includes('/api/auth/reset-password') && res.request().method() === 'POST');
+    await page.getByRole('button', { name: 'Reset password', exact: true }).click();
+    expect((await resetResponse).status()).toBe(200);
+    await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
+    await expect(page.getByRole('status')).toContainText('Password updated. Sign in with your new password.');
+
+    // Old password fails to sign in.
+    await page.getByLabel('Email').fill(aliceReg.email);
+    await page.getByLabel('Password').fill('correct-horse-battery-staple');
+    const oldLogin = page.waitForResponse(res => res.url().includes('/api/auth/sign-in/email'));
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    expect((await oldLogin).status()).toBe(401);
+    await expect(page.getByRole('alert')).toBeVisible();
+
+    // New password logs in.
+    await page.getByLabel('Password').fill(newPassword);
+    const newLogin = page.waitForResponse(res => res.url().includes('/api/auth/sign-in/email'));
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    expect((await newLogin).status()).toBe(200);
+    await expect(page.locator('header').getByText('ResetAlice', { exact: true })).toBeVisible();
+  } finally {
+    await aliceReg.context.close();
   }
 });

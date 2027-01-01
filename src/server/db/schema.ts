@@ -991,3 +991,14 @@ export const notificationPreference = pgTable('notification_preference', {
 }, table => [
   check('notification_preference_hours_chk', sql`${table.reminderAfterHours} >= 1 AND ${table.reminderAfterHours} <= 168`),
 ]);
+
+export const passwordResetTokens = pgTable('password_reset_tokens', {
+  id: text('id').primaryKey(),
+  userId: text('userId').notNull().references(() => user.id, { onDelete: 'cascade' }),
+  tokenHash: text('tokenHash').notNull().unique(),
+  expiresAt: timestamp('expiresAt', { withTimezone: true }).notNull(),
+  usedAt: timestamp('usedAt', { withTimezone: true }),
+  createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  index('password_reset_tokens_userId_idx').on(table.userId),
+]);

@@ -5,6 +5,7 @@ import { GuestInvitePage, type GuestPageMode } from './GuestInvitePage.js';
 import { extractHashParam } from '../shared/guest.js';
 import { extractGroupGuestHashToken } from '../shared/groupInvites.js';
 import { GroupGuestRecurringPage } from './GroupGuestRecurringPage.js';
+import { ResetPasswordPage } from './ResetPasswordPage.js';
 import './style.css';
 
 type User = { id: string; name: string; email: string };
@@ -22,12 +23,21 @@ function readGroupGuestMode() {
   return token ? { token } : window.location.pathname === '/group-guest' ? { token: null } : null;
 }
 
+function readResetPasswordMode(): { token: string | null } | null {
+  if (window.location.pathname !== '/reset-password') return null;
+  const raw = new URLSearchParams(window.location.search).get('token')?.trim() ?? '';
+  return { token: raw.length > 0 ? raw : null };
+}
+
 function App() {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [forgotPasswordOpen, setForgotPasswordOpen] = useState(false);
+  const [resetNotice, setResetNotice] = useState('');
   const [error, setError] = useState('');
+  const [resetPasswordMode, setResetPasswordMode] = useState(readResetPasswordMode);
   const [groupGuestMode, setGroupGuestMode] = useState(readGroupGuestMode);
   const [guestMode, setGuestMode] = useState<GuestPageMode | null>(() => readGuestModeFromHash());
   const [resumeGuestAfterAuth, setResumeGuestAfterAuth] = useState(false);
@@ -43,12 +53,12 @@ function App() {
       }
     } else if (response.status === 401) {
       setUser(null);
-      if (!readGuestModeFromHash()) {
+      if (!readResetPasswordMode() && !readGuestModeFromHash()) {
         const guestRes = await fetch('/api/guest/session');
         if (guestRes.ok) setGuestMode({ kind: 'session' });
         else if (!readGroupGuestMode()) {
           const groupGuestRes = await fetch('/api/group-guest/session', { cache: 'no-store' });
-          if (groupGuestRes.ok && !readGuestModeFromHash() && !readGroupGuestMode()) {
+          if (groupGuestRes.ok && !readResetPasswordMode() && !readGuestModeFromHash() && !readGroupGuestMode()) {
             window.history.replaceState(null, '', '/group-guest');
             setGroupGuestMode({ token: null });
           }
@@ -70,7 +80,7 @@ function App() {
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setError(''); setBusy(true);
+    setError(''); setResetNotice(''); setBusy(true);
     const data = new FormData(event.currentTarget);
     const body = { email: String(data.get('email')), password: String(data.get('password')), ...(creating ? { name: String(data.get('name')) } : {}) };
     try {
@@ -86,6 +96,8 @@ function App() {
       const response = await fetch('/api/auth/sign-out', { method: 'POST' });
       if (!response.ok) throw new Error('Sign out failed');
       setUser(null);
+      setCreating(false);
+      setForgotPasswordOpen(false);
     } catch { setError('Unable to sign out. Please try again.'); }
     finally { setBusy(false); }
   }
@@ -128,6 +140,30 @@ function App() {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
     }
     setGuestMode(null);
+  }
+
+  if (resetPasswordMode) {
+    return <div className="app-shell">
+      {renderHeader()}
+      <ResetPasswordPage
+        token={resetPasswordMode.token}
+        onSuccess={() => {
+          window.history.replaceState(null, '', '/');
+          setResetPasswordMode(null);
+          setUser(null);
+          setCreating(false);
+          setForgotPasswordOpen(false);
+          setError('');
+          setResetNotice('Password updated. Sign in with your new password.');
+        }}
+        onBackToSignIn={() => {
+          window.history.replaceState(null, '', '/');
+          setResetPasswordMode(null);
+          setError('');
+        }}
+      />
+      <footer className="site-footer">A little easier, together.</footer>
+    </div>;
   }
 
   if (groupGuestMode && !loading) {
@@ -174,8 +210,19 @@ function App() {
           {creating && <label>Name<input name="name" required autoComplete="name" placeholder="Your name" /></label>}
           <label>Email<input name="email" type="email" required autoComplete="email" placeholder="you@example.com" /></label>
           <label>Password<input name="password" type="password" minLength={12} required autoComplete={creating ? 'new-password' : 'current-password'} placeholder="At least 12 characters" /></label>
+          {resetNotice && <p className="status-banner" role="status">{resetNotice}</p>}
           <button className="primary-button" disabled={busy}>{creating ? 'Create account' : 'Sign in'}</button>
-          <p className="auth-switch">{creating ? 'Already have an account?' : 'New here?'} <button type="button" onClick={() => { setCreating(!creating); setError(''); }}>{creating ? 'Sign in' : 'Create an account'}</button></p>
+          {!creating && (
+            <>
+              <p className="auth-switch">
+                <button type="button" onClick={() => setForgotPasswordOpen(open => !open)}>Forgot password?</button>
+              </p>
+              {forgotPasswordOpen && (
+                <p className="prompt-muted" role="status">During open beta, message Nick to get a password reset link.</p>
+              )}
+            </>
+          )}
+          <p className="auth-switch">{creating ? 'Already have an account?' : 'New here?'} <button type="button" onClick={() => { setCreating(!creating); setForgotPasswordOpen(false); setResetNotice(''); setError(''); }}>{creating ? 'Sign in' : 'Create an account'}</button></p>
           <a href="/group-guest">Guest sign-in</a>
         </form>
         </>}
