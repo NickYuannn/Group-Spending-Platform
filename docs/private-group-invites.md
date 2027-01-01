@@ -65,7 +65,8 @@ Inside the `FOR UPDATE` row lock on `private_group_invite`:
 - Failed code attempts are committed to `group_invite_attempt` so throttling persists across requests and under concurrency.
 - Unknown tokens and wrong/missing codes return the same generic `403` error message without revealing whether the token or code failed.
 - Expired, revoked, and exhausted (`useCount >= maxUses`) invites return a generic `409` error message without leaking member data.
-- Preview and persistent signup also have per-client limits. Sign-in and recovery have per-client and per-identity limits that apply to unknown and inactive identities as well.
+- All join requests share a per-client limit of 24 attempts per 15 minutes. Preview and persistent signup have additional per-client limits. Sign-in and recovery have per-client and per-identity limits that apply to unknown and inactive identities as well.
+- A reverse proxy should replace caller-supplied forwarding headers with values from its incoming connection. Set `TRUST_PROXY_ADDRESSES` to the comma-separated IP addresses of those proxies. Direct API connections use the socket address by default. Local Docker Compose trusts its loopback Vite proxy, which replaces `X-Forwarded-For` with the client address and removes the other incoming forwarding headers.
 
 ## Atomic Redemption & Repeat Visits
 

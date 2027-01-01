@@ -32,6 +32,7 @@ import { GROUP_ARCHIVED_ERROR, lockGroup } from './deletionGuards.js';
 const GENERIC_UNAVAILABLE_ERROR = 'Unable to join with this invite link.';
 const GENERIC_THROTTLED_ERROR = 'Too many attempts. Please try again later.';
 const GENERIC_CREDENTIAL_ERROR = 'Unable to verify guest credentials.';
+const MAX_JOIN_ATTEMPTS_PER_CLIENT = 24;
 
 export interface GroupGuestSessionContext {
   id: string;
@@ -591,6 +592,7 @@ export function registerGroupInvites(app: FastifyInstance, auth: Auth, pool: Poo
 
   // Admit a group guest using token (+ optional 6-digit code) or resume an existing valid group guest session.
   app.post('/api/group-guest/join', async (request, reply) => {
+    if (!(await reserveAttempt('join', request.ip, MAX_JOIN_ATTEMPTS_PER_CLIENT))) return throttled(reply);
     const input = groupGuestJoinSchema.safeParse(request.body);
     if (!input.success) return reply.code(400).send({ error: 'Invalid join request' });
 

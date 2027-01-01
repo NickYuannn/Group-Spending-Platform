@@ -207,6 +207,21 @@ describe('private group invite links with optional codes and approval', () => {
     expect((await signIn(group.id, replacement)).statusCode).toBe(429);
   });
 
+  it('limits passwordless admissions on a reusable code-free link per client', async () => {
+    const owner = await signup('Admission throttle owner');
+    const group = await createGroup(owner.cookie);
+    const invite = await createPrivateInvite(owner.cookie, group.id, { mode: 'link_only' });
+    const token = tokenFromLink(invite.link);
+    const attempt = (index: number, remoteAddress = '198.51.100.216') => app.inject({
+      method: 'POST', url: '/api/group-guest/join', remoteAddress,
+      payload: { token, displayName: `Legacy guest ${index}` },
+    });
+    const results = await Promise.all(Array.from({ length: 25 }, (_, index) => attempt(index)));
+    expect(results.filter(result => result.statusCode === 200)).toHaveLength(24);
+    expect(results.filter(result => result.statusCode === 429)).toHaveLength(1);
+    expect((await attempt(25, '198.51.100.217')).statusCode).toBe(200);
+  });
+
   it('uses CSPRNG tokens, 6-digit codes, per-invite salted HMAC, and constant-time comparison', () => {
     const token = generateGroupInviteToken();
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);

@@ -33,9 +33,13 @@ import { registerGuestActions } from './guestActions.js';
 import { registerGuestManagement } from './guestManagement.js';
 import { registerGuestConversion } from './guestConversion.js';
 import { DiscoveryService, registerDiscovery } from './discovery.js';
-export function buildApp(auth?: Auth, baseURL = 'http://localhost:5173', pool?: Pool, discovery = new DiscoveryService(), fundingOptions?: FundingOptions, affiliateOptions?: AffiliateOptions, receiptOcr?: ReceiptOcrProvider) {
+export function buildApp(auth?: Auth, baseURL = 'http://localhost:5173', pool?: Pool, discovery = new DiscoveryService(), fundingOptions?: FundingOptions, affiliateOptions?: AffiliateOptions, receiptOcr?: ReceiptOcrProvider, trustedProxyAddresses: string[] = []) {
   // Authentication URLs can contain tokens; do not log request URLs or headers.
-  const app = Fastify({ logger: true, logController: new LogController({ disableRequestLogging: true }) });
+  const app = Fastify({
+    logger: true,
+    logController: new LogController({ disableRequestLogging: true }),
+    trustProxy: trustedProxyAddresses.length ? trustedProxyAddresses : false,
+  });
   app.get('/api/health', async () => healthResponseSchema.parse({ status: 'ok' }));
   if (auth) {
     registerDiscovery(app, auth, baseURL, discovery);
@@ -46,7 +50,7 @@ export function buildApp(auth?: Auth, baseURL = 'http://localhost:5173', pool?: 
           return reply.code(403).send({ error: 'Forbidden origin' });
         }
         const headers = fromNodeHeaders(request.headers);
-        // Do not trust a client-supplied forwarding header for auth rate limits.
+        // Use the resolved client IP for auth rate limits.
         headers.set('x-forwarded-for', request.ip);
         const url = new URL(request.url, baseURL);
         const body = request.method === 'POST' && request.body !== undefined ? JSON.stringify(request.body) : undefined;
