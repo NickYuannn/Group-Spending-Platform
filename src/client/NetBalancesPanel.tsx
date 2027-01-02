@@ -115,7 +115,6 @@ export function NetBalancesPanel({
         <div className="stats-block-header min-w-0">
           <h4 id="net-balances-heading" className="prompt-label">Net balances</h4>
           <UnverifiedBadge
-            tooltipAlign="right"
             label={sandbox ? 'Simulated' : 'Unverified'}
             note={sandbox
               ? 'Simulated sandbox — suggestions are not settled debts or automatic transfers. Separate from reported balances.'

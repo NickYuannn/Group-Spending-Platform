@@ -67,6 +67,16 @@ test('shows group spending overview and an interactive member balance on mobile'
     await tabs.getByRole('tab', { name: 'Balances' }).click();
     const overview = ownerPage.getByRole('region', { name: 'Spending overview' });
     await expect(overview.getByRole('heading', { name: 'Spending overview', exact: true })).toBeVisible();
+    const spendingBadge = overview.getByRole('button', { name: 'Unverified' });
+    await spendingBadge.click();
+    const spendingTip = overview.getByRole('tooltip');
+    await expect(spendingTip).toBeVisible();
+    const spendingTipBox = await spendingTip.boundingBox();
+    expect(spendingTipBox).not.toBeNull();
+    expect(spendingTipBox!.x, 'tooltip left edge stays on-screen').toBeGreaterThanOrEqual(0);
+    expect(spendingTipBox!.x + spendingTipBox!.width, 'tooltip right edge stays on-screen').toBeLessThanOrEqual(390);
+    await ownerPage.keyboard.press('Escape');
+    await expect(spendingTip).toBeHidden();
     const totalSpent = overview.locator('.stats-metric', { hasText: 'Total spent' });
     await expect(totalSpent.getByText('$100.00')).toBeVisible();
     const ownShare = overview.locator('.stats-metric', { hasText: 'Your share' });

@@ -13,17 +13,23 @@ export function UnverifiedBadge({
 }) {
   const tipId = useId();
   const rootRef = useRef<HTMLSpanElement>(null);
-  const [open, setOpen] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const open = pinned || hovered;
 
   useEffect(() => {
     if (!open) return;
     function onPointer(event: PointerEvent) {
       if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
-        setOpen(false);
+        setPinned(false);
+        setHovered(false);
       }
     }
     function onKey(event: KeyboardEvent) {
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key === 'Escape') {
+        setPinned(false);
+        setHovered(false);
+      }
     }
     document.addEventListener('pointerdown', onPointer);
     document.addEventListener('keydown', onKey);
@@ -37,11 +43,12 @@ export function UnverifiedBadge({
     <span
       ref={rootRef}
       className={`unverified-badge-wrap${tooltipAlign === 'right' ? ' align-right' : ''}`}
-      onMouseEnter={() => setOpen(true)}
-      onMouseLeave={() => setOpen(false)}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
       onBlur={event => {
         if (!rootRef.current?.contains(event.relatedTarget as Node | null)) {
-          setOpen(false);
+          setPinned(false);
+          setHovered(false);
         }
       }}
     >
@@ -50,7 +57,14 @@ export function UnverifiedBadge({
         className={`unverified-badge${variant === 'sandbox' ? ' is-sandbox' : ''}`}
         aria-expanded={open}
         aria-describedby={open ? tipId : undefined}
-        onClick={() => setOpen(current => !current)}
+        onClick={() => {
+          if (pinned) {
+            setPinned(false);
+            setHovered(false);
+          } else {
+            setPinned(true);
+          }
+        }}
       >
         {label}
       </button>

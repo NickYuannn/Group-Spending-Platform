@@ -665,7 +665,6 @@ export function CheckoutAndSettlementPanel({
               <div className="stats-block-header">
                 <p className="prompt-label">Settlement</p>
                 <UnverifiedBadge
-                  tooltipAlign="right"
                   label={settlement.mode === 'sandbox' ? 'Simulated' : 'External'}
                   note={settlement.mode === 'sandbox'
                     ? 'Simulated sandbox settlement — no real funds moved.'

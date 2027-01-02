@@ -302,6 +302,25 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   left: auto;
   right: 0;
 }
+@media (max-width: 640px) {
+  .stats-block-header,
+  .cp-header,
+  .net-balances-header,
+  .proposal-overview-topbar {
+    position: relative;
+  }
+  .unverified-badge-wrap {
+    position: static;
+  }
+  .unverified-tooltip,
+  .unverified-badge-wrap.align-right .unverified-tooltip {
+    left: 0;
+    right: 0;
+    width: auto;
+    max-width: 100%;
+    top: calc(100% + 6px);
+  }
+}
 .net-member-bilateral {
   border-top: 1px solid var(--line);
   padding-top: 8px;
