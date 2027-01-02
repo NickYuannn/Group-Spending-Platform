@@ -508,8 +508,8 @@ describe('organizer guest management, revocation and recovery', () => {
       headers: { cookie: owner.cookie, origin: baseURL },
       payload: { expectedVersion: version },
     });
-    // Note: buyerId isn't set on submitted proposal, so set buyerId via revision first!
-    expect(ownerApprove.statusCode).toBe(409);
+    // Owner is the default buyer on submitted proposals, so approval succeeds immediately.
+    expect(ownerApprove.statusCode).toBe(200);
     const revRes = await app.inject({
       method: 'PUT',
       url: `/api/proposals/${proposalId}/revision`,

@@ -4,7 +4,6 @@ import { idParamsSchema } from '../shared/contracts.js';
 import { parsePublicHttpsUrl } from '../shared/linkImport.js';
 import {
   DiscoverContextSidebar,
-  GroupsContextSidebar,
   PeopleContextSidebar,
 } from './ContextSidebar.js';
 import { DiscoveryPanel, type SelectedOfferDraft } from './DiscoveryPanel.js';
@@ -25,6 +24,7 @@ type Invite = { id: string; expiresAt: string; revokedAt: string | null; accepte
 type DirectInvite = { id: string; inviteeId: string; inviteeName: string; expiresAt: string };
 type InvitePreview = { state: 'loading' } | { state: 'valid'; groupName: string; ownerName: string; alreadyMember: boolean } | { state: 'unavailable' };
 type Tab = 'groups' | 'discover' | 'people' | 'account';
+type GroupSection = 'purchases' | 'recurring' | 'balances' | 'settings';
 type DiscoverProposal = { groupId: string; id: string; draft: boolean };
 
 const pages = { discover: '/', groups: '/groups', people: '/people', account: '/account' } as const;
@@ -145,6 +145,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
   const [groupsLoaded, setGroupsLoaded] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [groupVisit, setGroupVisit] = useState(0);
+  const [groupSection, setGroupSection] = useState<GroupSection>('purchases');
   const [selected, setSelected] = useState<Group | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
   const [invites, setInvites] = useState<Invite[]>([]);
@@ -281,6 +282,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
     setSelected(group);
     if (changed) {
       setGroupList(null);
+      setGroupSection('purchases');
       setInviteOpen(false);
       setInviteLink(''); setMembers([]); setInvites([]); setDirectInvites([]);
     }
@@ -659,10 +661,16 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
   const visibleGroupList = groupList?.groupId === selected?.id ? groupList : null;
   const groupActivityError = visibleGroupList?.error || (selected && members.length === 0 ? loadError : '');
   const showingGroupProposal = visibleGroupList?.showingProposal === true;
+  const activeGroupSection: GroupSection = groupSection === 'settings' && selected?.ownerId !== userId
+    ? 'purchases'
+    : groupSection;
   const groupDashboardActive = tab === 'groups' && !showingGroupProposal;
+  const groupRecurringActive = groupDashboardActive && activeGroupSection === 'recurring';
+  const groupBalancesActive = groupDashboardActive && activeGroupSection === 'balances';
 
   function openGroupDashboard() {
     clearHistoryTarget();
+    setGroupSection('purchases');
     setGroupVisit(visit => visit + 1);
     navigate('groups');
   }
@@ -814,7 +822,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
   return <>
     {renderHeader(navigation, demoCatalog, event => follow(event, 'discover'), event => follow(event, 'account'))}
     {toast && <div className="toast-message" role="status" aria-live="polite">{toast}</div>}
-    <main ref={activeMain} tabIndex={-1} className={`workspace workspace-layout${discoverProposal ? ' workspace-proposal' : tab === 'account' ? ' workspace-account' : ''}`}>
+    <main ref={activeMain} tabIndex={-1} className={`workspace workspace-layout${discoverProposal ? ' workspace-proposal' : tab === 'account' ? ' workspace-account' : tab === 'groups' ? ' workspace-groups-view' : ''}`}>
       <div className="workspace-rail" hidden={tab === 'account' || !!discoverProposal}>
         {groupRail}
         <aside className="workspace-people" aria-labelledby="people-heading">
@@ -1042,9 +1050,36 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
 
             {selected && <div className="group-detail space-y-5">
               <header className="group-overview space-y-3">
-                <div className="group-title-row">
-                  <h3 className="group-title">{selected.name}</h3>
-                  {selected.archivedAt && <span className="group-archived-pill">Archived</span>}
+                <div className="group-overview-bar">
+                  <div className="group-title-row">
+                    <h3 className="group-title">{selected.name}</h3>
+                    {selected.archivedAt && <span className="group-archived-pill">Archived</span>}
+                  </div>
+                  <div className="group-overview-actions">
+                    {(visibleGroupList?.joinNoticeCount ?? 0) > 0 && !showingGroupProposal && (
+                      <button
+                        type="button"
+                        className="ghost-button"
+                        onClick={() => {
+                          setGroupSection('purchases');
+                          requestAnimationFrame(() => {
+                            const notifications = document.getElementById(PROPOSAL_NOTIFICATIONS_ID);
+                            notifications?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            notifications?.focus({ preventScroll: true });
+                          });
+                        }}
+                      >
+                        View proposal notifications ({visibleGroupList?.joinNoticeCount})
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      onClick={() => navigate('discover')}
+                    >
+                      Browse offers
+                    </button>
+                  </div>
                 </div>
                 {selected.archivedAt && (
                   <p className="group-archived-banner" role="status">
@@ -1053,13 +1088,68 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
                 )}
               </header>
 
+              {(members.length > 0 || selected.ownerId === userId) && !showingGroupProposal && (() => {
+                const availableTabs: { id: GroupSection; label: string }[] = [
+                  ...(members.length > 0 ? [
+                    { id: 'purchases' as const, label: 'Purchases' },
+                    { id: 'recurring' as const, label: 'Recurring' },
+                    { id: 'balances' as const, label: 'Balances' },
+                  ] : []),
+                  ...(selected.ownerId === userId ? [{ id: 'settings' as const, label: 'Settings' }] : []),
+                ];
+                return (
+                <div
+                  className="group-tabs"
+                  role="tablist"
+                  aria-label="Group sections"
+                  onKeyDown={event => {
+                    const currentIndex = availableTabs.findIndex(item => item.id === activeGroupSection);
+                    if (currentIndex < 0) return;
+                    let nextIndex = -1;
+                    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % availableTabs.length;
+                    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + availableTabs.length) % availableTabs.length;
+                    else if (event.key === 'Home') nextIndex = 0;
+                    else if (event.key === 'End') nextIndex = availableTabs.length - 1;
+                    if (nextIndex < 0) return;
+                    event.preventDefault();
+                    const next = availableTabs[nextIndex];
+                    setGroupSection(next.id);
+                    document.getElementById(`group-tab-${next.id}`)?.focus();
+                  }}
+                >
+                  {availableTabs.map(item => (
+                    <button
+                      key={item.id}
+                      id={`group-tab-${item.id}`}
+                      type="button"
+                      role="tab"
+                      tabIndex={activeGroupSection === item.id ? 0 : -1}
+                      aria-selected={activeGroupSection === item.id}
+                      aria-controls={`group-panel-${item.id}`}
+                      className={`group-tab${activeGroupSection === item.id ? ' is-active' : ''}`}
+                      onClick={() => setGroupSection(item.id)}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+                );
+              })()}
+
               {members.length > 0 && (
-                <div ref={proposalsSectionRef} tabIndex={-1}>
+                <div
+                  id="group-panel-purchases"
+                  role={showingGroupProposal ? undefined : 'tabpanel'}
+                  aria-labelledby={showingGroupProposal ? undefined : 'group-tab-purchases'}
+                  hidden={!showingGroupProposal && activeGroupSection !== 'purchases'}
+                  ref={proposalsSectionRef}
+                  tabIndex={-1}
+                >
                   <Purchases
                     key={selected.id + ':' + groupVisit}
                     groupId={selected.id}
                     groupOwnerId={selected.ownerId}
-                    active={tab === 'groups'}
+                    active={tab === 'groups' && (showingGroupProposal || activeGroupSection === 'purchases')}
                     preloadList={tab === 'discover' && !demoDiscoveryEnabled}
                     members={members}
                     userId={userId}
@@ -1071,37 +1161,63 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
                 </div>
               )}
 
-              {(members.length > 0 || selected.ownerId === userId) && (
-                <div hidden={showingGroupProposal} className="space-y-5">
-                  {members.length > 0 && (
-                    <>
-                      <GroupSpendingOverview
-                        groupId={selected.id}
-                        active={groupDashboardActive}
-                        refreshKey={`${groupVisit}:${(visibleGroupList?.items ?? []).map(item => `${item.id}:${item.currentVersion}:${item.status}`).join('|')}`}
-                      />
-                      <NetBalancesPanel
-                        groupId={selected.id}
-                        active={groupDashboardActive}
-                        refreshKey={`${groupVisit}:${(visibleGroupList?.items ?? []).map(item => `${item.id}:${item.currentVersion}:${item.status}`).join('|')}`}
-                      />
-                      <RecurringCostsPanel
-                        key={selected.id + ':recurring:' + groupVisit}
-                        groupId={selected.id}
-                        members={members}
-                        userId={userId}
-                        active={groupDashboardActive}
-                      />
-                    </>
-                  )}
-                  {selected.ownerId === userId && (
-                    <GroupSettingsPanel
-                      group={selected}
-                      onDeleted={handleGroupDeleted}
-                      onArchived={handleGroupArchived}
-                      onRestored={handleGroupRestored}
-                    />
-                  )}
+              {members.length > 0 && !showingGroupProposal && (
+                <div
+                  id="group-panel-recurring"
+                  role="tabpanel"
+                  aria-labelledby="group-tab-recurring"
+                  hidden={activeGroupSection !== 'recurring'}
+                  className="space-y-5"
+                >
+                  <RecurringCostsPanel
+                    key={selected.id + ':recurring:' + groupVisit}
+                    groupId={selected.id}
+                    members={members}
+                    userId={userId}
+                    active={groupRecurringActive}
+                  />
+                </div>
+              )}
+
+              {members.length > 0 && !showingGroupProposal && (
+                <div
+                  id="group-panel-balances"
+                  role="tabpanel"
+                  aria-labelledby="group-tab-balances"
+                  hidden={activeGroupSection !== 'balances'}
+                  className="space-y-5"
+                >
+                  <p className="consolidated-notice" role="note">
+                    Balances reflect user-reported records and are not bank-verified. Planned estimates and sandbox simulations stay separate.
+                  </p>
+                  <GroupSpendingOverview
+                    groupId={selected.id}
+                    active={groupBalancesActive}
+                    refreshKey={`${groupVisit}:${(visibleGroupList?.items ?? []).map(item => `${item.id}:${item.currentVersion}:${item.status}`).join('|')}`}
+                  />
+                  <NetBalancesPanel
+                    groupId={selected.id}
+                    userId={userId}
+                    active={groupBalancesActive}
+                    refreshKey={`${groupVisit}:${(visibleGroupList?.items ?? []).map(item => `${item.id}:${item.currentVersion}:${item.status}`).join('|')}`}
+                  />
+                </div>
+              )}
+
+              {selected.ownerId === userId && !showingGroupProposal && (
+                <div
+                  id="group-panel-settings"
+                  role="tabpanel"
+                  aria-labelledby="group-tab-settings"
+                  hidden={activeGroupSection !== 'settings'}
+                  className="space-y-5"
+                >
+                  <GroupSettingsPanel
+                    group={selected}
+                    onDeleted={handleGroupDeleted}
+                    onArchived={handleGroupArchived}
+                    onRestored={handleGroupRestored}
+                  />
                 </div>
               )}
 
@@ -1126,29 +1242,6 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
         onProposeOffer={handleSendOffer}
         onOpenGroup={openGroupDashboard}
         onRetry={() => visibleGroupList ? setListRetry(nonce => nonce + 1) : void reloadGroups()}
-      />
-    )}
-    {tab === 'groups' && (
-      <GroupsContextSidebar
-        group={selected}
-        userId={userId}
-        members={members}
-        proposals={visibleGroupList?.items ?? []}
-        joinNoticeCount={visibleGroupList?.joinNoticeCount}
-        onViewProposalNotifications={() => {
-          const notifications = document.getElementById(PROPOSAL_NOTIFICATIONS_ID);
-          notifications?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          notifications?.focus({ preventScroll: true });
-        }}
-        loading={!!selected && !groupActivityError && (visibleGroupList?.loading ?? true)}
-        error={groupActivityError}
-        onRetry={() => visibleGroupList ? setListRetry(nonce => nonce + 1) : void reloadGroups()}
-        onOpenInvite={() => setInviteOpen(true)}
-        onJumpToProposals={() => {
-          proposalsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          proposalsSectionRef.current?.focus();
-        }}
-        onBrowseDiscover={() => navigate('discover')}
       />
     )}
     {tab === 'people' && (

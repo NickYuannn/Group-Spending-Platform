@@ -95,8 +95,9 @@ describe('purchase proposals', () => {
     const draft = { item: 'Item', budgetCents: 100, requirements: '', productUrl: 'https://merchant.example/item', totalCents: 100, participantIds: [owner.id, member.id], allocation: { mode: 'custom', shares: [{ userId: owner.id, amountCents: 50 }, { userId: member.id, amountCents: 50 }] } };
     const created = await app.inject({ method: 'POST', url: `/api/groups/${groupId}/proposals`, headers, payload: draft });
     const url = `/api/proposals/${created.json().id}`;
+    expect((await app.inject({ method: 'GET', url, headers })).json().versions[0].buyerId).toBe(owner.id);
     expect((await app.inject({ method: 'POST', url: `${url}/submit`, headers, payload: { expectedVersion: 1 } })).statusCode).toBe(200);
-    expect((await app.inject({ method: 'POST', url: `${url}/approve`, headers, payload: { expectedVersion: 2 } })).statusCode).toBe(409);
+    expect((await app.inject({ method: 'GET', url, headers })).json().versions[1].buyerId).toBe(owner.id);
     expect((await app.inject({ method: 'POST', url: `${url}/respond`, headers: memberHeaders, payload: { expectedVersion: 2, type: 'counteroffer', amountCents: 25 } })).statusCode).toBe(200);
     expect((await app.inject({ method: 'POST', url: `${url}/respond`, headers: { cookie: outsider.cookie }, payload: { expectedVersion: 2, type: 'decline' } })).statusCode).toBe(404);
     const revision = { ...draft, expectedVersion: 2, buyerId: owner.id, allocation: { mode: 'custom', shares: [{ userId: owner.id, amountCents: 75 }, { userId: member.id, amountCents: 25 }] } };
@@ -771,5 +772,65 @@ describe('purchase proposals', () => {
       payload: { expectedVersion: 3, type: 'counteroffer', amountCents: 3500 },
     });
     expect(partialExact.statusCode).toBe(200);
+  });
+
+  it('defaults buyerId to the creator when included as a participant and clears it if removed', async () => {
+    const [owner, member] = await Promise.all([95, 96].map(signup));
+    const headers = { cookie: owner.cookie, origin: baseURL };
+    const memberHeaders = { cookie: member.cookie, origin: baseURL };
+    const group = await app.inject({ method: 'POST', url: '/api/groups', headers, payload: { name: 'Default buyer group' } });
+    const groupId = group.json().id as string;
+    await pool.query('INSERT INTO "membership" ("groupId", "userId") VALUES ($1, $2)', [groupId, member.id]);
+
+    const withCreator = await app.inject({
+      method: 'POST',
+      url: `/api/groups/${groupId}/proposals`,
+      headers,
+      payload: {
+        item: 'Coffee Beans', budgetCents: 3000, requirements: '', productUrl: null,
+        totalCents: 2000, participantIds: [owner.id, member.id], allocation: { mode: 'equal' },
+      },
+    });
+    expect(withCreator.statusCode).toBe(201);
+    const withCreatorUrl = `/api/proposals/${withCreator.json().id}`;
+    expect((await app.inject({ method: 'GET', url: withCreatorUrl, headers })).json().versions[0].buyerId).toBe(owner.id);
+
+    // Editing draft while keeping creator preserves default buyer; removing creator clears it.
+    expect((await app.inject({
+      method: 'PUT',
+      url: `${withCreatorUrl}/draft`,
+      headers,
+      payload: {
+        expectedVersion: 1, item: 'Coffee Beans', budgetCents: 3000, requirements: 'Whole bean',
+        productUrl: null, totalCents: 2000, participantIds: [owner.id, member.id], allocation: { mode: 'equal' },
+      },
+    })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: withCreatorUrl, headers })).json().versions[1].buyerId).toBe(owner.id);
+
+    expect((await app.inject({
+      method: 'PUT',
+      url: `${withCreatorUrl}/draft`,
+      headers,
+      payload: {
+        expectedVersion: 2, item: 'Coffee Beans', budgetCents: 3000, requirements: 'For member only',
+        productUrl: null, totalCents: 2000, participantIds: [member.id], allocation: { mode: 'equal' },
+      },
+    })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: withCreatorUrl, headers })).json().versions[2].buyerId).toBeNull();
+    expect((await app.inject({ method: 'POST', url: `${withCreatorUrl}/submit`, headers, payload: { expectedVersion: 3 } })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: `${withCreatorUrl}/approve`, headers: memberHeaders, payload: { expectedVersion: 4 } })).statusCode).toBe(409);
+
+    // Creating a proposal without the creator in participants also leaves buyerId null.
+    const withoutCreator = await app.inject({
+      method: 'POST',
+      url: `/api/groups/${groupId}/proposals`,
+      headers,
+      payload: {
+        item: 'Solo item', budgetCents: 1000, requirements: '', productUrl: null,
+        totalCents: 1000, participantIds: [member.id], allocation: { mode: 'equal' },
+      },
+    });
+    expect(withoutCreator.statusCode).toBe(201);
+    expect((await app.inject({ method: 'GET', url: `/api/proposals/${withoutCreator.json().id}`, headers })).json().versions[0].buyerId).toBeNull();
   });
 });

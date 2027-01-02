@@ -236,7 +236,7 @@ export function GroupSettingsPanel({
           )}
           <button
             type="button"
-            className="text-button group-danger-trigger"
+            className="danger-ghost-button"
             disabled={busy}
             onClick={() => void loadDeletionStatus()}
           >
@@ -248,7 +248,7 @@ export function GroupSettingsPanel({
       {step === 'loading' && (
         <div className="group-settings-box" role="status">
           <p className="prompt-muted">Checking group records and deletion eligibility…</p>
-          <button type="button" className="text-button" onClick={resetFlow}>Cancel</button>
+          <button type="button" className="ghost-button" onClick={resetFlow}>Cancel</button>
         </div>
       )}
 
@@ -320,7 +320,7 @@ export function GroupSettingsPanel({
                     Archive instead
                   </button>
                 )}
-                <button type="button" className="text-button" disabled={busy} onClick={resetFlow}>Cancel</button>
+                <button type="button" className="ghost-button" disabled={busy} onClick={resetFlow}>Cancel</button>
               </div>
             </>
           ) : (

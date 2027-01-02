@@ -117,12 +117,13 @@ test('group net balances show bilateral rent/internet offset suggestion, isolate
       data: { expectedVersion: 3, splitKey, acceptPayerRole: false },
     })).status()).toBe(200);
 
-    // Open Groups view as Alice on mobile 390x844
+    // Open Groups view -> Balances tab as Alice on mobile 390x844
     await alice.page.goto('/groups');
+    await alice.page.getByRole('tab', { name: 'Balances' }).click();
     const panel = alice.page.getByRole('region', { name: 'Net balances' });
     await expect(panel).toBeVisible();
-    await expect(panel).toContainText('User-reported, not bank-verified');
-    await expect(panel).toContainText('Agreed offset mutations are deferred; settle individual items manually.');
+    await expect(alice.page.getByRole('note').filter({ hasText: 'not bank-verified' }).first()).toBeVisible();
+    await expect(panel).toContainText('settle individual items manually.');
     await expect(panel).toContainText('Suggestion only');
     await expect(panel).toContainText('$500.00');
     await expect(panel).toContainText('$40.00');
@@ -137,9 +138,9 @@ test('group net balances show bilateral rent/internet offset suggestion, isolate
     const reportedOverflow = await alice.page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
     expect(reportedOverflow, 'mobile reported net balances view must not overflow horizontally').toBe(false);
 
-    // Switch to Sandbox (simulated) mode and confirm complete isolation
-    await panel.getByRole('button', { name: 'Sandbox (simulated)' }).click();
-    await expect(panel).toContainText('Simulated sandbox');
+    // Switch to Sandbox mode and confirm complete isolation
+    await panel.getByRole('button', { name: 'Sandbox', exact: true }).click();
+    await expect(panel).toContainText('Simulated');
     await expect(panel).toContainText('No open simulated sandbox balances in this group yet.');
     await expect(panel).not.toContainText('$460.00');
 

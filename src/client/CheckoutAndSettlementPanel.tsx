@@ -15,6 +15,7 @@ import { createLatestOnly } from './latest.js';
 import { PaymentLinksPanel } from './PaymentLinksPanel.js';
 import { PurchaseSummary, purchaseContributionLabel } from './PurchaseSummary.js';
 import { useRevalidate } from './revalidate.js';
+import { UnverifiedBadge } from './UnverifiedBadge.js';
 import './checkoutPanel.css';
 
 export function checkoutModeLabel(mode: 'sandbox' | 'pilot' | null, sandboxEnabled = true): string {
@@ -127,8 +128,20 @@ export function CheckoutAndSettlementPanel({
   const [reportNote, setReportNote] = useState('');
   const [refundReqAmount, setRefundReqAmount] = useState('');
   const [refundReqNote, setRefundReqNote] = useState('');
+  const [receiptCopied, setReceiptCopied] = useState(false);
+  const receiptCopyTimer = useRef<number | null>(null);
   const [buyerDrafts, setBuyerDrafts] = useState<Record<string, { amount: string; note: string; method: ReimbursementMethod; reference: string }>>({});
   const latest = useRef(createLatestOnly());
+
+  useEffect(() => {
+    setReceiptCopied(false);
+    return () => {
+      if (receiptCopyTimer.current !== null) {
+        window.clearTimeout(receiptCopyTimer.current);
+        receiptCopyTimer.current = null;
+      }
+    };
+  }, [proposalId, proposalVersion]);
   const scope = [proposalId, proposalVersion, proposalStatus, visible].join(':');
   const bookingPriceScope = `${scope}:${priceChangedCents}`;
   const bookingTotalConfirmed = confirmedBookingPrice === bookingPriceScope;
@@ -509,14 +522,10 @@ export function CheckoutAndSettlementPanel({
 
         {checkout && (
           <>
-            <dl className="cp-meta-grid">
+            <dl className="cp-meta-grid cp-meta-grid-2">
               <div className="cp-meta-item">
                 <dt>Mode</dt>
                 <dd>{checkoutModeLabel(displayMode, sandboxEnabled)}</dd>
-              </div>
-              <div className="cp-meta-item">
-                <dt>Approved total</dt>
-                <dd>{checkout.approvedTotalCents === null ? 'Unknown' : `$${formatDollars(checkout.approvedTotalCents)}`}</dd>
               </div>
               <div className="cp-meta-item">
                 <dt>Verified funds</dt>
@@ -617,14 +626,52 @@ export function CheckoutAndSettlementPanel({
               editable={isBuyer && checkout.mode === 'pilot'}
               onEvidenceChange={loadAll}
             />}
-            {checkout.purchaseRecord && <p className="prompt-muted">Receipt ref {checkout.purchaseRecord.receiptReference}</p>}
+            {checkout.purchaseRecord && (
+              <div className="cp-receipt-ref">
+                <span className="cp-receipt-ref-label">Receipt reference</span>
+                <code className="cp-receipt-ref-value">{checkout.purchaseRecord.receiptReference}</code>
+                <button
+                  type="button"
+                  className="ghost-button cp-copy-btn"
+                  onClick={() => {
+                    const ref = checkout.purchaseRecord?.receiptReference;
+                    if (!ref) return;
+                    if (!navigator.clipboard?.writeText) {
+                      setError('Copy is unavailable in this browser. Select the receipt reference text to copy.');
+                      return;
+                    }
+                    void navigator.clipboard.writeText(ref).then(() => {
+                      setReceiptCopied(true);
+                      if (receiptCopyTimer.current !== null) window.clearTimeout(receiptCopyTimer.current);
+                      receiptCopyTimer.current = window.setTimeout(() => {
+                        setReceiptCopied(false);
+                        receiptCopyTimer.current = null;
+                      }, 1800);
+                    }).catch(() => {
+                      setError('Could not copy receipt reference. Select the text to copy.');
+                    });
+                  }}
+                >
+                  {receiptCopied ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            )}
           </>
         )}
 
         {settlement && (settlement.status === 'PURCHASE_RECORDED' || settlement.status === 'PURCHASE_REPORTED' || settlement.status === 'SETTLED' || settlement.status === 'EXTERNAL_SETTLEMENT_REPORTED') && (
           <div className="cp-form">
             <div className="cp-header">
-              <p className="prompt-label">Settlement ({settlement.mode === 'sandbox' ? 'Simulated' : 'External — NOT bank-verified'})</p>
+              <div className="stats-block-header">
+                <p className="prompt-label">Settlement</p>
+                <UnverifiedBadge
+                  label={settlement.mode === 'sandbox' ? 'Simulated' : 'External'}
+                  note={settlement.mode === 'sandbox'
+                    ? 'Simulated sandbox settlement — no real funds moved.'
+                    : 'Self-reported external reimbursements. Not bank-verified.'}
+                  variant={settlement.mode === 'sandbox' ? 'sandbox' : 'neutral'}
+                />
+              </div>
               {settlement.mode === 'pilot' && settlement.confirmationLabel && (
                 <span className="cp-status-pill">{settlement.confirmationLabel}</span>
               )}
@@ -645,7 +692,11 @@ export function CheckoutAndSettlementPanel({
               </div>
             )}
 
-            <dl className="cp-meta-grid">
+            <dl className={`cp-meta-grid ${settlement.mode === 'sandbox'
+              ? 'cp-meta-grid-2'
+              : (settlement.totals && (settlement.totals.refundedCents > 0 || settlement.totals.overpaidCents > 0))
+                ? 'cp-meta-grid-3'
+                : 'cp-meta-grid-4'}`}>
               <div className="cp-meta-item">
                 <dt>Non-buyer total</dt>
                 <dd>${formatDollars(settlement.nonBuyerRequiredCents)}</dd>

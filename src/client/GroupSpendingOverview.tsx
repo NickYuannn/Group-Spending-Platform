@@ -4,6 +4,7 @@ import type { PersonalStatsPeriod } from '../shared/personalStats.js';
 import { createLatestOnly } from './latest.js';
 import { formatDollars } from './OfferSummary.js';
 import { useRevalidate } from './revalidate.js';
+import { UnverifiedBadge } from './UnverifiedBadge.js';
 
 const usd = (cents: number) => '$' + formatDollars(Math.max(0, cents));
 
@@ -66,13 +67,15 @@ export function GroupSpendingOverview({
   return (
     <section className="group-spending-panel net-balances-panel space-y-4" aria-labelledby="group-spending-heading">
       <div className="net-balances-header">
-        <div className="min-w-0">
+        <div className="stats-block-header min-w-0">
           <h3 id="group-spending-heading" className="prompt-label">Spending overview</h3>
-          <p className="prompt-muted net-balances-caption">
-            {sandbox
+          <UnverifiedBadge
+            label={sandbox ? 'Simulated' : 'Unverified'}
+            note={sandbox
               ? 'Simulated sandbox — no real funds or purchases.'
               : 'Actual recorded spending, user-reported and not bank-verified. Planned costs are shown separately.'}
-          </p>
+            variant={sandbox ? 'sandbox' : 'neutral'}
+          />
         </div>
         <div className="net-balances-controls">
           {sandboxEnabled && <div className="discovery-mode-switch stats-mode-switch" role="group" aria-label="Spending mode">
@@ -103,7 +106,7 @@ export function GroupSpendingOverview({
       {visible && (
         <div className="space-y-4">
           <dl className="stats-metric-grid">
-            <div className="stats-metric stats-metric-primary">
+            <div className="stats-metric">
               <dt>Total spent</dt>
               <dd>{usd(visible.totalSpentCents)}</dd>
             </div>

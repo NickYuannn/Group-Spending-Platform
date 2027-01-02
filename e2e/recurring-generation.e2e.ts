@@ -118,8 +118,9 @@ test('generates fixed and variable recurring expenses on schedule, records varia
       await pool.end();
     }
 
-    // Owner opens the Recurring costs section -> on-demand catch-up generates both instances
+    // Owner opens the Recurring tab -> on-demand catch-up generates both instances
     await ownerPage.goto('/groups');
+    await ownerPage.getByRole('tab', { name: 'Recurring' }).click();
     await expect(ownerPage.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
     await expect(ownerPage.getByRole('heading', { name: `Fiber Internet · ${currentPeriod}` })).toBeVisible();
     await expect(ownerPage.getByRole('heading', { name: `Electric Bill · ${currentPeriod}` })).toBeVisible();
@@ -136,8 +137,9 @@ test('generates fixed and variable recurring expenses on schedule, records varia
     await expect(ownerPage.getByText('Reference: ELEC-01')).toBeVisible();
     await expect(ownerPage.getByText('Total $60.00')).toBeVisible();
 
-    // Member opens the Recurring costs section and reports $30.00 reimbursement on Electric Bill
+    // Member opens the Recurring tab and reports $30.00 reimbursement on Electric Bill
     await memberPage.goto('/groups');
+    await memberPage.getByRole('tab', { name: 'Recurring' }).click();
     await expect(memberPage.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
     const elecSection = memberPage.getByRole('region', { name: `Electric Bill ${currentPeriod}` });
     await expect(elecSection).toBeVisible();

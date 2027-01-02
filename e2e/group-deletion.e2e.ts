@@ -35,6 +35,7 @@ test('two-layer deletion for empty group, archive/restore for used group, and ow
     await expect(owner.getByRole('heading', { name: 'Temp Empty Group' })).toBeVisible();
 
     // Layer 1: inspect eligibility and cancel without deleting
+    await owner.getByRole('tab', { name: 'Settings' }).click();
     await owner.getByRole('button', { name: 'Delete group' }).click();
     const layer1 = owner.getByRole('region', { name: 'Group deletion eligibility' });
     await expect(layer1).toBeVisible();
@@ -78,7 +79,8 @@ test('two-layer deletion for empty group, archive/restore for used group, and ow
     await member.goto(inviteLink);
     await member.getByRole('button', { name: 'Accept invitation' }).click();
     await expect(member.getByRole('heading', { name: 'Shared Apartment' })).toBeVisible();
-    // Owner-only Group settings must be completely absent for non-owners
+    // Owner-only Group settings tab must be completely absent for non-owners
+    await expect(member.getByRole('tab', { name: 'Settings' })).toHaveCount(0);
     await expect(member.getByRole('heading', { name: 'Group settings' })).toHaveCount(0);
     await expect(member.getByRole('button', { name: 'Delete group' })).toHaveCount(0);
     await expect(member.getByRole('button', { name: 'Archive group' })).toHaveCount(0);
@@ -96,6 +98,7 @@ test('two-layer deletion for empty group, archive/restore for used group, and ow
 
     // Layer 1 shows only archiving is available (no permanent delete button)
     await owner.getByRole('button', { name: 'Proposals', exact: true }).click();
+    await owner.getByRole('tab', { name: 'Settings' }).click();
     await owner.getByRole('button', { name: 'Delete group' }).click();
     const protectedReview = owner.getByRole('region', { name: 'Group deletion eligibility' });
     await expect(protectedReview.getByText(/Only archiving is available/)).toBeVisible();
@@ -127,6 +130,7 @@ test('two-layer deletion for empty group, archive/restore for used group, and ow
     await expect(member.getByRole('heading', { name: 'Group settings' })).toHaveCount(0);
 
     // Owner restores the group
+    await owner.getByRole('tab', { name: 'Settings' }).click();
     await owner.getByRole('button', { name: 'Restore group' }).click();
     await expect(owner.getByText('Restored "Shared Apartment".')).toBeVisible();
     await expect(owner.locator('.group-archived-banner')).toHaveCount(0);

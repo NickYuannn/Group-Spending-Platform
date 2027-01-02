@@ -59,7 +59,8 @@ test('draft deletion, submitted proposal cancellation with reason, and archive/r
     await expect(owner.getByRole('heading', { name: 'Accidental Draft' })).toBeVisible();
     await assertNoHorizontalOverflow(owner);
 
-    await owner.getByRole('button', { name: 'Delete draft' }).click();
+    await owner.getByRole('button', { name: 'More proposal actions' }).click();
+    await owner.getByRole('menuitem', { name: 'Delete draft' }).click();
     const deleteRegion = owner.getByRole('region', { name: 'Confirm draft deletion' });
     await expect(deleteRegion).toBeVisible();
     await deleteRegion.getByRole('button', { name: 'Confirm delete draft' }).click();
@@ -81,7 +82,8 @@ test('draft deletion, submitted proposal cancellation with reason, and archive/r
     await owner.getByRole('button', { name: 'Submit', exact: true }).click();
     await expect(owner.locator('.proposal-overview [data-proposal-status]')).toHaveText('Negotiating');
 
-    await owner.getByRole('button', { name: 'Cancel proposal' }).click();
+    await owner.getByRole('button', { name: 'More proposal actions' }).click();
+    await owner.getByRole('menuitem', { name: 'Cancel proposal' }).click();
     const cancelForm = owner.getByRole('form', { name: 'Confirm proposal cancellation' });
     await expect(cancelForm).toBeVisible();
     await assertNoHorizontalOverflow(owner);
@@ -91,9 +93,12 @@ test('draft deletion, submitted proposal cancellation with reason, and archive/r
     await expect(owner.locator('.proposal-overview [data-proposal-status]')).toHaveText('Canceled');
     await expect(owner.getByText('Cancellation reason: Picked up in store')).toBeVisible();
 
-    // 3) Archive the cancelled proposal, verify filter behavior, then restore it
-    await owner.getByRole('button', { name: 'Archive proposal' }).click();
-    await expect(owner.getByRole('button', { name: 'Restore proposal' })).toBeVisible();
+    // 3) Archive the cancelled proposal via overflow menu, verify filter behavior, then restore it
+    await owner.getByRole('button', { name: 'More proposal actions' }).click();
+    await owner.getByRole('menuitem', { name: 'Archive proposal' }).click();
+    await owner.getByRole('button', { name: 'More proposal actions' }).click();
+    await expect(owner.getByRole('menuitem', { name: 'Restore proposal' })).toBeVisible();
+    await owner.keyboard.press('Escape');
 
     await owner.getByRole('button', { name: 'Proposals' }).click();
     await assertNoHorizontalOverflow(owner);
@@ -105,8 +110,11 @@ test('draft deletion, submitted proposal cancellation with reason, and archive/r
 
     // Open from Archived filter and restore
     await owner.locator('.proposal-card-open').first().click();
-    await owner.getByRole('button', { name: 'Restore proposal' }).click();
-    await expect(owner.getByRole('button', { name: 'Archive proposal' })).toBeVisible();
+    await owner.getByRole('button', { name: 'More proposal actions' }).click();
+    await owner.getByRole('menuitem', { name: 'Restore proposal' }).click();
+    await owner.getByRole('button', { name: 'More proposal actions' }).click();
+    await expect(owner.getByRole('menuitem', { name: 'Archive proposal' })).toBeVisible();
+    await owner.keyboard.press('Escape');
 
     await owner.getByRole('button', { name: 'Proposals' }).click();
     await owner.locator('[data-filter-id="all"]').click();

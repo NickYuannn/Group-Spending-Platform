@@ -134,12 +134,14 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
     const restoredProposal = alice.getByRole('region', { name: 'Discover proposal' });
     await expect(restoredProposal.getByText('Kitchen67', { exact: true })).toBeVisible();
     await expect(restoredProposal.getByRole('heading', { name: 'Manual Compact Microwave', exact: true })).toBeVisible();
+    await alice.getByRole('tab', { name: 'Details & manage' }).click();
     await alice.getByText('Offer details').first().click();
     await expect(alice.getByText(/User-entered estimate · Unverified/)).toBeVisible();
     const overflow = await alice.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
     expect(overflow, 'mobile layout should not overflow horizontally').toBe(false);
 
     // Revise with a manual offer that has unknown tax -> version history preserves both versions
+    await alice.getByRole('tab', { name: 'Overview' }).click();
     await alice.getByRole('button', { name: 'Revise proposal' }).click();
     await alice.getByRole('button', { name: 'Edit as manual estimate' }).click();
     await alice.getByLabel('Title', { exact: true }).fill('Revised Manual Microwave');
@@ -153,6 +155,7 @@ test('user discovers or enters an offer, sends it to a group, previews/accepts i
     await alice.getByLabel(/^Buyer/).selectOption({ label: 'Alice' });
     await alice.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(alice.locator('.proposal-overview').getByRole('heading', { name: /Microwave/ })).toBeVisible();
+    await alice.getByRole('tab', { name: 'Details & manage' }).click();
     await expect(alice.getByText(/Tax: Unknown/)).toBeVisible();
     await alice.getByText('Offer details').first().click();
     await expect(alice.getByText(/User-entered estimate · Unverified/)).toBeVisible();

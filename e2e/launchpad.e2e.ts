@@ -168,7 +168,7 @@ test('Discover suggests local product details and saves drafts with optional lin
   await focused.getByRole('button', { name: 'Back to Discover' }).click();
   await expect(page.getByRole('heading', { name: 'Plan a purchase' })).toBeFocused();
   await page.getByRole('button', { name: 'View all', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
+  await expect(page.getByRole('tablist', { name: 'Group sections' })).toBeVisible();
   await discover.click();
   const linkedRow = page.getByRole('button', { name: /Linked draft/ });
   const noLinkRow = page.getByRole('button', { name: /No-link draft/ });
@@ -184,14 +184,14 @@ test('Discover suggests local product details and saves drafts with optional lin
   await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeHidden();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   await focused.getByRole('button', { name: 'Open group' }).click();
-  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
+  await expect(page.getByRole('tablist', { name: 'Group sections' })).toBeVisible();
   const groupProposal = page.getByRole('button', { name: 'Linked draft', exact: true });
   await groupProposal.click();
   await expect(page.getByRole('heading', { name: 'Linked draft', exact: true })).toBeFocused();
-  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeHidden();
+  await expect(page.getByRole('tablist', { name: 'Group sections' })).toBeHidden();
   await discover.click();
   await page.getByRole('button', { name: 'View all', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
+  await expect(page.getByRole('tablist', { name: 'Group sections' })).toBeVisible();
   await expect(groupProposal).toBeVisible();
 
   const proposalPath = `/api/proposals/${linkedDraft.id}`;
@@ -206,12 +206,12 @@ test('Discover suggests local product details and saves drafts with optional lin
   await openingProposal;
   await discover.click();
   await page.getByRole('button', { name: 'View all', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
+  await expect(page.getByRole('tablist', { name: 'Group sections' })).toBeVisible();
   const loadedProposal = page.waitForResponse(response => isProposalPath(new URL(response.url())));
   pendingDetail.resolve();
   await loadedProposal;
   await expect(groupProposal).toBeEnabled();
-  await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
+  await expect(page.getByRole('tablist', { name: 'Group sections' })).toBeVisible();
 
   const groupResponse = page.waitForResponse(response => response.request().method() === 'POST' && /\/api\/groups$/.test(response.url()));
   await page.getByRole('button', { name: 'New group', exact: true }).click();
@@ -224,6 +224,7 @@ test('Discover suggests local product details and saves drafts with optional lin
   await expect(focused.getByRole('heading', { name: 'No-link draft', exact: true })).toBeHidden();
 
   await focused.getByRole('button', { name: 'Open group' }).click();
+  await page.getByRole('tab', { name: 'Settings' }).click();
   await page.getByRole('button', { name: 'Archive group', exact: true }).click();
   await page.getByRole('button', { name: 'Confirm archive', exact: true }).click();
   await expect(page.locator('.group-archived-banner')).toBeVisible();
@@ -428,6 +429,7 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'My kettle', exact: true })).toBeVisible();
   await expect(page.getByText('Your share', { exact: true }).locator('..')).toContainText('$45.01');
+  await page.getByRole('tab', { name: 'Details & manage' }).click();
   await page.getByRole('button', { name: 'Offer details' }).click();
   await expect(page.getByRole('region', { name: 'Offer details' })).toContainText('Link import');
 

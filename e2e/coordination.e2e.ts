@@ -142,7 +142,7 @@ test('four group members join, approve, and report a pilot purchase and reimburs
     await alice.getByLabel('Carol share ($)').fill('30.00');
     await alice.getByLabel('Dana share ($)').fill('25.00');
     await alice.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(alice.getByText('Buyer: Alice')).toBeVisible();
+    await expect(alice.locator('.proposal-overview .proposal-card-meta')).toContainText('BuyerAlice');
     for (const page of [alice, bob, carol, dana]) {
       if (page === bob) {
         await page.evaluate(() => window.dispatchEvent(new Event('focus')));
@@ -150,7 +150,7 @@ test('four group members join, approve, and report a pilot purchase and reimburs
         await expect(page.getByLabel('Item', { exact: true })).toHaveValue('My unsaved edit');
         await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
         await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-        await expect(page.getByText('Buyer: Alice')).toBeVisible();
+        await expect(page.locator('.proposal-overview .proposal-card-meta')).toContainText('BuyerAlice');
       }
       if (page === carol || page === dana) await openPurchase(page);
       await page.getByRole('button', { name: 'Approve this version and buyer' }).click();

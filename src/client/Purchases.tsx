@@ -17,6 +17,7 @@ import { SplitChart, type SplitDatum } from './SplitChart.js';
 import { ProductPageLink } from './ProductPageLink.js';
 import { GuestInvitesPanel } from './GuestInvitesPanel.js';
 import { ReceiptExpensesPanel } from './ReceiptExpensesPanel.js';
+import { UnverifiedBadge } from './UnverifiedBadge.js';
 
 export {
   allocateByBasisPoints,
@@ -135,6 +136,11 @@ export function Purchases({
   const [formKey, setFormKey] = useState('new');
   const [groupGuestState, setGroupGuestState] = useState<{ groupId: string; guests: Array<{ id: string; displayName: string }> } | null>(null);
   const [showHistory, setShowHistory] = useState(false);
+  const [detailTab, setDetailTab] = useState<'overview' | 'manage'>('overview');
+  const [overflowOpen, setOverflowOpen] = useState(false);
+  const overflowRef = useRef<HTMLDivElement>(null);
+  const overflowTriggerRef = useRef<HTMLButtonElement>(null);
+  const overflowMenuRef = useRef<HTMLDivElement>(null);
   const [confirmAction, setConfirmAction] = useState<'delete' | 'cancel' | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const indexRef = useRef<HTMLDivElement>(null);
@@ -152,6 +158,8 @@ export function Purchases({
     setDetail(null);
     setConfirmAction(null);
     setCancelReason('');
+    setOverflowOpen(false);
+    setDetailTab('overview');
     setError('');
   }
 
@@ -359,11 +367,36 @@ export function Purchases({
     if (!detail || !version) return;
     await action(async () => { await request(`/api/proposals/${detail.proposal.id}/${path}`, json('POST', { expectedVersion: version.version, ...body })); await refresh(detail.proposal.id); });
   }
+  useEffect(() => {
+    if (!overflowOpen) return;
+    overflowMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+    function handlePointer(event: PointerEvent) {
+      if (overflowRef.current && !overflowRef.current.contains(event.target as Node)) {
+        setOverflowOpen(false);
+      }
+    }
+    function handleKey(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setOverflowOpen(false);
+        overflowTriggerRef.current?.focus();
+      }
+    }
+    document.addEventListener('pointerdown', handlePointer);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointer);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [overflowOpen]);
+
   async function openPurchase(id: string) {
     setCreating(false);
     setEditBase(null);
     setStagedOffer(null);
     setShowHistory(false);
+    setDetailTab('overview');
+    setOverflowOpen(false);
     setConfirmAction(null);
     setCancelReason('');
     selection.current = id;
@@ -572,13 +605,117 @@ export function Purchases({
       />
     </div>}
 
-    {detail && version && !formVisible && (
+    {detail && version && !formVisible && (() => {
+      const canManageLifecycle = detail.proposal.groupOwnerId === userId || detail.proposal.createdBy === userId;
+      const canDeleteDraft = canManageLifecycle && detail.proposal.status === 'DRAFT';
+      const canCancelProposal = canManageLifecycle && ['NEGOTIATING', 'APPROVED'].includes(detail.proposal.status) && !detail.proposal.fundingVersionId;
+      const canArchiveProposal = canManageLifecycle && ['SETTLED', 'CANCELLED', 'EXPIRED', 'REFUNDED', 'PURCHASE_RECORDED', 'PURCHASE_REPORTED', 'EXTERNAL_SETTLEMENT_REPORTED'].includes(detail.proposal.status);
+      const hasOverflowActions = canDeleteDraft || canCancelProposal || canArchiveProposal;
+      const hasDetailsOrManage = Boolean(
+        version.offer
+        || isDemoMerchantUrl(version.productUrl)
+        || (version.participantIds.includes(userId) && detail.proposal.status !== 'DRAFT')
+        || canManageLifecycle
+        || detail.versions.length > 1,
+      );
+      return (
       <div className="split-view space-y-4">
         <header className="proposal-overview space-y-3">
-          <div className="proposal-card-badges proposal-status-eyebrow">
-            <ProposalStatus status={detail.proposal.status} />
-            {detail.proposal.archivedAt && <span className="pill pill-draft">Archived</span>}
-            {isSimulated && <span className="sandbox-badge">Simulation</span>}
+          <div className="proposal-overview-topbar">
+            <div className="proposal-card-badges proposal-status-eyebrow">
+              <ProposalStatus status={detail.proposal.status} />
+              {detail.proposal.archivedAt && <span className="pill pill-draft">Archived</span>}
+              {isSimulated
+                ? <span className="sandbox-badge">Simulation</span>
+                : <UnverifiedBadge note="Prices, purchase reports, and reimbursements are user-reported and not bank-verified." />}
+            </div>
+            {hasOverflowActions && (
+              <div className="proposal-overflow" ref={overflowRef}>
+                <button
+                  ref={overflowTriggerRef}
+                  type="button"
+                  className="ghost-button proposal-overflow-trigger"
+                  aria-haspopup="menu"
+                  aria-expanded={overflowOpen}
+                  aria-label="More proposal actions"
+                  onClick={() => setOverflowOpen(open => !open)}
+                >
+                  <span aria-hidden="true">⋯</span>
+                </button>
+                {overflowOpen && (
+                  <div
+                    ref={overflowMenuRef}
+                    className="proposal-overflow-menu"
+                    role="menu"
+                    aria-label="Proposal actions"
+                    onKeyDown={event => {
+                      const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'));
+                      if (!items.length) return;
+                      const current = items.indexOf(document.activeElement as HTMLButtonElement);
+                      if (event.key === 'ArrowDown') {
+                        event.preventDefault();
+                        items[(current + 1) % items.length].focus();
+                      } else if (event.key === 'ArrowUp') {
+                        event.preventDefault();
+                        items[(current - 1 + items.length) % items.length].focus();
+                      } else if (event.key === 'Home') {
+                        event.preventDefault();
+                        items[0].focus();
+                      } else if (event.key === 'End') {
+                        event.preventDefault();
+                        items[items.length - 1].focus();
+                      }
+                    }}
+                  >
+                    {canArchiveProposal && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="proposal-overflow-item"
+                        disabled={busy}
+                        onClick={() => {
+                          setOverflowOpen(false);
+                          overflowTriggerRef.current?.focus();
+                          void toggleArchiveProposal(!detail.proposal.archivedAt);
+                        }}
+                      >
+                        {detail.proposal.archivedAt ? 'Restore proposal' : 'Archive proposal'}
+                      </button>
+                    )}
+                    {canCancelProposal && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="proposal-overflow-item is-danger"
+                        disabled={busy}
+                        onClick={() => {
+                          setOverflowOpen(false);
+                          setDetailTab('overview');
+                          setConfirmAction('cancel');
+                        }}
+                      >
+                        Cancel proposal
+                      </button>
+                    )}
+                    {canDeleteDraft && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="proposal-overflow-item is-danger"
+                        disabled={busy}
+                        onClick={() => {
+                          setOverflowOpen(false);
+                          setDetailTab('overview');
+                          setConfirmAction('delete');
+                        }}
+                      >
+                        Delete draft
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
           <div className="proposal-product-heading">
             <ProposalHeading ref={viewHeading} tabIndex={-1} className="split-title">{version.item}</ProposalHeading>
@@ -587,15 +724,115 @@ export function Purchases({
           <dl className="proposal-card-meta">
             <div><dt>Total</dt><dd>{version.totalCents === null ? 'Pending' : '$' + dollars(version.totalCents)}</dd></div>
             {currentShare != null && <div><dt>Your share</dt><dd>{'$' + dollars(currentShare)}</dd></div>}
+            <div><dt>Budget</dt><dd>{'$' + dollars(version.budgetCents)}</dd></div>
+            <div><dt>Buyer</dt><dd>{members.find(m => m.id === version.buyerId)?.name ?? 'Not selected'}</dd></div>
           </dl>
-          <p className="split-stats">{'Budget: $' + dollars(version.budgetCents)}</p>
           {version.requirements && <p className="split-requirements">{version.requirements}</p>}
-          <p className="split-buyer">Buyer: {members.find(m => m.id === version.buyerId)?.name ?? 'Not selected'}</p>
           {detail.proposal.status === 'CANCELLED' && detail.proposal.cancellationReason && (
             <p className="prompt-muted">Cancellation reason: {detail.proposal.cancellationReason}</p>
           )}
         </header>
 
+        {canDeleteDraft && confirmAction === 'delete' && (
+          <div className="proposal-section proposal-confirm-panel space-y-2" role="region" aria-label="Confirm draft deletion">
+            <p className="prompt-muted">
+              Permanently delete this draft? All draft versions, guest invitations, and preview links will be removed. This cannot be undone.
+            </p>
+            <div className="row-actions">
+              <button type="button" className="danger-button" disabled={busy} onClick={() => void deleteDraft()}>
+                Confirm delete draft
+              </button>
+              <button type="button" className="ghost-button" disabled={busy} onClick={() => setConfirmAction(null)}>
+                Keep draft
+              </button>
+            </div>
+          </div>
+        )}
+
+        {canCancelProposal && confirmAction === 'cancel' && (
+          <form
+            className="proposal-section proposal-confirm-panel space-y-3"
+            aria-label="Confirm proposal cancellation"
+            onSubmit={event => { event.preventDefault(); void cancelProposal(); }}
+          >
+            <p className="prompt-muted">
+              Cancel this proposal? Pending join requests and unused guest invitations will be closed, while existing history remains preserved.
+            </p>
+            <label className="block space-y-1">
+              <span className="prompt-label">Cancellation reason (optional)</span>
+              <input
+                name="cancellationReason"
+                maxLength={500}
+                value={cancelReason}
+                onChange={event => setCancelReason(event.target.value)}
+                placeholder="Why is this proposal being cancelled?"
+              />
+            </label>
+            <div className="row-actions">
+              <button type="submit" className="danger-button" disabled={busy}>
+                Confirm cancel proposal
+              </button>
+              <button type="button" className="ghost-button" disabled={busy} onClick={() => { setConfirmAction(null); setCancelReason(''); }}>
+                Keep proposal
+              </button>
+            </div>
+          </form>
+        )}
+
+        {hasDetailsOrManage && (
+          <div
+            className="group-tabs proposal-detail-tabs"
+            role="tablist"
+            aria-label="Proposal sections"
+            onKeyDown={event => {
+              const order: ('overview' | 'manage')[] = ['overview', 'manage'];
+              const current = order.indexOf(detailTab);
+              let nextIndex = -1;
+              if (event.key === 'ArrowRight') nextIndex = (current + 1) % order.length;
+              else if (event.key === 'ArrowLeft') nextIndex = (current - 1 + order.length) % order.length;
+              else if (event.key === 'Home') nextIndex = 0;
+              else if (event.key === 'End') nextIndex = order.length - 1;
+              if (nextIndex < 0) return;
+              event.preventDefault();
+              const next = order[nextIndex];
+              setDetailTab(next);
+              document.getElementById(`proposal-tab-${next}`)?.focus();
+            }}
+          >
+            <button
+              id="proposal-tab-overview"
+              type="button"
+              role="tab"
+              tabIndex={detailTab === 'overview' ? 0 : -1}
+              aria-selected={detailTab === 'overview'}
+              aria-controls="proposal-panel-overview"
+              className={`group-tab${detailTab === 'overview' ? ' is-active' : ''}`}
+              onClick={() => setDetailTab('overview')}
+            >
+              Overview
+            </button>
+            <button
+              id="proposal-tab-manage"
+              type="button"
+              role="tab"
+              tabIndex={detailTab === 'manage' ? 0 : -1}
+              aria-selected={detailTab === 'manage'}
+              aria-controls="proposal-panel-manage"
+              className={`group-tab${detailTab === 'manage' ? ' is-active' : ''}`}
+              onClick={() => setDetailTab('manage')}
+            >
+              Details &amp; manage
+            </button>
+          </div>
+        )}
+
+        <div
+          id="proposal-panel-overview"
+          role={hasDetailsOrManage ? 'tabpanel' : undefined}
+          aria-labelledby={hasDetailsOrManage ? 'proposal-tab-overview' : undefined}
+          hidden={hasDetailsOrManage && detailTab !== 'overview'}
+          className="space-y-4"
+        >
         {!proposalLocked && !detail.alreadyLinkedAsGuest && ['NEGOTIATING', 'APPROVED'].includes(detail.proposal.status) && (
           <ProposalJoinControls
             key={detail.proposal.id + ':' + version.version}
@@ -739,18 +976,6 @@ export function Purchases({
           {!version.buyerId && detail.proposal.status !== 'DRAFT' && <p className="prompt-muted">Revise this proposal to select a buyer before approving.</p>}
         </div>
 
-        {(version.offer || isDemoMerchantUrl(version.productUrl)) && (
-          <div className="proposal-section space-y-3">
-            <p className="prompt-label">Product</p>
-            {version.offer ? <OfferSummary offer={version.offer} /> : <p className="offer-provenance">Simulated offer</p>}
-          </div>
-        )}
-
-        {version.participantIds.includes(userId) && detail.proposal.status !== 'DRAFT' && <PurchaseActivity
-          key={`activity-${detail.proposal.id}-${version.version}`}
-          url={`/api/proposals/${detail.proposal.id}/purchase-activity`}
-        />}
-
         <CheckoutAndSettlementPanel
           key={`checkout-${detail.proposal.id}-${version.version}`}
           proposalId={detail.proposal.id}
@@ -775,14 +1000,6 @@ export function Purchases({
           hasFundingHistory={Boolean(detail.proposal.fundingVersionId)}
           onStatusChange={() => refresh(detail.proposal.id)}
         />
-
-        {(detail.proposal.groupOwnerId === userId || detail.proposal.createdBy === userId) && (
-          <GuestInvitesPanel
-            key={`guests-${detail.proposal.id}`}
-            proposalId={detail.proposal.id}
-            onProposalUpdated={() => void refresh(detail.proposal.id)}
-          />
-        )}
 
         <div className="proposal-section space-y-4">
           {!proposalLocked && <p className="prompt-label">Your decision</p>}
@@ -832,14 +1049,65 @@ export function Purchases({
               )}
             </>
           )}
+        </div>
+        </div>
+
+        {hasDetailsOrManage && (
+        <div
+          id="proposal-panel-manage"
+          role="tabpanel"
+          aria-labelledby="proposal-tab-manage"
+          hidden={detailTab !== 'manage'}
+          className="space-y-4"
+        >
+          {(version.offer || isDemoMerchantUrl(version.productUrl)) && (
+            <div className="proposal-section space-y-3">
+              <p className="prompt-label">Product</p>
+              {version.offer ? <OfferSummary offer={version.offer} /> : <p className="offer-provenance">Simulated offer</p>}
+            </div>
+          )}
+
+          {version.participantIds.includes(userId) && detail.proposal.status !== 'DRAFT' && <PurchaseActivity
+            key={`activity-${detail.proposal.id}-${version.version}`}
+            url={`/api/proposals/${detail.proposal.id}/purchase-activity`}
+          />}
+
+          {canManageLifecycle && (
+            <GuestInvitesPanel
+              key={`guests-${detail.proposal.id}`}
+              proposalId={detail.proposal.id}
+              onProposalUpdated={() => void refresh(detail.proposal.id)}
+            />
+          )}
 
           {detail.versions.length > 1 && (
-            <div>
-              <button className="proposals-back" type="button" aria-expanded={showHistory} onClick={() => setShowHistory(open => !open)}>
-                {showHistory ? 'Hide version history' : `View version history (${detail.versions.length})`}
+            <div className="proposal-section space-y-3">
+              <button
+                className="version-history-toggle"
+                type="button"
+                aria-expanded={showHistory}
+                onClick={() => setShowHistory(open => !open)}
+              >
+                <span className="version-history-toggle-label">
+                  {showHistory ? 'Hide version history' : `View version history (${detail.versions.length})`}
+                </span>
+                <svg
+                  className={`disclosure-chevron${showHistory ? ' is-open' : ''}`}
+                  viewBox="0 0 20 20"
+                  width="16"
+                  height="16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="m6 8 4 4 4-4" />
+                </svg>
               </button>
               {showHistory && (
-                <ul className="version-history space-y-3 mt-3">
+                <ul className="version-history space-y-3">
                   {detail.versions.slice().reverse().map(entry => (
                     <li key={entry.version} className="version-history-item space-y-2">
                       <p className="font-medium">Version {entry.version} · {entry.item} · Total: {entry.totalCents === null ? 'Unknown' : `$${dollars(entry.totalCents)}`}</p>
@@ -865,96 +1133,11 @@ export function Purchases({
               )}
             </div>
           )}
-
-          {(detail.proposal.groupOwnerId === userId || detail.proposal.createdBy === userId) && (
-            <div className="proposal-lifecycle-controls space-y-3 pt-2">
-              {detail.proposal.status === 'DRAFT' && (
-                confirmAction === 'delete' ? (
-                  <div className="space-y-2" role="region" aria-label="Confirm draft deletion">
-                    <p className="prompt-muted">
-                      Permanently delete this draft? All draft versions, guest invitations, and preview links will be removed. This cannot be undone.
-                    </p>
-                    <div className="row-actions">
-                      <button type="button" className="danger-button" disabled={busy} onClick={() => void deleteDraft()}>
-                        Confirm delete draft
-                      </button>
-                      <button type="button" className="ghost-button" disabled={busy} onClick={() => setConfirmAction(null)}>
-                        Keep draft
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="row-actions">
-                    <button type="button" className="danger-button" disabled={busy} onClick={() => setConfirmAction('delete')}>
-                      Delete draft
-                    </button>
-                  </div>
-                )
-              )}
-
-              {['NEGOTIATING', 'APPROVED'].includes(detail.proposal.status) && !detail.proposal.fundingVersionId && (
-                confirmAction === 'cancel' ? (
-                  <form
-                    className="space-y-3"
-                    aria-label="Confirm proposal cancellation"
-                    onSubmit={event => { event.preventDefault(); void cancelProposal(); }}
-                  >
-                    <p className="prompt-muted">
-                      Cancel this proposal? Pending join requests and unused guest invitations will be closed, while existing history remains preserved.
-                    </p>
-                    <label className="block space-y-1">
-                      <span className="prompt-label">Cancellation reason (optional)</span>
-                      <input
-                        name="cancellationReason"
-                        maxLength={500}
-                        value={cancelReason}
-                        onChange={event => setCancelReason(event.target.value)}
-                        placeholder="Why is this proposal being cancelled?"
-                      />
-                    </label>
-                    <div className="row-actions">
-                      <button type="submit" className="danger-button" disabled={busy}>
-                        Confirm cancel proposal
-                      </button>
-                      <button type="button" className="ghost-button" disabled={busy} onClick={() => { setConfirmAction(null); setCancelReason(''); }}>
-                        Keep proposal
-                      </button>
-                    </div>
-                  </form>
-                ) : (
-                  <div className="row-actions">
-                    <button type="button" className="danger-button" disabled={busy} onClick={() => setConfirmAction('cancel')}>
-                      Cancel proposal
-                    </button>
-                  </div>
-                )
-              )}
-
-              {['SETTLED', 'CANCELLED', 'EXPIRED', 'REFUNDED', 'PURCHASE_RECORDED', 'PURCHASE_REPORTED', 'EXTERNAL_SETTLEMENT_REPORTED'].includes(detail.proposal.status) && (
-                <div className="space-y-2">
-                  <div className="row-actions">
-                    {detail.proposal.archivedAt ? (
-                      <button type="button" className="ghost-button" disabled={busy} onClick={() => void toggleArchiveProposal(false)}>
-                        Restore proposal
-                      </button>
-                    ) : (
-                      <button type="button" className="ghost-button" disabled={busy} onClick={() => void toggleArchiveProposal(true)}>
-                        Archive proposal
-                      </button>
-                    )}
-                  </div>
-                  <p className="prompt-muted">
-                    {detail.proposal.archivedAt
-                      ? 'This proposal is archived. Restore it to show it in the active dashboard again.'
-                      : 'Archiving hides settled or closed proposals from the active list without changing financial history. Outstanding obligations stay visible.'}
-                  </p>
-                </div>
-              )}
-            </div>
-          )}
         </div>
+        )}
       </div>
-    )}
+      );
+    })()}
 
     {loadError && <p role="alert" className="error-text">{loadError} <button type="button" className="ghost-button" onClick={() => void reload()}>Try again</button></p>}
     {error && <p role="alert" className="error-text">{error}</p>}

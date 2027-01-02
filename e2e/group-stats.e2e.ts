@@ -58,41 +58,55 @@ test('shows group spending overview and an interactive member balance on mobile'
       receiptReference: 'REF', merchant: 'Furniture Co', purchasedOn: '2027-03-15',
     } })).status()).toBe(201);
 
-    // Owner opens the group view: spending overview shows total $100 and own share $50.
+    // Owner opens the group view: redundant right sidebar is removed and sections live in tabs.
     await ownerPage.goto('/groups');
+    await expect(ownerPage.getByRole('complementary', { name: 'Group summary' })).toHaveCount(0);
+    const tabs = ownerPage.getByRole('tablist', { name: 'Group sections' });
+    await expect(tabs).toBeVisible();
+
+    await tabs.getByRole('tab', { name: 'Balances' }).click();
     const overview = ownerPage.getByRole('region', { name: 'Spending overview' });
     await expect(overview.getByRole('heading', { name: 'Spending overview', exact: true })).toBeVisible();
+    const spendingBadge = overview.getByRole('button', { name: 'Unverified' });
+    await spendingBadge.click();
+    const spendingTip = overview.getByRole('tooltip');
+    await expect(spendingTip).toBeVisible();
+    const spendingTipBox = await spendingTip.boundingBox();
+    expect(spendingTipBox).not.toBeNull();
+    expect(spendingTipBox!.x, 'tooltip left edge stays on-screen').toBeGreaterThanOrEqual(0);
+    expect(spendingTipBox!.x + spendingTipBox!.width, 'tooltip right edge stays on-screen').toBeLessThanOrEqual(390);
+    await ownerPage.keyboard.press('Escape');
+    await expect(spendingTip).toBeHidden();
     const totalSpent = overview.locator('.stats-metric', { hasText: 'Total spent' });
     await expect(totalSpent.getByText('$100.00')).toBeVisible();
     const ownShare = overview.locator('.stats-metric', { hasText: 'Your share' });
     await expect(ownShare.getByText('$50.00')).toBeVisible();
+    const netPanel = ownerPage.getByRole('region', { name: 'Net balances', exact: true });
+    await expect(netPanel).toBeVisible();
 
-    const dashboardPanels = [
-      overview,
-      ownerPage.getByRole('region', { name: 'Net balances', exact: true }),
-      ownerPage.getByRole('region', { name: 'Recurring costs', exact: true }),
-      ownerPage.getByRole('region', { name: 'Group settings', exact: true }),
-    ];
-    for (const panel of dashboardPanels) await expect(panel).toBeVisible();
-    await ownerPage.getByRole('button', { name: 'Couch', exact: true }).click();
-    await expect(ownerPage.getByRole('heading', { name: 'Couch', exact: true })).toBeFocused();
-    for (const panel of dashboardPanels) await expect(panel).toBeHidden();
-    await ownerPage.getByRole('button', { name: 'Proposals', exact: true }).click();
-    for (const panel of dashboardPanels) await expect(panel).toBeVisible();
-    await expect(ownerPage.getByRole('button', { name: 'Couch', exact: true })).toBeFocused();
-
-    // Sidebar member row shows Rob owes the owner $50 net, with a keyboard-operable detail.
-    // On a 390px viewport the contextual sidebar is collapsed behind a toggle; open it first.
-    const sidebar = ownerPage.getByRole('complementary', { name: 'Group summary' });
-    await sidebar.getByRole('button', { name: /Show Group summary/ }).click();
-    const detailsToggle = sidebar.getByRole('button', { name: /Balance with Roomie Rob/ });
+    // Bilateral member balance drilldown lives in Net balances on the Balances tab and is keyboard-operable.
+    const detailsToggle = netPanel.getByRole('button', { name: /Balance with Roomie Rob/ });
     await detailsToggle.scrollIntoViewIfNeeded();
     await detailsToggle.focus();
     await expect(detailsToggle).toBeFocused();
     await ownerPage.keyboard.press('Enter');
-    const detail = ownerPage.getByRole('group', { name: 'Balance with Roomie Rob' });
+    const detail = netPanel.getByRole('group', { name: 'Balance with Roomie Rob' });
     await expect(detail.getByText('Roomie Rob owes you $50.00 net')).toBeVisible();
     await expect(detail.getByText('They owe you')).toBeVisible();
+
+    await tabs.getByRole('tab', { name: 'Recurring' }).click();
+    await expect(ownerPage.getByRole('region', { name: 'Recurring costs', exact: true })).toBeVisible();
+
+    await tabs.getByRole('tab', { name: 'Settings' }).click();
+    await expect(ownerPage.getByRole('region', { name: 'Group settings', exact: true })).toBeVisible();
+
+    await tabs.getByRole('tab', { name: 'Purchases' }).click();
+    await ownerPage.getByRole('button', { name: 'Couch', exact: true }).click();
+    await expect(ownerPage.getByRole('heading', { name: 'Couch', exact: true })).toBeFocused();
+    await expect(tabs).toBeHidden();
+    await ownerPage.getByRole('button', { name: 'Proposals', exact: true }).click();
+    await expect(tabs).toBeVisible();
+    await expect(ownerPage.getByRole('button', { name: 'Couch', exact: true })).toBeFocused();
 
     // No horizontal overflow on a 390px mobile viewport.
     const overflow = await ownerPage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);

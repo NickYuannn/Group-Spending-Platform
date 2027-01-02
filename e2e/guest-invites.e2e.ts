@@ -34,7 +34,8 @@ test('organizer creates guest and preview links; signed-out guest joins on mobil
     await organizer.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(organizer.getByRole('heading', { name: 'Camping Cooler' })).toBeVisible();
 
-    // Create a named guest invitation link.
+    // Create a named guest invitation link under Details & manage.
+    await organizer.getByRole('tab', { name: 'Details & manage' }).click();
     await organizer.getByLabel('Guest name').fill('Jordan');
     await organizer.getByRole('button', { name: 'Create guest link' }).click();
     const guestLinkInput = organizer.getByLabel('Guest link for Jordan');

@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { allocate, allocatePartial, MAX_CENTS, unallocatedCents } from '../shared/allocation.js';
 import { knownOfferSubtotalCents, manualEstimateSourceName, type ManualOffer, type OfferSelection, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
 import { bookingOfferSourceName, cleanImportUrl, linkImportObservationSchema, parsePublicHttpsUrl, sameImportLocation, suggestLinkDetails, type LinkImportResult } from '../shared/linkImport.js';
@@ -685,6 +685,8 @@ export function ProposalForm({
   onCancel: () => void;
 }) {
   const sourceOffer = initialOffer?.preview ?? initial?.offer ?? null;
+  const itemInputId = useId();
+  const budgetInputId = useId();
   const [mode, setMode] = useState<'equal' | 'custom'>(initial?.allocation?.mode ?? 'equal');
   const [participants, setParticipants] = useState<string[]>(() => [
     ...(initial?.participantIds ?? members.map(member => member.id)),
@@ -1267,13 +1269,24 @@ export function ProposalForm({
           Manual prices and links are unverified estimates — your group reviews before buying.
         </p>
         {!offerDraft && (
-          <button
-            type="button"
-            className="text-button proposal-discovery-toggle"
-            onClick={() => { setManualSeed(null); setPickerOpen(open => !open); }}
-          >
-            {pickerOpen ? 'Hide product discovery' : 'Find or enter a sourced offer'}
-          </button>
+          <div className="discovery-mode-switch proposal-entry-switch" role="group" aria-label="Proposal entry mode">
+            <button
+              type="button"
+              aria-pressed={!pickerOpen}
+              className={!pickerOpen ? 'mode-tab is-active' : 'mode-tab'}
+              onClick={() => { setManualSeed(null); setPickerOpen(false); }}
+            >
+              Manual entry
+            </button>
+            <button
+              type="button"
+              aria-pressed={pickerOpen}
+              className={pickerOpen ? 'mode-tab is-active' : 'mode-tab'}
+              onClick={() => { setManualSeed(null); setPickerOpen(true); }}
+            >
+              Sourced offer
+            </button>
+          </div>
         )}
       </div>
 
@@ -1281,20 +1294,20 @@ export function ProposalForm({
         <div className="attached-offer-box space-y-2">
           <OfferSummary offer={offerDraft.preview} compact />
           <div className="row-actions">
-            <button type="button" className="text-button" onClick={() => { setManualSeed(null); setPickerOpen(open => !open); }}>
+            <button type="button" className="ghost-button" onClick={() => { setManualSeed(null); setPickerOpen(open => !open); }}>
               {pickerOpen ? 'Close offer search' : 'Change offer'}
             </button>
-            <button type="button" className="text-button" onClick={() => { setManualSeed(offerToManual(offerDraft.preview)); setPickerOpen(true); }}>
+            <button type="button" className="ghost-button" onClick={() => { setManualSeed(offerToManual(offerDraft.preview)); setPickerOpen(true); }}>
               Edit as manual estimate
             </button>
-            <button type="button" className="text-button" onClick={() => { setOfferDraft(null); setManualSeed(null); }}>
+            <button type="button" className="danger-ghost-button" onClick={() => { setOfferDraft(null); setManualSeed(null); }}>
               Remove offer
             </button>
           </div>
         </div>
       ) : offerDraft && !offerMatchesUrl ? (
         <div className="row-actions">
-          <button type="button" className="text-button" onClick={() => { setManualSeed(null); setPickerOpen(open => !open); }}>
+          <button type="button" className="ghost-button" onClick={() => { setManualSeed(null); setPickerOpen(open => !open); }}>
             {pickerOpen ? 'Hide product discovery' : 'Find or enter a sourced offer'}
           </button>
           <p className="prompt-muted">Product link changed — the previous offer snapshot will be detached on save.</p>
@@ -1371,17 +1384,18 @@ export function ProposalForm({
             </div>}
           </div>
           <div className="proposal-row-title-merchant">
-            <div>
-              <label className="proposal-field">
-                <span>Item</span>
-                <input name="item" value={itemText} onChange={event => setItemText(event.target.value)} maxLength={200} required
-                  aria-describedby={hasLocalTitle ? 'proposal-item-url-suggestion' : undefined} />
-              </label>
+            <div className="proposal-field min-w-0">
+              <div className="proposal-label-line">
+                <label htmlFor={itemInputId}>Item</label>
+                <span className="required-mark" aria-hidden="true">*</span>
+              </div>
+              <input id={itemInputId} name="item" value={itemText} onChange={event => setItemText(event.target.value)} maxLength={200} required
+                aria-describedby={hasLocalTitle ? 'proposal-item-url-suggestion' : undefined} />
               {hasLocalTitle && <p className="prompt-muted" id="proposal-item-url-suggestion">Suggested from the link. Check the item name.</p>}
             </div>
             <label className="proposal-field">
-              <span>Merchant <span className="proposal-optional">(optional)</span></span>
-              <input name="merchant" value={merchantText} onChange={event => setMerchantText(event.target.value)} maxLength={100} placeholder="Shop name" />
+              <span className="proposal-label-line">Merchant <span className="proposal-optional">(optional)</span></span>
+              <input name="merchant" value={merchantText} onChange={event => setMerchantText(event.target.value)} maxLength={100} placeholder="Store name" />
             </label>
           </div>
 
@@ -1443,20 +1457,31 @@ export function ProposalForm({
           )}
 
           <div className="proposal-row-totals">
-            <label className="proposal-field">
-              <span>Estimated total ($)</span>
+            <label className="proposal-field proposal-field-computed">
+              <span className="proposal-label-line">
+                <span>Estimated total ($)</span>
+                {breakdown.hasAnyPart && breakdown.valid && totalIsDerived.current && (
+                  <span className="proposal-auto-pill" aria-hidden="true">Auto</span>
+                )}
+              </span>
               <input
                 name="total"
+                className={breakdown.hasAnyPart && breakdown.valid && totalIsDerived.current ? 'proposal-computed-input' : 'proposal-computed-input is-editable'}
                 inputMode="decimal"
                 value={totalText}
                 onChange={event => handleTotalChange(event.target.value)}
                 required={revision}
                 aria-invalid={breakdown.hasAnyPart && !breakdown.valid ? true : undefined}
+                placeholder="Auto-calculated"
               />
             </label>
-            <label className="proposal-field">
-              <span>Budget ($)</span>
+            <div className="proposal-field">
+              <div className="proposal-label-line">
+                <label htmlFor={budgetInputId}>Budget ($)</label>
+                <span className="required-mark" aria-hidden="true">*</span>
+              </div>
               <input
+                id={budgetInputId}
                 name="budget"
                 inputMode="decimal"
                 value={budgetText}
@@ -1464,7 +1489,7 @@ export function ProposalForm({
                 required
                 aria-invalid={budgetError ? true : undefined}
               />
-            </label>
+            </div>
           </div>
 
           {breakdown.hasAnyPart && !breakdown.valid && breakdown.error && (
@@ -1634,7 +1659,7 @@ export function ProposalForm({
             <button type="submit" className="ink-button" disabled={busy || saveDisabled || termsInvalid}>
               {submitLabel}
             </button>
-            <button type="button" className="text-button" disabled={busy} onClick={onCancel}>Cancel</button>
+            <button type="button" className="ghost-button" disabled={busy} onClick={onCancel}>Cancel</button>
           </div>
         </div>
 

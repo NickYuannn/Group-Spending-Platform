@@ -22,6 +22,7 @@ import { fileToBase64 } from './fileToBase64.js';
 import { createLatestOnly } from './latest.js';
 import { PaymentLinksPanel } from './PaymentLinksPanel.js';
 import { useRevalidate } from './revalidate.js';
+import { UnverifiedBadge } from './UnverifiedBadge.js';
 
 type Member = { id: string; name: string };
 type GuestMember = { id: string; displayName: string; status: string };
@@ -65,32 +66,69 @@ export function RecurringAgreement({
 }) {
   const terms = template.terms;
   const method = template.payoutMethod;
+  const amountLabel = terms.amount.kind === 'fixed'
+    ? `Fixed total ${usd(terms.amount.cents)}`
+    : terms.amount.capCents === null ? 'Variable · approval each month'
+      : `Variable · cap ${usd(terms.amount.capCents)}`;
   return (
-    <div className="cp-form">
-      <h5 className="discovery-heading">{terms.title}</h5>
-      <p>{stateLabels[template.state]} · Version {template.version}</p>
-      <p>Monthly on day {terms.dayOfMonth} ({terms.timeZone}). Starts {terms.startsOn}{terms.endsOn && `, ends ${terms.endsOn}`}.</p>
-      <p>{terms.amount.kind === 'fixed'
-        ? `Fixed total ${usd(terms.amount.cents)}`
-        : terms.amount.capCents === null ? 'Variable total · Every amount needs monthly approval'
-          : `Variable total · Preapproved cap ${usd(terms.amount.capCents)}`}</p>
-      <p>{terms.allocation.mode === 'equal' ? 'Equal shares' : 'Custom fixed shares'}</p>
-      {terms.notes && <p className="prompt-muted">{terms.notes}</p>}
-      <p>{method ? `Payout destination ${PAYOUT_METHOD_LABELS[method.method]} ${formatPayoutHandle(method.method, method.handle)}`
-        : 'The payer arranges reimbursement privately.'}</p>
-      <ul className="cp-list" aria-label="Recurring expense participants">
-        {template.participants.map(person => <li className="cp-list-item" key={person.key}>
-          <span>{person.name}{person.key === terms.payerKey ? ' (payer)' : ''}</span>
-          <span>{person.maximumShareCents === null ? 'Monthly approval' : `Up to ${usd(person.maximumShareCents)}`}
-            {' · '}{person.decision === 'accept' ? 'Accepted' : person.decision === 'decline' ? 'Declined'
-              : person.decision === 'withdraw' ? 'Withdrawn' : 'Awaiting decision'}</span>
-        </li>)}
-      </ul>
+    <div className="agreement-body">
+      <div className="agreement-header">
+        <div className="agreement-title-group">
+          <h5 className="agreement-title">{terms.title}</h5>
+          <span className={`cp-status-pill${template.state === 'active' ? ' cp-status-confirmed' : template.state === 'paused' ? ' cp-status-reported' : ''}`}>
+            {stateLabels[template.state]}
+          </span>
+        </div>
+        <span className="agreement-version">Version {template.version}</span>
+      </div>
+      <dl className="agreement-meta-grid">
+        <div>
+          <dt>Schedule</dt>
+          <dd>Monthly on day {terms.dayOfMonth} ({terms.timeZone}). Starts {terms.startsOn}{terms.endsOn && `, ends ${terms.endsOn}`}.</dd>
+        </div>
+        <div>
+          <dt>Amount</dt>
+          <dd>{amountLabel}</dd>
+        </div>
+        <div>
+          <dt>Split</dt>
+          <dd>{terms.allocation.mode === 'equal' ? 'Equal shares' : 'Custom fixed shares'}</dd>
+        </div>
+        <div>
+          <dt>Payout</dt>
+          <dd>{method ? `${PAYOUT_METHOD_LABELS[method.method]} ${formatPayoutHandle(method.method, method.handle)}` : 'Arranged privately by payer'}</dd>
+        </div>
+        {terms.notes && (
+          <div className="agreement-meta-full">
+            <dt>Notes</dt>
+            <dd>{terms.notes}</dd>
+          </div>
+        )}
+      </dl>
+      <div className="agreement-participants">
+        <p className="agreement-section-label">Participants</p>
+        <ul className="agreement-participant-list" aria-label="Recurring expense participants">
+          {template.participants.map(person => (
+            <li className="agreement-participant-row" key={person.key}>
+              <span className="agreement-participant-name">
+                {person.name}
+                {person.key === terms.payerKey && <span className="context-pill">Payer</span>}
+              </span>
+              <span className="agreement-participant-meta">
+                {person.maximumShareCents === null ? 'Monthly approval' : `Up to ${usd(person.maximumShareCents)}`}
+                {' · '}
+                {person.decision === 'accept' ? 'Accepted' : person.decision === 'decline' ? 'Declined'
+                  : person.decision === 'withdraw' ? 'Withdrawn' : 'Awaiting decision'}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
       {template.needsRevision && <p className="prompt-muted">Revise the agreement and collect fresh consent before generating future expenses.</p>}
       {template.canDecide && <div className="cp-actions">
         <button className="ink-button-small" type="button" disabled={busy} onClick={() => onDecision('accept')}>Accept recurring terms</button>
         <button className="ghost-button" type="button" disabled={busy} onClick={() => onDecision('decline')}>Decline</button>
-        <button className="ghost-button" type="button" disabled={busy} onClick={() => onDecision('withdraw')}>Withdraw future consent</button>
+        <button className="danger-ghost-button" type="button" disabled={busy} onClick={() => onDecision('withdraw')}>Withdraw future consent</button>
       </div>}
     </div>
   );
@@ -501,9 +539,12 @@ function RecurringSummary({
     <div className="stats-block recurring-summary space-y-3" aria-labelledby="recurring-summary-heading">
       <div className="stats-block-header">
         <h4 id="recurring-summary-heading" className="stats-subheading">At a glance</h4>
-        <span className="sandbox-badge">Unverified</span>
+        <UnverifiedBadge
+          tooltipAlign="right"
+          note="Confirmed, user-reported amounts only. Estimated and variable amounts are shown as estimates and excluded from these totals."
+        />
       </div>
-      <dl className="stats-metric-grid recurring-summary-counts">
+      <dl className="recurring-summary-counts">
         {buckets.map(bucket => (
           <div className="stats-metric" key={bucket}>
             <dt>{RECURRING_STATE_LABELS[bucket]}</dt>
@@ -511,8 +552,8 @@ function RecurringSummary({
           </div>
         ))}
       </dl>
-      <dl className="stats-metric-grid recurring-summary-balances">
-        <div className="stats-metric stats-metric-primary">
+      <dl className="recurring-summary-balances">
+        <div className="stats-metric">
           <dt>You currently owe</dt>
           <dd>{usd(outstanding.viewerOwesCents)}</dd>
         </div>
@@ -525,10 +566,6 @@ function RecurringSummary({
           <dd>{outstanding.openBillCount}</dd>
         </div>
       </dl>
-      <p className="prompt-muted">
-        Confirmed, user-reported amounts only. Estimated and variable amounts are shown as estimates and never added to
-        these totals or to the group spending total.
-      </p>
       {summaries.length > 0 && (
         <ul className="cp-list recurring-overview-list" aria-label="Recurring cost overview">
           {summaries.map(entry => (
@@ -571,8 +608,16 @@ export function RecurringCostsPanel({
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [error, setError] = useState('');
+  const formDialog = useRef<HTMLDialogElement>(null);
   const latest = useRef(createLatestOnly());
   const latestMeta = useRef(createLatestOnly());
+
+  useEffect(() => {
+    const dialog = formDialog.current;
+    if (!dialog) return;
+    if (form && !dialog.open) dialog.showModal();
+    if (!form && dialog.open) dialog.close();
+  }, [form]);
 
   async function load() {
     const result = await latest.current(() => Promise.all([
@@ -659,7 +704,7 @@ export function RecurringCostsPanel({
           </p>
         </div>
         <div className="net-balances-controls">
-          <button className="ghost-button" type="button" disabled={busy || status === 'loading'} onClick={() => setForm(true)}>
+          <button className="ghost-button" type="button" disabled={busy || status === 'loading'} onClick={() => { setError(''); setForm(true); }}>
             Add recurring cost
           </button>
           <button className="ghost-button" type="button" disabled={busy || status === 'loading'} onClick={() => void loadAll()}>
@@ -668,17 +713,52 @@ export function RecurringCostsPanel({
         </div>
       </div>
 
-      {error && <p className="error-text" role="alert">{error}</p>}
+      {error && !form && <p className="error-text" role="alert">{error}</p>}
       {status === 'loading' && templates.length === 0 && instances.length === 0 && (
         <p className="prompt-muted" role="status">Loading recurring costs…</p>
       )}
 
-      {form && <RecurringForm key={form === true ? 'new' : form.id + ':' + form.version}
-        previous={form === true ? undefined : form} candidates={candidates} userId={userId} payoutMethods={payoutMethods} busy={busy}
-        onSave={terms => void (form === true
-          ? act('', 'POST', terms, () => setForm(null))
-          : act('/' + form.id + '/revision', 'PUT', { expectedVersion: form.version, terms }, () => setForm(null)))}
-        onCancel={() => setForm(null)} />}
+      <dialog
+        ref={formDialog}
+        className="workspace-dialog recurring-form-dialog"
+        aria-labelledby="recurring-dialog-title"
+        onCancel={event => {
+          if (busy) { event.preventDefault(); return; }
+          setError('');
+          setForm(null);
+        }}
+        onClose={() => { if (!busy) setForm(null); }}
+        onClick={event => {
+          if (event.target === event.currentTarget && !busy) {
+            setError('');
+            setForm(null);
+          }
+        }}
+      >
+        <div className="workspace-dialog-content">
+          <div className="people-rail-heading">
+            <h2 id="recurring-dialog-title">
+              {form && form !== true ? 'Revise recurring agreement' : 'Add recurring cost'}
+            </h2>
+            <button type="button" className="ghost-button" disabled={busy} onClick={() => { setError(''); setForm(null); }}>Close</button>
+          </div>
+          {error && form && <p className="error-text" role="alert">{error}</p>}
+          {form && (
+            <RecurringForm
+              key={form === true ? 'new' : form.id + ':' + form.version}
+              previous={form === true ? undefined : form}
+              candidates={candidates}
+              userId={userId}
+              payoutMethods={payoutMethods}
+              busy={busy}
+              onSave={terms => void (form === true
+                ? act('', 'POST', terms, () => { setError(''); setForm(null); })
+                : act('/' + form.id + '/revision', 'PUT', { expectedVersion: form.version, terms }, () => { setError(''); setForm(null); }))}
+              onCancel={() => { if (!busy) { setError(''); setForm(null); } }}
+            />
+          )}
+        </div>
+      </dialog>
 
       {status !== 'loading' && templates.length === 0 && instances.length === 0 && !form && (
         <p className="prompt-muted">No recurring costs yet. Add one to plan a shared monthly expense with the group.</p>
@@ -690,7 +770,8 @@ export function RecurringCostsPanel({
 
       {templates.length > 0 && <div className="stats-block space-y-3" aria-labelledby="recurring-agreements-heading">
         <h4 id="recurring-agreements-heading" className="stats-subheading">Agreements</h4>
-        {templates.map(template => <section key={template.id} className="proposal-section">
+        <div className="agreement-grid">
+        {templates.map(template => <section key={template.id} className="agreement-card">
           <RecurringAgreement template={template} busy={busy} onDecision={decision =>
             void act('/' + template.id + '/decision', 'POST', { expectedVersion: template.version, decision })} />
           {template.canSetPayout && !template.canManage && <form className="cp-form" onSubmit={event => {
@@ -707,17 +788,18 @@ export function RecurringCostsPanel({
             </select></label>
             <button className="ghost-button" disabled={busy}>Save destination for renewed consent</button>
           </form>}
-          {template.canManage && <div className="cp-actions">
-            <button className="ghost-button" type="button" disabled={busy} onClick={() => setForm(template)}>Revise terms</button>
+          {template.canManage && <div className="agreement-actions cp-actions">
+            <button className="ghost-button" type="button" disabled={busy} onClick={() => { setError(''); setForm(template); }}>Revise terms</button>
             {template.state === 'paused'
               ? <button className="ghost-button" type="button" disabled={busy} onClick={() =>
                 void act('/' + template.id + '/status', 'POST', { expectedVersion: template.version, action: 'resume' })}>Resume future expenses</button>
               : template.state !== 'ended' && <button className="ghost-button" type="button" disabled={busy} onClick={() =>
                 void act('/' + template.id + '/status', 'POST', { expectedVersion: template.version, action: 'pause' })}>Pause future expenses</button>}
-            {template.state !== 'ended' && <button className="ghost-button" type="button" disabled={busy} onClick={() =>
+            {template.state !== 'ended' && <button className="danger-ghost-button" type="button" disabled={busy} onClick={() =>
               void act('/' + template.id + '/status', 'POST', { expectedVersion: template.version, action: 'end' })}>End agreement</button>}
           </div>}
         </section>)}
+        </div>
       </div>}
 
       {orderedInstances.length > 0 && <div className="stats-block space-y-2 min-w-0 max-w-full" aria-labelledby="recurring-bills-heading">

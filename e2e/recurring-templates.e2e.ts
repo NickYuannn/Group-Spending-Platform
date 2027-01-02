@@ -21,6 +21,7 @@ test('returning group guests draft proposals and review recurring terms', async 
     expect(group.status()).toBe(201);
     const { id } = await group.json();
     await page.goto('/groups');
+    await page.getByRole('tab', { name: 'Settings' }).click();
     await page.getByText('Private guest access', { exact: true }).click();
     await page.getByLabel('Approve each guest').check();
     await page.getByLabel('Maximum joins (optional)').fill('3');
@@ -110,6 +111,7 @@ test('returning group guests draft proposals and review recurring terms', async 
     expect((await returningGuests[0].request.get(`/api/groups/${otherId}/proposals`)).status()).toBe(401);
 
     await page.goto('/groups');
+    await page.getByRole('tab', { name: 'Recurring' }).click();
     await expect(page.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Add recurring cost' }).click();
     const form = page.getByRole('form', { name: 'Create recurring template' });
