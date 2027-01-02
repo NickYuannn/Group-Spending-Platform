@@ -387,6 +387,12 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   color: var(--ink);
   border-bottom-color: var(--blue);
 }
+@media (max-width: 640px) {
+  .group-tab {
+    padding: 8px 10px;
+    font-size: 13px;
+  }
+}
 
 .proposal-overview-topbar {
   display: flex;
@@ -1490,6 +1496,8 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
 .workspace.workspace-layout.workspace-account { grid-template-columns: minmax(0, 1fr); grid-template-areas: "content"; }
 .workspace-rail { grid-area: rail; min-width: 0; display: grid; gap: 16px; align-content: start; }
 .workspace-content { grid-area: content; min-width: 0; display: grid; gap: 16px; }
+.workspace-content > section,
+.group-detail { min-width: 0; max-width: 100%; }
 .workspace-content .group-title, .workspace-content .purchase-heading, .workspace-content .editorial-heading { font-family: inherit; font-weight: 650; }
 .workspace-content .group-detail:has(.proposal-overview) .group-title { font-size: 14px; font-weight: 500; color: var(--muted); }
 .workspace-content section[hidden] { display: none; }

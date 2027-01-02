@@ -1069,7 +1069,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
                           });
                         }}
                       >
-                        Notifications ({visibleGroupList?.joinNoticeCount})
+                        View proposal notifications ({visibleGroupList?.joinNoticeCount})
                       </button>
                     )}
                     <button
