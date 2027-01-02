@@ -129,8 +129,19 @@ export function CheckoutAndSettlementPanel({
   const [refundReqAmount, setRefundReqAmount] = useState('');
   const [refundReqNote, setRefundReqNote] = useState('');
   const [receiptCopied, setReceiptCopied] = useState(false);
+  const receiptCopyTimer = useRef<number | null>(null);
   const [buyerDrafts, setBuyerDrafts] = useState<Record<string, { amount: string; note: string; method: ReimbursementMethod; reference: string }>>({});
   const latest = useRef(createLatestOnly());
+
+  useEffect(() => {
+    setReceiptCopied(false);
+    return () => {
+      if (receiptCopyTimer.current !== null) {
+        window.clearTimeout(receiptCopyTimer.current);
+        receiptCopyTimer.current = null;
+      }
+    };
+  }, [proposalId, proposalVersion]);
   const scope = [proposalId, proposalVersion, proposalStatus, visible].join(':');
   const bookingPriceScope = `${scope}:${priceChangedCents}`;
   const bookingTotalConfirmed = confirmedBookingPrice === bookingPriceScope;
@@ -624,11 +635,21 @@ export function CheckoutAndSettlementPanel({
                   className="ghost-button cp-copy-btn"
                   onClick={() => {
                     const ref = checkout.purchaseRecord?.receiptReference;
-                    if (!ref || !navigator.clipboard) return;
+                    if (!ref) return;
+                    if (!navigator.clipboard?.writeText) {
+                      setError('Copy is unavailable in this browser. Select the receipt reference text to copy.');
+                      return;
+                    }
                     void navigator.clipboard.writeText(ref).then(() => {
                       setReceiptCopied(true);
-                      window.setTimeout(() => setReceiptCopied(false), 1800);
-                    }).catch(() => {});
+                      if (receiptCopyTimer.current !== null) window.clearTimeout(receiptCopyTimer.current);
+                      receiptCopyTimer.current = window.setTimeout(() => {
+                        setReceiptCopied(false);
+                        receiptCopyTimer.current = null;
+                      }, 1800);
+                    }).catch(() => {
+                      setError('Could not copy receipt reference. Select the text to copy.');
+                    });
                   }}
                 >
                   {receiptCopied ? 'Copied' : 'Copy'}
@@ -644,6 +665,7 @@ export function CheckoutAndSettlementPanel({
               <div className="stats-block-header">
                 <p className="prompt-label">Settlement</p>
                 <UnverifiedBadge
+                  tooltipAlign="right"
                   label={settlement.mode === 'sandbox' ? 'Simulated' : 'External'}
                   note={settlement.mode === 'sandbox'
                     ? 'Simulated sandbox settlement — no real funds moved.'
@@ -671,7 +693,11 @@ export function CheckoutAndSettlementPanel({
               </div>
             )}
 
-            <dl className="cp-meta-grid cp-meta-grid-4">
+            <dl className={`cp-meta-grid ${settlement.mode === 'sandbox'
+              ? 'cp-meta-grid-2'
+              : (settlement.totals && (settlement.totals.refundedCents > 0 || settlement.totals.overpaidCents > 0))
+                ? 'cp-meta-grid-3'
+                : 'cp-meta-grid-4'}`}>
               <div className="cp-meta-item">
                 <dt>Non-buyer total</dt>
                 <dd>${formatDollars(settlement.nonBuyerRequiredCents)}</dd>

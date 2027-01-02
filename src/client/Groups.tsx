@@ -1088,60 +1088,53 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
                 )}
               </header>
 
-              {(members.length > 0 || selected.ownerId === userId) && !showingGroupProposal && (
-                <div className="group-tabs" role="tablist" aria-label="Group sections">
-                  {members.length > 0 && (
-                    <>
-                      <button
-                        id="group-tab-purchases"
-                        type="button"
-                        role="tab"
-                        aria-selected={activeGroupSection === 'purchases'}
-                        aria-controls="group-panel-purchases"
-                        className={`group-tab${activeGroupSection === 'purchases' ? ' is-active' : ''}`}
-                        onClick={() => setGroupSection('purchases')}
-                      >
-                        Purchases
-                      </button>
-                      <button
-                        id="group-tab-recurring"
-                        type="button"
-                        role="tab"
-                        aria-selected={activeGroupSection === 'recurring'}
-                        aria-controls="group-panel-recurring"
-                        className={`group-tab${activeGroupSection === 'recurring' ? ' is-active' : ''}`}
-                        onClick={() => setGroupSection('recurring')}
-                      >
-                        Recurring
-                      </button>
-                      <button
-                        id="group-tab-balances"
-                        type="button"
-                        role="tab"
-                        aria-selected={activeGroupSection === 'balances'}
-                        aria-controls="group-panel-balances"
-                        className={`group-tab${activeGroupSection === 'balances' ? ' is-active' : ''}`}
-                        onClick={() => setGroupSection('balances')}
-                      >
-                        Balances
-                      </button>
-                    </>
-                  )}
-                  {selected.ownerId === userId && (
+              {(members.length > 0 || selected.ownerId === userId) && !showingGroupProposal && (() => {
+                const availableTabs: { id: GroupSection; label: string }[] = [
+                  ...(members.length > 0 ? [
+                    { id: 'purchases' as const, label: 'Purchases' },
+                    { id: 'recurring' as const, label: 'Recurring' },
+                    { id: 'balances' as const, label: 'Balances' },
+                  ] : []),
+                  ...(selected.ownerId === userId ? [{ id: 'settings' as const, label: 'Settings' }] : []),
+                ];
+                return (
+                <div
+                  className="group-tabs"
+                  role="tablist"
+                  aria-label="Group sections"
+                  onKeyDown={event => {
+                    const currentIndex = availableTabs.findIndex(item => item.id === activeGroupSection);
+                    if (currentIndex < 0) return;
+                    let nextIndex = -1;
+                    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % availableTabs.length;
+                    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + availableTabs.length) % availableTabs.length;
+                    else if (event.key === 'Home') nextIndex = 0;
+                    else if (event.key === 'End') nextIndex = availableTabs.length - 1;
+                    if (nextIndex < 0) return;
+                    event.preventDefault();
+                    const next = availableTabs[nextIndex];
+                    setGroupSection(next.id);
+                    document.getElementById(`group-tab-${next.id}`)?.focus();
+                  }}
+                >
+                  {availableTabs.map(item => (
                     <button
-                      id="group-tab-settings"
+                      key={item.id}
+                      id={`group-tab-${item.id}`}
                       type="button"
                       role="tab"
-                      aria-selected={activeGroupSection === 'settings'}
-                      aria-controls="group-panel-settings"
-                      className={`group-tab${activeGroupSection === 'settings' ? ' is-active' : ''}`}
-                      onClick={() => setGroupSection('settings')}
+                      tabIndex={activeGroupSection === item.id ? 0 : -1}
+                      aria-selected={activeGroupSection === item.id}
+                      aria-controls={`group-panel-${item.id}`}
+                      className={`group-tab${activeGroupSection === item.id ? ' is-active' : ''}`}
+                      onClick={() => setGroupSection(item.id)}
                     >
-                      Settings
+                      {item.label}
                     </button>
-                  )}
+                  ))}
                 </div>
-              )}
+                );
+              })()}
 
               {members.length > 0 && (
                 <div
@@ -1204,6 +1197,7 @@ export function Groups({ user, onSignOut, signingOut, onUserUpdated, onAccountDe
                   />
                   <NetBalancesPanel
                     groupId={selected.id}
+                    userId={userId}
                     active={groupBalancesActive}
                     refreshKey={`${groupVisit}:${(visibleGroupList?.items ?? []).map(item => `${item.id}:${item.currentVersion}:${item.status}`).join('|')}`}
                   />

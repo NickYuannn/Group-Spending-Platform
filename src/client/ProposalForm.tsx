@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { allocate, allocatePartial, MAX_CENTS, unallocatedCents } from '../shared/allocation.js';
 import { knownOfferSubtotalCents, manualEstimateSourceName, type ManualOffer, type OfferSelection, type ProductOffer, type ProductOfferSnapshot } from '../shared/discovery.js';
 import { bookingOfferSourceName, cleanImportUrl, linkImportObservationSchema, parsePublicHttpsUrl, sameImportLocation, suggestLinkDetails, type LinkImportResult } from '../shared/linkImport.js';
@@ -685,6 +685,8 @@ export function ProposalForm({
   onCancel: () => void;
 }) {
   const sourceOffer = initialOffer?.preview ?? initial?.offer ?? null;
+  const itemInputId = useId();
+  const budgetInputId = useId();
   const [mode, setMode] = useState<'equal' | 'custom'>(initial?.allocation?.mode ?? 'equal');
   const [participants, setParticipants] = useState<string[]>(() => [
     ...(initial?.participantIds ?? members.map(member => member.id)),
@@ -1384,10 +1386,10 @@ export function ProposalForm({
           <div className="proposal-row-title-merchant">
             <div className="proposal-field min-w-0">
               <div className="proposal-label-line">
-                <label htmlFor="proposal-item-input">Item</label>
+                <label htmlFor={itemInputId}>Item</label>
                 <span className="required-mark" aria-hidden="true">*</span>
               </div>
-              <input id="proposal-item-input" name="item" value={itemText} onChange={event => setItemText(event.target.value)} maxLength={200} required
+              <input id={itemInputId} name="item" value={itemText} onChange={event => setItemText(event.target.value)} maxLength={200} required
                 aria-describedby={hasLocalTitle ? 'proposal-item-url-suggestion' : undefined} />
               {hasLocalTitle && <p className="prompt-muted" id="proposal-item-url-suggestion">Suggested from the link. Check the item name.</p>}
             </div>
@@ -1475,11 +1477,11 @@ export function ProposalForm({
             </label>
             <div className="proposal-field">
               <div className="proposal-label-line">
-                <label htmlFor="proposal-budget-input">Budget ($)</label>
+                <label htmlFor={budgetInputId}>Budget ($)</label>
                 <span className="required-mark" aria-hidden="true">*</span>
               </div>
               <input
-                id="proposal-budget-input"
+                id={budgetInputId}
                 name="budget"
                 inputMode="decimal"
                 value={budgetText}

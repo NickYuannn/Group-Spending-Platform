@@ -4,7 +4,9 @@ import type {
   NetBalancesResponse,
 } from '../shared/netBalances.js';
 import { obligationStatusLabel } from '../shared/settlement.js';
+import { bilateralBalancesByMember } from './ContextSidebar.js';
 import { createLatestOnly } from './latest.js';
+import { MemberBalanceDetail, memberNetSummary } from './MemberBalanceDetail.js';
 import { formatDollars } from './OfferSummary.js';
 import { useRevalidate } from './revalidate.js';
 import { UnverifiedBadge } from './UnverifiedBadge.js';
@@ -21,16 +23,19 @@ function signedMoney(cents: number): string {
 
 export function NetBalancesPanel({
   groupId,
+  userId,
   active,
   refreshKey = '',
 }: {
   groupId: string;
+  userId?: string;
   active: boolean;
   refreshKey?: string;
 }) {
   const [mode, setMode] = useState<NetBalanceMode>('reported');
   const [data, setData] = useState<NetBalancesResponse | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [openMemberId, setOpenMemberId] = useState<string | null>(null);
   const latest = useRef(createLatestOnly());
   const abortRef = useRef<AbortController | null>(null);
 
@@ -68,6 +73,7 @@ export function NetBalancesPanel({
   // Immediately clear stale state when switching groups or modes so no cross-group or cross-mode data flashes.
   useEffect(() => {
     setData(null);
+    setOpenMemberId(null);
     if (!active) return;
     void loadBalances(groupId, mode);
     const currentLatest = latest.current;
@@ -82,14 +88,16 @@ export function NetBalancesPanel({
   function selectMode(nextMode: NetBalanceMode) {
     if (nextMode === mode) return;
     setData(null);
+    setOpenMemberId(null);
     setMode(nextMode);
   }
 
   const sandboxEnabled = import.meta.env.VITE_ENABLE_SANDBOX === 'true';
   const sandbox = sandboxEnabled && mode === 'sandbox';
   const visible = data && data.groupId === groupId && data.mode === mode ? data : null;
-  const memberName = (userId: string) =>
-    visible?.members.find(m => m.userId === userId)?.displayName ?? 'Former member';
+  const memberBalances = userId ? bilateralBalancesByMember(visible, userId) : new Map();
+  const memberName = (memberId: string) =>
+    visible?.members.find(m => m.userId === memberId)?.displayName ?? 'Former member';
 
   const hasContent = visible !== null && (
     visible.obligations.length > 0
@@ -107,6 +115,7 @@ export function NetBalancesPanel({
         <div className="stats-block-header min-w-0">
           <h4 id="net-balances-heading" className="prompt-label">Net balances</h4>
           <UnverifiedBadge
+            tooltipAlign="right"
             label={sandbox ? 'Simulated' : 'Unverified'}
             note={sandbox
               ? 'Simulated sandbox — suggestions are not settled debts or automatic transfers. Separate from reported balances.'
@@ -183,6 +192,7 @@ export function NetBalancesPanel({
               <div className="stats-block-header">
                 <h5 id="net-members-heading" className="stats-subheading">Member positions</h5>
                 <UnverifiedBadge
+                  tooltipAlign="right"
                   label={sandbox ? 'Simulated' : 'Unverified'}
                   note={sandbox
                     ? 'Simulated sandbox positions only.'
@@ -230,6 +240,46 @@ export function NetBalancesPanel({
                           </div>
                         )}
                       </dl>
+                      {userId && member.userId !== userId && (() => {
+                        const balance = memberBalances.get(member.userId);
+                        const netLabel = balance
+                          ? memberNetSummary({
+                            netCents: balance.netCents,
+                            netDirection: balance.netDirection,
+                            settled: balance.settled,
+                            viewerOwesOutstandingCents: balance.viewerOwesMemberCents,
+                            memberOwesOutstandingCents: balance.memberOwesViewerCents,
+                          }, member.displayName)
+                          : 'No outstanding balance';
+                        const isOpen = openMemberId === member.userId;
+                        return (
+                          <>
+                            <div className="context-member-balance net-member-bilateral">
+                              <span className={`context-member-net${balance && !balance.settled && balance.netDirection !== 'even' ? ` context-net-${balance.netDirection}` : ''}`}>
+                                {netLabel}
+                              </span>
+                              <button
+                                type="button"
+                                className="ghost-button net-balance-detail-toggle"
+                                aria-expanded={isOpen}
+                                aria-label={`Balance with ${member.displayName}: ${netLabel}`}
+                                onClick={() => setOpenMemberId(isOpen ? null : member.userId)}
+                              >
+                                {isOpen ? 'Hide' : 'Details'}
+                              </button>
+                            </div>
+                            {isOpen && (
+                              <MemberBalanceDetail
+                                groupId={groupId}
+                                memberId={member.userId}
+                                memberName={member.displayName}
+                                mode={mode}
+                                onClose={() => setOpenMemberId(null)}
+                              />
+                            )}
+                          </>
+                        );
+                      })()}
                     </li>
                   );
                 })}

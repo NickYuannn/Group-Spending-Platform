@@ -71,7 +71,18 @@ test('shows group spending overview and an interactive member balance on mobile'
     await expect(totalSpent.getByText('$100.00')).toBeVisible();
     const ownShare = overview.locator('.stats-metric', { hasText: 'Your share' });
     await expect(ownShare.getByText('$50.00')).toBeVisible();
-    await expect(ownerPage.getByRole('region', { name: 'Net balances', exact: true })).toBeVisible();
+    const netPanel = ownerPage.getByRole('region', { name: 'Net balances', exact: true });
+    await expect(netPanel).toBeVisible();
+
+    // Bilateral member balance drilldown lives in Net balances on the Balances tab and is keyboard-operable.
+    const detailsToggle = netPanel.getByRole('button', { name: /Balance with Roomie Rob/ });
+    await detailsToggle.scrollIntoViewIfNeeded();
+    await detailsToggle.focus();
+    await expect(detailsToggle).toBeFocused();
+    await ownerPage.keyboard.press('Enter');
+    const detail = netPanel.getByRole('group', { name: 'Balance with Roomie Rob' });
+    await expect(detail.getByText('Roomie Rob owes you $50.00 net')).toBeVisible();
+    await expect(detail.getByText('They owe you')).toBeVisible();
 
     await tabs.getByRole('tab', { name: 'Recurring' }).click();
     await expect(ownerPage.getByRole('region', { name: 'Recurring costs', exact: true })).toBeVisible();

@@ -248,11 +248,15 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   background: #fbf2f3;
 }
 
-.unverified-badge {
+.unverified-badge-wrap {
   position: relative;
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
+}
+.unverified-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
   border: 1px solid #d8c29a;
   border-radius: 999px;
   background: #fbf6eb;
@@ -262,7 +266,10 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   letter-spacing: 0.03em;
   line-height: 1.4;
   white-space: nowrap;
-  cursor: help;
+  cursor: pointer;
+}
+.unverified-badge:hover {
+  border-color: #b9975a;
 }
 .unverified-badge.is-sandbox {
   border-color: #d6cfc3;
@@ -288,13 +295,21 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   box-shadow: 0 8px 20px rgb(38 35 31 / 18%);
   pointer-events: none;
 }
-.unverified-badge.align-right .unverified-tooltip {
+.unverified-tooltip.is-open {
+  display: block;
+}
+.unverified-badge-wrap.align-right .unverified-tooltip {
   left: auto;
   right: 0;
 }
-.unverified-badge:hover .unverified-tooltip,
-.unverified-badge:focus-visible .unverified-tooltip {
-  display: block;
+.net-member-bilateral {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.net-balance-detail-toggle {
+  min-height: 32px;
+  padding: 4px 12px;
+  font-size: 12px;
 }
 
 .consolidated-notice {
@@ -3231,7 +3246,7 @@ a.account-chip:hover { background: var(--blue-soft); color: var(--ink); }
   margin: 0;
   min-width: 0;
 }
-@media (max-width: 560px) {
+@media (max-width: 640px) {
   .recurring-summary-counts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

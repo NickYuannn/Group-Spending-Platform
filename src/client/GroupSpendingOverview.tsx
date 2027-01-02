@@ -70,6 +70,7 @@ export function GroupSpendingOverview({
         <div className="stats-block-header min-w-0">
           <h3 id="group-spending-heading" className="prompt-label">Spending overview</h3>
           <UnverifiedBadge
+            tooltipAlign="right"
             label={sandbox ? 'Simulated' : 'Unverified'}
             note={sandbox
               ? 'Simulated sandbox — no real funds or purchases.'

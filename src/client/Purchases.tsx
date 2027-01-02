@@ -139,6 +139,8 @@ export function Purchases({
   const [detailTab, setDetailTab] = useState<'overview' | 'manage'>('overview');
   const [overflowOpen, setOverflowOpen] = useState(false);
   const overflowRef = useRef<HTMLDivElement>(null);
+  const overflowTriggerRef = useRef<HTMLButtonElement>(null);
+  const overflowMenuRef = useRef<HTMLDivElement>(null);
   const [confirmAction, setConfirmAction] = useState<'delete' | 'cancel' | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const indexRef = useRef<HTMLDivElement>(null);
@@ -367,13 +369,18 @@ export function Purchases({
   }
   useEffect(() => {
     if (!overflowOpen) return;
+    overflowMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
     function handlePointer(event: PointerEvent) {
       if (overflowRef.current && !overflowRef.current.contains(event.target as Node)) {
         setOverflowOpen(false);
       }
     }
     function handleKey(event: KeyboardEvent) {
-      if (event.key === 'Escape') setOverflowOpen(false);
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setOverflowOpen(false);
+        overflowTriggerRef.current?.focus();
+      }
     }
     document.addEventListener('pointerdown', handlePointer);
     document.addEventListener('keydown', handleKey);
@@ -625,6 +632,7 @@ export function Purchases({
             {hasOverflowActions && (
               <div className="proposal-overflow" ref={overflowRef}>
                 <button
+                  ref={overflowTriggerRef}
                   type="button"
                   className="ghost-button proposal-overflow-trigger"
                   aria-haspopup="menu"
@@ -635,7 +643,30 @@ export function Purchases({
                   <span aria-hidden="true">⋯</span>
                 </button>
                 {overflowOpen && (
-                  <div className="proposal-overflow-menu" role="menu" aria-label="Proposal actions">
+                  <div
+                    ref={overflowMenuRef}
+                    className="proposal-overflow-menu"
+                    role="menu"
+                    aria-label="Proposal actions"
+                    onKeyDown={event => {
+                      const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'));
+                      if (!items.length) return;
+                      const current = items.indexOf(document.activeElement as HTMLButtonElement);
+                      if (event.key === 'ArrowDown') {
+                        event.preventDefault();
+                        items[(current + 1) % items.length].focus();
+                      } else if (event.key === 'ArrowUp') {
+                        event.preventDefault();
+                        items[(current - 1 + items.length) % items.length].focus();
+                      } else if (event.key === 'Home') {
+                        event.preventDefault();
+                        items[0].focus();
+                      } else if (event.key === 'End') {
+                        event.preventDefault();
+                        items[items.length - 1].focus();
+                      }
+                    }}
+                  >
                     {canArchiveProposal && (
                       <button
                         type="button"
@@ -644,6 +675,7 @@ export function Purchases({
                         disabled={busy}
                         onClick={() => {
                           setOverflowOpen(false);
+                          overflowTriggerRef.current?.focus();
                           void toggleArchiveProposal(!detail.proposal.archivedAt);
                         }}
                       >
@@ -748,11 +780,30 @@ export function Purchases({
         )}
 
         {hasDetailsOrManage && (
-          <div className="group-tabs proposal-detail-tabs" role="tablist" aria-label="Proposal sections">
+          <div
+            className="group-tabs proposal-detail-tabs"
+            role="tablist"
+            aria-label="Proposal sections"
+            onKeyDown={event => {
+              const order: ('overview' | 'manage')[] = ['overview', 'manage'];
+              const current = order.indexOf(detailTab);
+              let nextIndex = -1;
+              if (event.key === 'ArrowRight') nextIndex = (current + 1) % order.length;
+              else if (event.key === 'ArrowLeft') nextIndex = (current - 1 + order.length) % order.length;
+              else if (event.key === 'Home') nextIndex = 0;
+              else if (event.key === 'End') nextIndex = order.length - 1;
+              if (nextIndex < 0) return;
+              event.preventDefault();
+              const next = order[nextIndex];
+              setDetailTab(next);
+              document.getElementById(`proposal-tab-${next}`)?.focus();
+            }}
+          >
             <button
               id="proposal-tab-overview"
               type="button"
               role="tab"
+              tabIndex={detailTab === 'overview' ? 0 : -1}
               aria-selected={detailTab === 'overview'}
               aria-controls="proposal-panel-overview"
               className={`group-tab${detailTab === 'overview' ? ' is-active' : ''}`}
@@ -764,6 +815,7 @@ export function Purchases({
               id="proposal-tab-manage"
               type="button"
               role="tab"
+              tabIndex={detailTab === 'manage' ? 0 : -1}
               aria-selected={detailTab === 'manage'}
               aria-controls="proposal-panel-manage"
               className={`group-tab${detailTab === 'manage' ? ' is-active' : ''}`}

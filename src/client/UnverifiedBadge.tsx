@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
 export function UnverifiedBadge({
   label = 'Unverified',
@@ -12,19 +12,53 @@ export function UnverifiedBadge({
   tooltipAlign?: 'left' | 'right';
 }) {
   const tipId = useId();
+  const rootRef = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    function onPointer(event: PointerEvent) {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key === 'Escape') setOpen(false);
+    }
+    document.addEventListener('pointerdown', onPointer);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onPointer);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
   return (
     <span
-      className={`unverified-badge${variant === 'sandbox' ? ' is-sandbox' : ''}${tooltipAlign === 'right' ? ' align-right' : ''}`}
-      tabIndex={0}
-      role="note"
-      aria-label={`${label}: ${note}`}
-      aria-describedby={tipId}
-      title={note}
+      ref={rootRef}
+      className={`unverified-badge-wrap${tooltipAlign === 'right' ? ' align-right' : ''}`}
+      onMouseEnter={() => setOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+      onBlur={event => {
+        if (!rootRef.current?.contains(event.relatedTarget as Node | null)) {
+          setOpen(false);
+        }
+      }}
     >
-      <span aria-hidden="true">{label}</span>
-      <span id={tipId} className="unverified-tooltip" role="tooltip">
-        {note}
-      </span>
+      <button
+        type="button"
+        className={`unverified-badge${variant === 'sandbox' ? ' is-sandbox' : ''}`}
+        aria-expanded={open}
+        aria-describedby={open ? tipId : undefined}
+        onClick={() => setOpen(current => !current)}
+      >
+        {label}
+      </button>
+      {open && (
+        <span id={tipId} className="unverified-tooltip is-open" role="tooltip">
+          {note}
+        </span>
+      )}
     </span>
   );
 }

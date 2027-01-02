@@ -704,7 +704,7 @@ export function RecurringCostsPanel({
           </p>
         </div>
         <div className="net-balances-controls">
-          <button className="ghost-button" type="button" disabled={busy || status === 'loading'} onClick={() => setForm(true)}>
+          <button className="ghost-button" type="button" disabled={busy || status === 'loading'} onClick={() => { setError(''); setForm(true); }}>
             Add recurring cost
           </button>
           <button className="ghost-button" type="button" disabled={busy || status === 'loading'} onClick={() => void loadAll()}>
@@ -722,15 +722,25 @@ export function RecurringCostsPanel({
         ref={formDialog}
         className="workspace-dialog recurring-form-dialog"
         aria-labelledby="recurring-dialog-title"
-        onClose={() => setForm(null)}
-        onClick={event => { if (event.target === event.currentTarget) setForm(null); }}
+        onCancel={event => {
+          if (busy) { event.preventDefault(); return; }
+          setError('');
+          setForm(null);
+        }}
+        onClose={() => { if (!busy) setForm(null); }}
+        onClick={event => {
+          if (event.target === event.currentTarget && !busy) {
+            setError('');
+            setForm(null);
+          }
+        }}
       >
         <div className="workspace-dialog-content">
           <div className="people-rail-heading">
             <h2 id="recurring-dialog-title">
               {form && form !== true ? 'Revise recurring agreement' : 'Add recurring cost'}
             </h2>
-            <button type="button" className="ghost-button" onClick={() => setForm(null)}>Close</button>
+            <button type="button" className="ghost-button" disabled={busy} onClick={() => { setError(''); setForm(null); }}>Close</button>
           </div>
           {error && form && <p className="error-text" role="alert">{error}</p>}
           {form && (
@@ -742,9 +752,9 @@ export function RecurringCostsPanel({
               payoutMethods={payoutMethods}
               busy={busy}
               onSave={terms => void (form === true
-                ? act('', 'POST', terms, () => setForm(null))
-                : act('/' + form.id + '/revision', 'PUT', { expectedVersion: form.version, terms }, () => setForm(null)))}
-              onCancel={() => setForm(null)}
+                ? act('', 'POST', terms, () => { setError(''); setForm(null); })
+                : act('/' + form.id + '/revision', 'PUT', { expectedVersion: form.version, terms }, () => { setError(''); setForm(null); }))}
+              onCancel={() => { if (!busy) { setError(''); setForm(null); } }}
             />
           )}
         </div>
@@ -779,7 +789,7 @@ export function RecurringCostsPanel({
             <button className="ghost-button" disabled={busy}>Save destination for renewed consent</button>
           </form>}
           {template.canManage && <div className="agreement-actions cp-actions">
-            <button className="ghost-button" type="button" disabled={busy} onClick={() => setForm(template)}>Revise terms</button>
+            <button className="ghost-button" type="button" disabled={busy} onClick={() => { setError(''); setForm(template); }}>Revise terms</button>
             {template.state === 'paused'
               ? <button className="ghost-button" type="button" disabled={busy} onClick={() =>
                 void act('/' + template.id + '/status', 'POST', { expectedVersion: template.version, action: 'resume' })}>Resume future expenses</button>
