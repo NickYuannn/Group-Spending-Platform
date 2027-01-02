@@ -55,8 +55,9 @@ test('surfaces an accessible Recurring Costs dashboard and supports pause then r
     expect((await member.request.post(`/api/groups/${groupId}/recurring-templates/${templateId}/decision`,
       { data: { expectedVersion: 1, decision: 'accept' } })).status()).toBe(200);
 
-    // The dedicated section renders inside the group view without needing to expand a disclosure.
+    // The dedicated section lives under the Recurring tab inside the group view.
     await ownerPage.goto('/groups');
+    await ownerPage.getByRole('tab', { name: 'Recurring' }).click();
     const section = ownerPage.getByRole('region', { name: 'Recurring costs' });
     await expect(section.getByRole('heading', { name: 'Recurring costs', exact: true })).toBeVisible();
 

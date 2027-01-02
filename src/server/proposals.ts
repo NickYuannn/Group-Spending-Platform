@@ -133,9 +133,10 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
     guestShares?: { groupGuestMemberId: string; amountCents: number }[],
     existingGuestParticipantIds: string[] = [],
     existingGuestShares?: { participantId: string; amountCents: number }[],
+    buyerId: string | null = null,
   ) {
     const id = randomUUID();
-    await client.query('INSERT INTO "proposal_version" (id, "proposalId", version, item, "budgetCents", requirements, "productUrl", "totalCents", "offerId", "createdBy") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [id, proposalId, version, draft.item, draft.budgetCents, draft.requirements, draft.productUrl, draft.totalCents, offerId, userId]);
+    await client.query('INSERT INTO "proposal_version" (id, "proposalId", version, item, "budgetCents", requirements, "productUrl", "totalCents", "buyerId", "offerId", "createdBy") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)', [id, proposalId, version, draft.item, draft.budgetCents, draft.requirements, draft.productUrl, draft.totalCents, buyerId, offerId, userId]);
     const participantMap = await ensureRegisteredParticipants(client, 'proposal', proposalId, draft.participantIds, userId);
     await client.query(
       'INSERT INTO "proposal_participant" ("versionId", "participantId", "userId") SELECT $1, p.pid, p.uid FROM unnest($2::text[], $3::text[]) AS p(pid, uid)',
@@ -422,7 +423,8 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       await client.query('INSERT INTO "proposal" (id, "groupId", "createdBy", "currentVersion") VALUES ($1,$2,$3,1)', [id, params.data.id, userId]);
       const persisted = await persistOffer(client, id, userId, resolvedOffer.value, input.data);
       const draft: Draft = persisted.productUrl ? { ...input.data, productUrl: persisted.productUrl } : input.data;
-      const versionId = await saveVersion(client, id, 1, userId, draft, persisted.offerId, selectedGuests, input.data.guestShares);
+      const defaultBuyerId = draft.participantIds.includes(userId) ? userId : null;
+      const versionId = await saveVersion(client, id, 1, userId, draft, persisted.offerId, selectedGuests, input.data.guestShares, [], undefined, defaultBuyerId);
       await recordAnalyticsEvent(client, { eventName: 'proposal_created', mode: 'none', groupId: params.data.id, proposalId: id, versionId });
       await client.query('COMMIT');
       return reply.code(201).send({ id, version: 1, status: 'DRAFT' });
@@ -594,8 +596,8 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       if (groupLock.lockedGroup.archivedAt !== null) { await client.query('ROLLBACK'); return reply.code(409).send({ error: GROUP_ARCHIVED_ERROR }); }
       const proposal = result.rows[0];
       if (proposal.status !== 'DRAFT' || proposal.currentVersion !== input.data.expectedVersion) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Proposal changed or is not a draft' }); }
-      const versionRes = await client.query<{ id: string }>(
-        'SELECT id FROM "proposal_version" WHERE "proposalId" = $1 AND version = $2',
+      const versionRes = await client.query<{ id: string; buyerId: string | null }>(
+        'SELECT id, "buyerId" FROM "proposal_version" WHERE "proposalId" = $1 AND version = $2',
         [proposal.id, proposal.currentVersion],
       );
       const existingGuestsRes = await client.query<{ participantId: string }>(
@@ -628,7 +630,9 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       if (persisted.error) { await client.query('ROLLBACK'); return reply.code(400).send({ error: persisted.error }); }
       const version = proposal.currentVersion + 1;
       const draft: Draft = persisted.productUrl ? { ...input.data, productUrl: persisted.productUrl } : input.data;
-      await saveVersion(client, proposal.id, version, userId, draft, persisted.offerId, [], undefined, existingGuestIds, input.data.guestParticipantShares);
+      const previousBuyerId = versionRes.rows[0].buyerId;
+      const preservedBuyerId = previousBuyerId && draft.participantIds.includes(previousBuyerId) ? previousBuyerId : null;
+      await saveVersion(client, proposal.id, version, userId, draft, persisted.offerId, [], undefined, existingGuestIds, input.data.guestParticipantShares, preservedBuyerId);
       await client.query('UPDATE "proposal" SET "currentVersion" = $2 WHERE id = $1', [proposal.id, version]);
       await client.query('COMMIT');
       return { id: proposal.id, version, status: 'DRAFT' };
@@ -652,7 +656,7 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
       const proposal = result.rows[0];
       if (proposal.status !== 'DRAFT' || proposal.currentVersion !== input.data.expectedVersion) { await client.query('ROLLBACK'); return reply.code(409).send({ error: 'Proposal changed or is not a draft' }); }
       const current = await client.query(
-        `SELECT v.id, v.item, v."budgetCents", v.requirements, v."productUrl", v."totalCents", v."allocationMode", v."offerId",
+        `SELECT v.id, v.item, v."budgetCents", v.requirements, v."productUrl", v."totalCents", v."allocationMode", v."buyerId", v."offerId",
                 po."provenanceKind", po."sourceName", po."priceCents"
          FROM "proposal_version" v LEFT JOIN "product_offer" po ON po.id = v."offerId"
          WHERE v."proposalId" = $1 AND v.version = $2`,
@@ -679,9 +683,10 @@ export function registerProposals(app: FastifyInstance, auth: Auth, pool: Pool, 
         ? allocateNegotiation(Number(row.totalCents), pids, { mode: 'custom', shares: participants.rows.map(e => ({ userId: e.participantId, amountCents: Number(e.amountCents ?? 0) })) }).shares
         : allocate(Number(row.totalCents), pids, { mode: 'equal' });
       const uidByPid = new Map(participants.rows.map(e => [e.participantId, e.userId]));
+      const submittedBuyerId = row.buyerId && registeredIds.includes(row.buyerId as string) ? (row.buyerId as string) : null;
       await client.query(
-        'INSERT INTO "proposal_version" (id, "proposalId", version, item, "budgetCents", requirements, "productUrl", "totalCents", "allocationMode", "offerId", "createdBy") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
-        [versionId, proposal.id, version, row.item, row.budgetCents, row.requirements, row.productUrl, row.totalCents, row.allocationMode ?? 'equal', (row.offerId as string | null) ?? null, userId],
+        'INSERT INTO "proposal_version" (id, "proposalId", version, item, "budgetCents", requirements, "productUrl", "totalCents", "allocationMode", "buyerId", "offerId", "createdBy") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
+        [versionId, proposal.id, version, row.item, row.budgetCents, row.requirements, row.productUrl, row.totalCents, row.allocationMode ?? 'equal', submittedBuyerId, (row.offerId as string | null) ?? null, userId],
       );
       await client.query(
         `INSERT INTO "proposal_participant" ("versionId", "participantId", "userId", "amountCents")

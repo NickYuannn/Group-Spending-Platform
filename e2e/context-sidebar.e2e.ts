@@ -118,19 +118,19 @@ test('contextual right sidebar adapts across Discover, Groups, and People with n
     await expect(discoverSidebar.getByRole('heading', { name: 'Shopping context' })).toBeVisible();
     await expect(discoverSidebar).toContainText('Session only');
 
-    // 2. Groups context sidebar: shows real counts for Active Loft and clears stale counts on Quiet Room.
+    // 2. Groups view omits the redundant right sidebar and uses top-level tabs + header Browse offers action.
     await nav.getByRole('link', { name: 'Groups', exact: true }).click();
-    const groupsSidebar = alice.getByRole('complementary', { name: 'Group summary' });
+    await expect(alice.getByRole('complementary', { name: 'Group summary' })).toHaveCount(0);
     await alice.getByRole('button', { name: 'Active Loft', exact: true }).click();
-    await expect(groupsSidebar).toBeVisible();
-    await expect(groupsSidebar).toContainText('Pending approvals');
-    await expect(groupsSidebar).toContainText('Needs your action');
-    await expect(groupsSidebar).toContainText('Bob');
+    await expect(alice.getByRole('button', { name: 'Browse offers', exact: true })).toBeVisible();
+    await expect(alice.getByRole('tablist', { name: 'Group sections' })).toBeVisible();
+    await expect(alice.getByRole('tab', { name: 'Purchases' })).toHaveAttribute('aria-selected', 'true');
+    await expect(alice.getByRole('tab', { name: 'Recurring' })).toBeVisible();
+    await expect(alice.getByRole('tab', { name: 'Balances' })).toBeVisible();
+    await expect(alice.getByRole('tab', { name: 'Settings' })).toBeVisible();
     expect(await alice.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 
     await alice.getByRole('button', { name: 'Quiet Room', exact: true }).click();
-    await expect(groupsSidebar).toContainText('No proposals yet in this group.');
-    await expect(groupsSidebar).not.toContainText('Pending approvals');
     await alice.getByRole('button', { name: 'New proposal' }).click();
     await alice.getByLabel('Item', { exact: true }).fill('Quiet Room lamp');
     await alice.getByLabel('Item price ($)').fill('30.00');
@@ -142,8 +142,7 @@ test('contextual right sidebar adapts across Discover, Groups, and People with n
     const savedDraft = await saved;
     expect(savedDraft.status()).toBe(201);
     const { id: draftId } = await savedDraft.json();
-    await expect(groupsSidebar).toContainText('Needs your action');
-    await expect(groupsSidebar).not.toContainText('No proposals yet in this group.');
+    await expect(alice.getByRole('heading', { name: 'Quiet Room lamp' })).toBeVisible();
 
     await nav.getByRole('link', { name: 'Discover', exact: true }).click();
     await postJson(aliceApi, `/api/proposals/${draftId}/submit`, 200, { expectedVersion: 1 });
@@ -151,7 +150,7 @@ test('contextual right sidebar adapts across Discover, Groups, and People with n
       response.url().endsWith(`/api/groups/${quietGroup.id}/proposals`));
     await nav.getByRole('link', { name: 'Groups', exact: true }).click();
     expect((await refreshed).status()).toBe(200);
-    await expect(groupsSidebar).toContainText('Pending approvals');
+    await expect(alice.getByRole('heading', { name: 'Quiet Room lamp' })).toBeVisible();
 
     // 3. People context sidebar: shows real incoming request & omits emails / outgoing friend requests.
     await nav.getByRole('link', { name: /People/ }).click();

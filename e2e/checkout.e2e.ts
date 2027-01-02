@@ -150,8 +150,10 @@ test('completes pilot price reapproval and simulated settlement from the purchas
     const printWindow = await printWindowReady;
     await expect(printWindow.locator('pre')).toHaveText(await preview.inputValue());
     await printWindow.close();
+    await buyerPage.getByRole('tab', { name: 'Details & manage' }).click();
     await buyerPage.getByText('Purchase activity', { exact: true }).click();
     await expect(buyerPage.getByRole('list', { name: 'Purchase activity, newest first' })).toContainText('Purchase reported');
+    await buyerPage.getByRole('tab', { name: 'Overview' }).click();
     await memberPage.evaluate(() => window.dispatchEvent(new Event('focus')));
     await memberPage.getByLabel('External reimbursement amount ($)').fill('55.00');
     await memberPage.getByLabel('External payment reference').fill('SAMPLE-PAYMENT');

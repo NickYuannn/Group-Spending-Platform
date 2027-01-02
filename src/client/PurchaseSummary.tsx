@@ -3,6 +3,7 @@ import type { PurchaseSummaryView } from '../shared/checkout.js';
 import { overallConfirmationLabel, type OverallReimbursementStatus } from '../shared/settlement.js';
 import { formatDollars } from './DiscoveryPanel.js';
 import { fileToBase64 } from './fileToBase64.js';
+import { UnverifiedBadge } from './UnverifiedBadge.js';
 
 const money = (cents: number) => '$' + formatDollars(cents);
 const purchaseDate = (summary: PurchaseSummaryView) => summary.purchasedOn
@@ -119,9 +120,19 @@ export function PurchaseSummary({
 
   return (
     <section className="cp-form" aria-label="Purchase summary">
-      <h6 className="cp-heading">Purchase summary</h6>
-      <p><strong>{summary.mode === 'sandbox' ? 'Simulated purchase complete' : 'Purchase complete'}</strong></p>
-      <p className="prompt-muted">{summary.mode === 'sandbox' ? 'Sandbox simulation' : 'App-generated summary · Buyer and participant reports · Unverified'}</p>
+      <div className="cp-header">
+        <div className="stats-block-header">
+          <h6 className="cp-heading">Purchase summary</h6>
+          <UnverifiedBadge
+            label={summary.mode === 'sandbox' ? 'Simulated' : 'Unverified'}
+            note={summary.mode === 'sandbox'
+              ? 'Sandbox simulation — no real purchase occurred.'
+              : 'App-generated summary from buyer and participant reports. Not bank-verified.'}
+            variant={summary.mode === 'sandbox' ? 'sandbox' : 'neutral'}
+          />
+        </div>
+        <span className="cp-status-pill">{summary.mode === 'sandbox' ? 'Simulated purchase complete' : 'Purchase complete'}</span>
+      </div>
       <dl className="cp-meta-grid">
         <div className="cp-meta-item"><dt>Item</dt><dd>{summary.item}</dd></div>
         <div className="cp-meta-item"><dt>Merchant</dt><dd>{summary.merchant}</dd></div>
@@ -139,8 +150,8 @@ export function PurchaseSummary({
       </dl>}
       {summary.hasAttachment && <a href={evidenceUrl} download="purchase-evidence.png">Download private merchant evidence (buyer-provided)</a>}
       {editable && (
-        <details>
-          <summary>Manage private merchant evidence</summary>
+        <details className="cp-disclosure">
+          <summary className="cp-disclosure-summary">Manage private merchant evidence</summary>
           <form className="cp-form" onSubmit={upload}>
             <p className="prompt-muted">Remove addresses, order identifiers, card numbers and unrelated details before uploading. Participants can download this image for 30 days.</p>
             <label>Redacted merchant evidence (PNG, up to 1 MiB) <input type="file" accept="image/png" name="purchaseEvidence" required /></label>

@@ -62,6 +62,7 @@ test('signed-out guest approves a mixed proposal on mobile and reports an extern
     await organizer.reload();
     await organizer.getByRole('button', { name: 'Dinner Crew', exact: true }).click();
     await organizer.getByRole('button', { name: 'Portable Grill', exact: true }).click();
+    await organizer.getByRole('tab', { name: 'Details & manage' }).click();
     await organizer.getByLabel('Guest name').fill('Taylor');
     await organizer.getByRole('button', { name: 'Create guest link' }).click();
     const guestLink = await organizer.getByLabel('Guest link for Taylor').inputValue();
@@ -74,12 +75,14 @@ test('signed-out guest approves a mixed proposal on mobile and reports an extern
 
     await organizer.getByRole('button', { name: 'Include in split' }).click();
     await expect(organizer.getByText(/Included Taylor in version 4/)).toBeVisible();
+    await organizer.getByRole('tab', { name: 'Overview' }).click();
     await expect(organizer.getByText('Taylor (Guest)', { exact: true })).toBeVisible();
     await expect(organizer.locator('.willingness-list').getByText('Taylor: $50.00')).toBeVisible();
     await expect(guest.getByText('You have not been assigned a share on version 3 yet. Ask the organizer to include you in the split.')).toHaveCount(0, { timeout: 10_000 });
     await expect(guest.getByText('Your share').locator('..')).toContainText('$50.00');
 
     // Also verify creating and removing an uncommitted guest completely removes them from the UI list.
+    await organizer.getByRole('tab', { name: 'Details & manage' }).click();
     await organizer.getByLabel('Guest name').fill('Temporary Guest');
     await organizer.getByRole('button', { name: 'Create guest link' }).click();
     await expect(organizer.getByRole('button', { name: 'Remove Temporary Guest' })).toBeVisible();

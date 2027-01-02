@@ -7,6 +7,7 @@ import { obligationStatusLabel } from '../shared/settlement.js';
 import { createLatestOnly } from './latest.js';
 import { formatDollars } from './OfferSummary.js';
 import { useRevalidate } from './revalidate.js';
+import { UnverifiedBadge } from './UnverifiedBadge.js';
 
 function money(cents: number): string {
   return '$' + formatDollars(Math.abs(cents));
@@ -103,13 +104,15 @@ export function NetBalancesPanel({
       aria-labelledby="net-balances-heading"
     >
       <div className="net-balances-header">
-        <div className="min-w-0">
+        <div className="stats-block-header min-w-0">
           <h4 id="net-balances-heading" className="prompt-label">Net balances</h4>
-          <p className="prompt-muted net-balances-caption" role="status">
-            {sandbox
-              ? 'Simulated sandbox — suggestions are not settled debts or automatic transfers. No real funds or bank transfers occur.'
+          <UnverifiedBadge
+            label={sandbox ? 'Simulated' : 'Unverified'}
+            note={sandbox
+              ? 'Simulated sandbox — suggestions are not settled debts or automatic transfers. Separate from reported balances.'
               : 'Read-only summary — suggestions are not settled debts or automatic transfers. User-reported, not bank-verified.'}
-          </p>
+            variant={sandbox ? 'sandbox' : 'neutral'}
+          />
         </div>
         <div className="net-balances-controls">
           {sandboxEnabled && <div className="discovery-mode-switch stats-mode-switch" role="group" aria-label="Net balance mode">
@@ -119,7 +122,7 @@ export function NetBalancesPanel({
               aria-pressed={mode === 'reported'}
               onClick={() => selectMode('reported')}
             >
-              Reported (unverified)
+              Reported
             </button>
             <button
               type="button"
@@ -127,7 +130,7 @@ export function NetBalancesPanel({
               aria-pressed={mode === 'sandbox'}
               onClick={() => selectMode('sandbox')}
             >
-              Sandbox (simulated)
+              Sandbox
             </button>
           </div>}
           <button
@@ -140,13 +143,6 @@ export function NetBalancesPanel({
           </button>
         </div>
       </div>
-
-      <p className="net-balances-notice">
-        {sandbox
-          ? 'Sandbox mode is completely separate from reported real-world balances. '
-          : 'Unverified, user-reported amounts only — '}
-        Agreed offset mutations are deferred; settle individual items manually.
-      </p>
 
       {status === 'loading' && !visible && (
         <p className="prompt-muted" role="status">Loading net balances…</p>
@@ -186,9 +182,13 @@ export function NetBalancesPanel({
             <div className="stats-block space-y-3" aria-labelledby="net-members-heading">
               <div className="stats-block-header">
                 <h5 id="net-members-heading" className="stats-subheading">Member positions</h5>
-                <span className="sandbox-badge">
-                  {sandbox ? 'Simulated' : 'Unverified'}
-                </span>
+                <UnverifiedBadge
+                  label={sandbox ? 'Simulated' : 'Unverified'}
+                  note={sandbox
+                    ? 'Simulated sandbox positions only.'
+                    : 'User-reported positions, not bank-verified.'}
+                  variant={sandbox ? 'sandbox' : 'neutral'}
+                />
               </div>
               <p className="prompt-muted">
                 Positive net means others owe this member · Negative net means this member owes others.
@@ -245,7 +245,7 @@ export function NetBalancesPanel({
               <span className="sandbox-badge">Suggestion only</span>
             </div>
             <p className="prompt-muted">
-              Same-two-party pairs only — zero multi-party rerouting, cross-group netting, or automatic debt reassignment. Self-reported pending and disputed amounts are excluded from suggestions.
+              Same-two-party pairs only; settle individual items manually. Self-reported pending and disputed amounts are excluded.
             </p>
             {visible.bilateralSuggestions.length === 0 ? (
               <p className="prompt-muted">
@@ -297,9 +297,6 @@ export function NetBalancesPanel({
                         <span title={suggestion.snapshotFingerprint}>
                           Snapshot #{suggestion.snapshotFingerprint.slice(0, 8)}
                         </span>
-                      </p>
-                      <p className="prompt-muted net-suggestion-meta">
-                        Agreed offset mutations are deferred; settle individual items manually.
                       </p>
                     </li>
                   );
