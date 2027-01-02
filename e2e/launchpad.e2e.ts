@@ -429,6 +429,7 @@ test('launchpad imports into the group proposal, keeps edits and falls back to m
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'My kettle', exact: true })).toBeVisible();
   await expect(page.getByText('Your share', { exact: true }).locator('..')).toContainText('$45.01');
+  await page.getByRole('tab', { name: 'Details & manage' }).click();
   await page.getByRole('button', { name: 'Offer details' }).click();
   await expect(page.getByRole('region', { name: 'Offer details' })).toContainText('Link import');
 
