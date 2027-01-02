@@ -39,6 +39,7 @@ const merchantNames = new Map([
   ['walmart.com', 'Walmart'], ['www.walmart.com', 'Walmart'],
   ['ikea.com', 'IKEA'], ['www.ikea.com', 'IKEA'],
   ['target.com', 'Target'], ['www.target.com', 'Target'],
+  ['costco.com', 'Costco'], ['www.costco.com', 'Costco'],
 ]);
 
 const shortLinkHosts = new Set(['a.co', 'amzn.to', 'bit.ly', 'goo.gl', 'ow.ly', 'shorturl.at', 't.co', 'tinyurl.com']);
@@ -55,6 +56,18 @@ function productSlug(url: URL, merchant: string | undefined): string | undefined
   if (merchant === 'Target') {
     const [route, slug, divider, id] = path;
     return path.length === 4 && route === 'p' && divider === '-' && /^A-\d{5,12}$/.test(id) ? slug : undefined;
+  }
+  if (merchant === 'Best Buy') {
+    const [route, slug, id] = path;
+    return path.length === 3 && route === 'product' && /^(?=[A-Z0-9]*\d)[A-Z0-9]{6,12}$/i.test(id) ? slug : undefined;
+  }
+  if (merchant === 'Walmart') {
+    const [route, slug, id] = path;
+    return path.length === 3 && route === 'ip' && /^\d{5,15}$/.test(id) ? slug : undefined;
+  }
+  if (merchant === 'Costco') {
+    const [route, divider, slug, id] = path;
+    return path.length === 4 && route === 'p' && divider === '-' && /^\d{5,15}$/.test(id) ? slug : undefined;
   }
   if (merchant === 'IKEA') {
     const [country, language, route, slug] = path;
