@@ -21,6 +21,8 @@ describe('local merchant suggestions', () => {
 describe('local product title suggestions', () => {
   it.each([
     ['https://www.amazon.com/Hamilton-Beach-Microwave/dp/B07BMLFL3Q?ref_=abc', 'Hamilton Beach Microwave'],
+    ['https://www.amazon.com/WHOOP-Peak-Membership-Personalized-Healthspan/dp/B0DY2SWV16/ref=pya-coop-asin-showcase?pf_rd_p=bdb47cc9-557d-4356-b789-c6b0e46b6eb6&pf_rd_r=9N63XDS5JFYY4AMNPJB0&sr=1-3-e1fcc29f-5fa4-4188-89ce-3b433487e125&th=1', 'WHOOP Peak Membership Personalized Healthspan'],
+    ['https://www.amazon.com/Hamilton-Beach-Microwave/dp/B07BMLFL3Q/ref=sr_1_3/', 'Hamilton Beach Microwave'],
     ['https://www.amazon.co.uk/Sony-WH-1000XM5-Headphones/dp/B09Y2MYL5C', 'Sony WH-1000XM5 Headphones'],
     ['https://www.target.com/p/6-person-camping-tent/-/A-91234567', '6 person camping tent'],
     ['https://www.ikea.com/us/en/p/kivik-sofa-39384149/', 'Kivik sofa'],
@@ -35,6 +37,11 @@ describe('local product title suggestions', () => {
 
   it.each([
     'https://www.amazon.com/dp/B07BMLFL3Q',
+    'https://www.amazon.com/dp/B0DY2SWV16/ref=pya-coop-asin-showcase',
+    'https://www.amazon.com/WHOOP-Peak-Membership-Personalized-Healthspan/dp/B0DY2SWV16/extra',
+    'https://www.amazon.com/WHOOP-Peak-Membership-Personalized-Healthspan/dp/B0DY2SWV16/ref=',
+    'https://www.amazon.com/WHOOP-Peak-Membership-Personalized-Healthspan/dp/B0DY2SWV16/ref=a/b',
+    'https://www.amazon.com/WHOOP-Peak-Membership-Personalized-Healthspan/dp/B0DY2SWV16/ref=bad%2Fvalue',
     'https://www.amazon.com/checkout/dp/B07BMLFL3Q',
     'https://www.amazon.com.attacker.example/Hamilton-Beach-Microwave/dp/B07BMLFL3Q',
     'https://www.target.com/p/-/A-91234567',

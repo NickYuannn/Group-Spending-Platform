@@ -48,8 +48,9 @@ const nonProductToken = /^(?:account|auth|cart|checkout|collection|collections|f
 function productSlug(url: URL, merchant: string | undefined): string | undefined {
   const path = url.pathname.replace(/^\/|\/$/g, '').split('/');
   if (merchant === 'Amazon') {
-    const [slug, route, asin] = path;
-    return path.length === 3 && route === 'dp' && /^[A-Z0-9]{10}$/i.test(asin) ? slug : undefined;
+    const [slug, route, asin, ref] = path;
+    const validTail = path.length === 3 || (path.length === 4 && /^ref=[A-Za-z0-9._-]+$/i.test(ref));
+    return validTail && route === 'dp' && /^[A-Z0-9]{10}$/i.test(asin) ? slug : undefined;
   }
   if (merchant === 'Target') {
     const [route, slug, divider, id] = path;
